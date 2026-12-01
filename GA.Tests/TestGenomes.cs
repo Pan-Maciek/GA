@@ -171,3 +171,80 @@ public readonly ref partial struct EnumGenome
     [Fitness]
     public float Score() => (Heading == Direction.West ? 1 : 0) + (Kind == Sparse.@class ? 1 : 0) + Other;
 }
+
+[Genome]
+public readonly ref partial struct Counts
+{
+    [Gene(Length = 4), Domain(0, 10)]
+    public partial Span<int> X { get; }
+
+    public int Sum()
+    {
+        int s = 0;
+        foreach (var x in X) s += x;
+        return s;
+    }
+}
+
+/// <summary>Maximize the sum subject to sum &lt;= 10 and x[0] &gt;= 3: the unconstrained optimum (40) is infeasible.</summary>
+[Problem]
+public sealed partial class CappedSum
+{
+    [Fitness]
+    public float Value(Counts g) => g.Sum();
+
+    [Constraint]
+    public float Capacity(Counts g) => g.Sum() - 10;
+
+    [Constraint]
+    public double First(in Counts g) => 3 - g.X[0];
+}
+
+/// <summary>Never satisfiable: the engine must still rank by how close genomes get.</summary>
+[Problem]
+public sealed partial class Impossible
+{
+    [Fitness(Goal.Minimize)]
+    public float Value(Counts g) => 0;
+
+    [Constraint]
+    public float AtLeast50(Counts g) => 50 - g.Sum();
+
+    [Constraint]
+    public float Nan(Counts g) => g.X[1] == 7 ? float.NaN : -1;
+}
+
+/// <summary>Repairs every genome so that its sum is at most 10, removing units at random.</summary>
+[Problem]
+public sealed partial class RepairedSum
+{
+    public int Repairs;
+
+    [Fitness]
+    public float Value(Counts g) => g.Sum();
+
+    [Repair]
+    public void Fit(Counts g, ref Rng rng)
+    {
+        Interlocked.Increment(ref Repairs);
+        while (g.Sum() > 10)
+        {
+            int i = rng.NextInt(4);
+            if (g.X[i] > 0) g.X[i]--;
+        }
+    }
+}
+
+/// <summary>Repair without an Rng parameter.</summary>
+[Problem]
+public sealed partial class EvenRepair
+{
+    [Fitness]
+    public float Value(Counts g) => g.Sum();
+
+    [Repair]
+    public void MakeEven(Counts g)
+    {
+        foreach (ref var x in g.X) x &= ~1;
+    }
+}

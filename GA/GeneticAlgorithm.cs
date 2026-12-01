@@ -57,6 +57,7 @@ public class GeneticAlgorithm<TGenome>
 
     private readonly IProblem<TGenome> _problem;
     private readonly bool _minimize;
+    private readonly bool _constrained;
     private readonly ulong _seed;
     private readonly float _mutationRate;
     private readonly int[] _elite;
@@ -67,6 +68,8 @@ public class GeneticAlgorithm<TGenome>
     private PopulationStorage _next;
     private double[] _scores;
     private double[] _nextScores;
+    private double[] _violations;      // total constraint violation, 0 = feasible (all zero when unconstrained)
+    private double[] _nextViolations;
     private int _bestIndex;
 
     /// <summary>Adjusts the problem's default options, e.g. <c>o =&gt; o with { Seed = 1 }</c>.</summary>
@@ -100,6 +103,7 @@ public class GeneticAlgorithm<TGenome>
 
         _problem = problem;
         _minimize = problem.Goal == Goal.Minimize;
+        _constrained = problem.HasConstraints;
         Layout = TGenome.Layout;
         _seed = Options.Seed ?? (ulong)Random.Shared.NextInt64();
         _mutationRate = Options.MutationRate ?? 1f / Math.Max(1, Layout.GeneCount);
@@ -110,6 +114,8 @@ public class GeneticAlgorithm<TGenome>
         _next = new PopulationStorage(Layout, n);
         _scores = new double[n];
         _nextScores = new double[n];
+        _violations = new double[n];
+        _nextViolations = new double[n];
         _initRange = InitRange;
         _breedRange = BreedRange;
 
@@ -126,7 +132,17 @@ public class GeneticAlgorithm<TGenome>
     public int BestIndex => _bestIndex;
 
     /// <summary>Fitness of the best individual, as returned by the [Fitness] method.</summary>
+    /// <remarks>
+    /// With constraints, "best" follows the feasibility rules: this is the fittest feasible individual when there
+    /// is one, otherwise the least violating one. Check <see cref="BestIsFeasible"/> before trusting it.
+    /// </remarks>
     public double BestFitness => GetFitness(_bestIndex);
+
+    /// <summary>Total constraint violation of the best individual; 0 when it is feasible (or there are no constraints).</summary>
+    public double BestViolation => _violations[_bestIndex];
+
+    /// <summary>Whether the best individual satisfies every constraint.</summary>
+    public bool BestIsFeasible => _violations[_bestIndex] == 0;
 
     /// <summary>
     /// View of the current best individual. It points into the population buffers, so it is
@@ -140,8 +156,14 @@ public class GeneticAlgorithm<TGenome>
     /// <summary>Fitness of individual <paramref name="index"/>, as returned by the [Fitness] method.</summary>
     public double GetFitness(int index) => _minimize ? -_scores[index] : _scores[index];
 
+    /// <summary>Total constraint violation of individual <paramref name="index"/>; 0 when feasible.</summary>
+    public double GetViolation(int index) => _violations[index];
+
     /// <summary>Canonical scores (higher is better) of the current population.</summary>
     public ReadOnlySpan<double> Scores => _scores;
+
+    /// <summary>Total constraint violations (0 = feasible) of the current population.</summary>
+    public ReadOnlySpan<double> Violations => _violations;
 
     /// <summary>Runs <see cref="GaOptions.MaxGenerations"/> generations.</summary>
     public void Run() => Run(Options.MaxGenerations);
@@ -171,12 +193,14 @@ public class GeneticAlgorithm<TGenome>
         {
             _current.CopyTo(_elite[k], _next, k);
             _nextScores[k] = _scores[_elite[k]];
+            _nextViolations[k] = _violations[_elite[k]];
         }
 
         ForRange(elite, PopulationSize, _breedRange);
 
         (_current, _next) = (_next, _current);
         (_scores, _nextScores) = (_nextScores, _scores);
+        (_violations, _nextViolations) = (_nextViolations, _violations);
         Generation++;
         UpdateBest();
     }
@@ -194,7 +218,9 @@ public class GeneticAlgorithm<TGenome>
             var rng = new Rng(_seed, ulong.MaxValue, (ulong)i);
             TGenome.Randomize(_current.View<TGenome>(i), ref rng);
         }
+        _problem.Repair(_current, start, end, _seed, RepairStream(0));
         _problem.Evaluate(_current, _scores, start, end);
+        if (_constrained) _problem.EvaluateConstraints(_current, _violations, start, end);
     }
 
     private void BreedRange(int start, int end)
@@ -218,19 +244,36 @@ public class GeneticAlgorithm<TGenome>
 
             TGenome.Mutate(child, _mutationRate, ref rng);
         }
-        // Evaluate the chunk while it is still hot in cache.
+        // Repair and evaluate the chunk while it is still hot in cache.
+        _problem.Repair(_next, start, end, _seed, RepairStream(Generation + 1));
         _problem.Evaluate(_next, _nextScores, start, end);
+        if (_constrained) _problem.EvaluateConstraints(_next, _nextViolations, start, end);
+    }
+
+    /// <summary>Rng stream for repairing generation <paramref name="generation"/>; disjoint from the breeding streams (0, 1, ...) and initialisation (ulong.MaxValue).</summary>
+    private static ulong RepairStream(int generation) => ulong.MaxValue - 1 - (ulong)generation;
+
+    /// <summary>
+    /// Deb's feasibility rules: lower total violation wins; equal violation (e.g. both feasible) falls back to the score.
+    /// Without constraints every violation is 0, so this is a plain score comparison.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool Better(double[] scores, double[] violations, int a, int b)
+    {
+        double va = violations[a], vb = violations[b];
+        return va != vb ? va < vb : scores[a] > scores[b];
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int Tournament(ref Rng rng)
     {
         var scores = _scores;
+        var violations = _violations;
         int best = rng.NextInt(scores.Length);
         for (int k = 1; k < Options.TournamentSize; k++)
         {
             int c = rng.NextInt(scores.Length);
-            if (scores[c] > scores[best]) best = c;
+            if (Better(scores, violations, c, best)) best = c;
         }
         return best;
     }
@@ -243,10 +286,9 @@ public class GeneticAlgorithm<TGenome>
         int filled = 0;
         for (int i = 0; i < _scores.Length; i++)
         {
-            double s = _scores[i];
-            if (filled == k && s <= _scores[_elite[k - 1]]) continue;
+            if (filled == k && !Better(_scores, _violations, i, _elite[k - 1])) continue;
             int pos = filled < k ? filled++ : k - 1;
-            while (pos > 0 && _scores[_elite[pos - 1]] < s)
+            while (pos > 0 && Better(_scores, _violations, i, _elite[pos - 1]))
             {
                 _elite[pos] = _elite[pos - 1];
                 pos--;
@@ -259,7 +301,7 @@ public class GeneticAlgorithm<TGenome>
     {
         int best = 0;
         for (int i = 1; i < _scores.Length; i++)
-            if (_scores[i] > _scores[best]) best = i;
+            if (Better(_scores, _violations, i, best)) best = i;
         _bestIndex = best;
     }
 

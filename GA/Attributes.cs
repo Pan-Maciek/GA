@@ -111,6 +111,32 @@ public sealed class FitnessAttribute(Goal goal = Goal.Maximize) : Attribute
     public Goal Goal { get; } = goal;
 }
 
+/// <summary>
+/// Marks a constraint of a <see cref="ProblemAttribute"/> class: an instance method taking the genome and
+/// returning <c>float</c> or <c>double</c>, by how much the genome <em>violates</em> it, e.g.
+/// <c>[Constraint] float Weight(Pack g) =&gt; TotalWeight(g) - Capacity;</c>.
+/// </summary>
+/// <remarks>
+/// A value &lt;= 0 means satisfied; a positive value is the amount of violation, so the engine can tell
+/// "slightly" from "badly" infeasible. NaN counts as infinitely violated. A problem may declare several
+/// constraints per genome; their violations are summed, so give them comparable scales.
+/// <para>
+/// Selection follows Deb's feasibility rules: a feasible genome beats an infeasible one, two infeasible
+/// genomes are ranked by total violation, and two feasible genomes by fitness. No penalty weight is needed.
+/// </para>
+/// </remarks>
+[AttributeUsage(AttributeTargets.Method, Inherited = false)]
+public sealed class ConstraintAttribute : Attribute;
+
+/// <summary>
+/// Marks a repair method of a <see cref="ProblemAttribute"/> class, run on every new genome (initial and bred)
+/// before it is evaluated: <c>void Name(MyGenome genome)</c> or <c>void Name(MyGenome genome, ref Rng rng)</c>.
+/// It changes the genes in place (the repaired genome is what is inherited), e.g. to drop items until a
+/// pack fits. At most one per genome. Runs in parallel, so it must only touch the genome it is given.
+/// </summary>
+[AttributeUsage(AttributeTargets.Method, Inherited = false)]
+public sealed class RepairAttribute : Attribute;
+
 // ---------------------------------------------------------------------------------------------
 // Mutation operators
 // ---------------------------------------------------------------------------------------------

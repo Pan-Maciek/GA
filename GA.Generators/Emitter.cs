@@ -248,6 +248,11 @@ internal static class Emitter
         {
             string genome = ShortName(f.GenomeType!);
             w.Line($"//   {genome,-24} with {f.MethodName}({f.ArgumentPrefix}{genome}), {(f.Minimize ? "minimized" : "maximized")}");
+            var constraints = model.Constraints.Where(c => c.GenomeType == f.GenomeType).Select(c => c.MethodName).ToList();
+            if (constraints.Count > 0)
+                w.Line($"//   {"",-24}   subject to {string.Join(", ", constraints)} (Deb's feasibility rules)");
+            if (model.Repairs.FirstOrDefault(r => r.GenomeType == f.GenomeType) is { } repair)
+                w.Line($"//   {"",-24}   repaired by {repair.MethodName}() before evaluation");
         }
         w.Line("//");
         w.Line("// The engine calls IProblem<T>.Evaluate once per chunk of individuals; the loop below");
@@ -268,6 +273,16 @@ internal static class Emitter
                 ?? model.Options.FirstOrDefault(o => o.GenomeType is null);
             var (expr, doc) = OptionsCall(options, f.GenomeType!, receiver: "this");
             EmitProblemMembers(w, f.GenomeType!, f, receiver: "this", signature, expr, doc, explicitInterface: true);
+            EmitConstraintMembers(w, f.GenomeType!, model.Constraints.Where(c => c.GenomeType == f.GenomeType).ToList());
+            if (model.Repairs.FirstOrDefault(r => r.GenomeType == f.GenomeType) is { } repair)
+                EmitRepair(w, f.GenomeType!, repair);
+        }
+        if (model.Constraints.Length > 0)
+        {
+            w.Line();
+            w.Line("/// <summary>A constraint's value as a violation: &lt;= 0 is satisfied (0), NaN is infinitely violated.</summary>");
+            w.Line("[global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]");
+            w.Line("private static double __Violation(double value) => value > 0 ? value : double.IsNaN(value) ? double.PositiveInfinity : 0;");
         }
         w.Close();
 
@@ -315,6 +330,59 @@ internal static class Emitter
         w.Line("// The genome is a view over the population storage: nothing is copied.");
         w.Line($"double score = {call};");
         w.Line("scores[i] = double.IsNaN(score) ? double.NegativeInfinity : score;");
+        w.Close();
+        w.Close();
+    }
+
+    /// <summary>HasConstraints and the batched EvaluateConstraints loop, summing every [Constraint] method of the genome.</summary>
+    private static void EmitConstraintMembers(CodeWriter w, string genomeType, List<ConstraintModel> constraints)
+    {
+        if (constraints.Count == 0) return;
+        string iface = $"global::GA.IProblem<{genomeType}>";
+        string names = string.Join(", ", constraints.Select(c => $"<c>{c.MethodName}</c>"));
+
+        w.Line();
+        w.Line($"/// <summary>True: violations come from {names}.</summary>");
+        w.Line($"bool {iface}.HasConstraints => true;");
+        w.Line();
+        w.Line($"/// <summary>Sums the violations of {names} for individuals [<paramref name=\"start\"/>, <paramref name=\"end\"/>).</summary>");
+        w.Line("/// <remarks>");
+        w.Line("/// Each value &lt;= 0 counts as satisfied (0) and NaN as infinitely violated. The engine ranks genomes by");
+        w.Line("/// total violation first and fitness second, so feasible genomes always beat infeasible ones.");
+        w.Line("/// </remarks>");
+        w.Line($"void {iface}.EvaluateConstraints(global::GA.PopulationStorage population, global::System.Span<double> violations, int start, int end)");
+        w.Open();
+        w.Line("for (int i = start; i < end; i++)");
+        w.Open();
+        w.Line($"var genome = population.View<{genomeType}>(i);");
+        w.Line("double total = 0;");
+        foreach (var c in constraints)
+            w.Line($"total += __Violation(this.{c.MethodName}({c.ArgumentPrefix}genome));");
+        w.Line("violations[i] = total;");
+        w.Close();
+        w.Close();
+    }
+
+    private static void EmitRepair(CodeWriter w, string genomeType, RepairModel r)
+    {
+        string iface = $"global::GA.IProblem<{genomeType}>";
+        w.Line();
+        w.Line($"/// <summary>Calls <c>{r.MethodName}</c> on individuals [<paramref name=\"start\"/>, <paramref name=\"end\"/>) before they are evaluated.</summary>");
+        w.Line($"void {iface}.Repair(global::GA.PopulationStorage population, int start, int end, ulong seed, ulong stream)");
+        w.Open();
+        w.Line("for (int i = start; i < end; i++)");
+        w.Open();
+        w.Line($"var genome = population.View<{genomeType}>(i);");
+        if (r.TakesRng)
+        {
+            w.Line("// One generator per individual: results don't depend on how chunks are split between threads.");
+            w.Line("var rng = new global::GA.Rng(seed, stream, (ulong)i);");
+            w.Line($"this.{r.MethodName}({r.ArgumentPrefix}genome, ref rng);");
+        }
+        else
+        {
+            w.Line($"this.{r.MethodName}({r.ArgumentPrefix}genome);");
+        }
         w.Close();
         w.Close();
     }

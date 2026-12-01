@@ -78,6 +78,31 @@ public class GeneratorTests
     }
 
     [Fact]
+    public void Constraints_and_repair_compile_cleanly()
+    {
+        var result = Run("""
+            [Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } }
+            [Genome] public readonly ref partial struct H { [Gene] public partial ref float X { get; } }
+            [Problem] public sealed partial class P
+            {
+                [Fitness] public float F(G g) => g.X;
+                [Fitness] public float F(H h) => h.X;
+                [Constraint] public float C1(G g) => g.X - 0.5f;
+                [Constraint] public double C2(in G g) => -g.X;
+                [Constraint] public float C3(H h) => h.X;
+                [Repair] public void R1(G g) { }
+                [Repair] public void R2(ref readonly H h, ref Rng rng) { }
+            }
+            """);
+        Assert.Empty(result.GeneratorDiagnostics);
+        Assert.Empty(result.CompilationErrors);
+        string problem = result.Sources.Single(s => s.Contains("partial class P"));
+        Assert.Contains("subject to C1, C2 (Deb's feasibility rules)", problem);
+        Assert.Contains("repaired by R1() before evaluation", problem);
+        Assert.Contains("this.R2(in genome, ref rng);", problem);
+    }
+
+    [Fact]
     public void Generated_code_is_documented()
     {
         var result = Run(ValidSource);
@@ -136,6 +161,19 @@ public class GeneratorTests
         { "GA034", "public enum E { A, B } [Genome] public ref partial struct G { [Gene, Domain(0, 1)] public partial E X { get; set; } }" },
         { "GA034", "public enum E { } [Genome] public ref partial struct G { [Gene] public partial E X { get; set; } }" },
         { "GA012", "public enum E { A, B } [Genome] public ref partial struct G { [Gene, CreepMutation] public partial E X { get; set; } }" },
+        { "GA035", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { [Fitness] public float F(G g) => 0; [Constraint] public bool C(G g) => true; }" },
+        { "GA035", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { [Fitness] public float F(G g) => 0; [Constraint] public static float C(G g) => 0; }" },
+        { "GA035", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { [Fitness] public float F(G g) => 0; [Constraint] public float C() => 0; }" },
+        { "GA035", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { [Fitness] public float F(G g) => 0; [Constraint] public float C(ref G g) => 0; }" },
+        { "GA035", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { [Fitness] public float F(G g) => 0; [Repair] public int R(G g) => 0; }" },
+        { "GA035", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { [Fitness] public float F(G g) => 0; [Repair] public void R(G g, Rng rng) { } }" },
+        { "GA035", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { [Fitness] public float F(G g) => 0; [Repair] public void R(G g, ref int x) { } }" },
+        { "GA035", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { [Fitness] public float F(G g) => 0; [Constraint, Repair] public void R(G g) { } }" },
+        { "GA036", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } } [Genome] public readonly ref partial struct H { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { [Fitness] public float F(G g) => 0; [Constraint] public float C(H h) => 0; }" },
+        { "GA036", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } } [Genome] public readonly ref partial struct H { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { [Fitness] public float F(G g) => 0; [Repair] public void R(H h) { } }" },
+        { "GA037", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { [Fitness] public float F(G g) => 0; [Repair] public void A(G g) { } [Repair] public void B(G g) { } }" },
+        { "GA038", "[Genome] public readonly ref partial struct H { [Gene] public partial ref float X { get; } [Constraint] public float C() => 0; }" },
+        { "GA038", "[Genome] public readonly ref partial struct H { [Gene] public partial ref float X { get; } [Repair] public void R() { } }" },
         { "GA012", "public enum E { A, B } [Genome] public ref partial struct G { [Gene, SinglePointCrossover] public partial E X { get; set; } }" },
     };
 

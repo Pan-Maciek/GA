@@ -22,6 +22,9 @@ internal static class Parser
     private const string DomainAttribute = "GA.DomainAttribute";
     private const string FitnessAttribute = "GA.FitnessAttribute";
     private const string OptionsAttribute = "GA.OptionsAttribute";
+    private const string ConstraintAttribute = "GA.ConstraintAttribute";
+    private const string RepairAttribute = "GA.RepairAttribute";
+    private const string RngType = "GA.Rng";
     private const string GaOptionsType = "GA.GaOptions";
     private const string StructLayoutAttribute = "System.Runtime.InteropServices.StructLayoutAttribute";
     private const string FieldOffsetAttribute = "System.Runtime.InteropServices.FieldOffsetAttribute";
@@ -110,6 +113,12 @@ internal static class Parser
                     optionsMethods.Add(method);
                     break;
             }
+            if (member is IMethodSymbol m)
+            {
+                foreach (var (attribute, label) in new[] { (ConstraintAttribute, "Constraint"), (RepairAttribute, "Repair") })
+                    if (HasAttribute(m, attribute))
+                        Report(diagnostics, Diagnostics.ConstraintOnGenome, LocationInfo.From(m.Locations.FirstOrDefault()), label, m.Name, symbol.Name);
+            }
         }
 
         if (genes.Count == 0 && !diagnostics.Any(d => d.Descriptor.Id is "GA004" or "GA005" or "GA006" or "GA007" or "GA008"
@@ -163,7 +172,8 @@ internal static class Parser
         }
         var containing = ContainingTypes(symbol, location, diagnostics, ref fatal, ct);
         if (fatal)
-            return new ProblemModel(ns, containing, symbol.Name, hintName, Array.Empty<FitnessModel>(), Array.Empty<OptionsModel>(), diagnostics);
+            return new ProblemModel(ns, containing, symbol.Name, hintName, Array.Empty<FitnessModel>(), Array.Empty<OptionsModel>(),
+                Array.Empty<ConstraintModel>(), Array.Empty<RepairModel>(), diagnostics);
 
         if (!symbol.IsSealed)
             Report(diagnostics, Diagnostics.ProblemShouldBeSealed, location, symbol.Name);
@@ -210,7 +220,100 @@ internal static class Parser
             options.Add(model);
         }
 
-        return new ProblemModel(ns, containing, symbol.Name, hintName, fitness, options, diagnostics);
+        var constraints = new List<ConstraintModel>();
+        var repairs = new List<RepairModel>();
+        foreach (var method in symbol.GetMembers().OfType<IMethodSymbol>())
+        {
+            ct.ThrowIfCancellationRequested();
+            bool isConstraint = HasAttribute(method, ConstraintAttribute), isRepair = HasAttribute(method, RepairAttribute);
+            if (!isConstraint && !isRepair) continue;
+            var methodLocation = LocationInfo.From(method.Locations.FirstOrDefault());
+            if (isConstraint && isRepair)
+            {
+                Report(diagnostics, Diagnostics.InvalidConstraintOrRepair, methodLocation, "Constraint", method.Name, "cannot also be a [Repair] method");
+                continue;
+            }
+            string label = isConstraint ? "Constraint" : "Repair";
+            var genome = ParseGenomeMethod(symbol, method, label, isRepair, diagnostics, out string prefix, out bool takesRng);
+            if (genome is null) continue;
+            if (fitness.All(f => f.GenomeType != genome))
+            {
+                // Only meaningful when the problem has no (valid or invalid) fitness method for that genome at all.
+                if (!method.Parameters.IsEmpty && !HasFitnessFor(symbol, method.Parameters[0].Type))
+                    Report(diagnostics, Diagnostics.ConstraintTargetNotEvaluated, methodLocation, label, method.Name, TypeShortName(genome), symbol.Name);
+                continue;
+            }
+            if (isConstraint)
+            {
+                constraints.Add(new ConstraintModel(method.Name, genome, prefix));
+            }
+            else if (repairs.Any(r => r.GenomeType == genome))
+            {
+                Report(diagnostics, Diagnostics.MultipleRepairs, methodLocation, symbol.Name, TypeShortName(genome));
+            }
+            else
+            {
+                repairs.Add(new RepairModel(method.Name, genome, prefix, takesRng));
+            }
+        }
+
+        return new ProblemModel(ns, containing, symbol.Name, hintName, fitness, options, constraints, repairs, diagnostics);
+    }
+
+    private static bool HasFitnessFor(INamedTypeSymbol problem, ITypeSymbol genome) =>
+        problem.GetMembers().OfType<IMethodSymbol>().Any(m => HasAttribute(m, FitnessAttribute) &&
+            m.Parameters.Length == 1 && SymbolEqualityComparer.Default.Equals(m.Parameters[0].Type, genome));
+
+    /// <summary>
+    /// Validates a [Constraint] (<c>float|double Name(TGenome g)</c>) or [Repair] (<c>void Name(TGenome g[, ref Rng rng])</c>)
+    /// method; returns the fully qualified genome type, or null when invalid (reported as GA035).
+    /// </summary>
+    private static string? ParseGenomeMethod(
+        INamedTypeSymbol owner, IMethodSymbol method, string label, bool isRepair, List<DiagnosticInfo> diagnostics,
+        out string prefix, out bool takesRng)
+    {
+        prefix = "";
+        takesRng = false;
+        var location = LocationInfo.From(method.Locations.FirstOrDefault());
+        int errorsBefore = CountErrors(diagnostics);
+        void Invalid(string reason) => Report(diagnostics, Diagnostics.InvalidConstraintOrRepair, location, label, method.Name, reason);
+
+        if (method.IsStatic) Invalid("must be an instance method");
+        if (method.IsGenericMethod) Invalid("cannot be generic");
+        if (isRepair)
+        {
+            if (!method.ReturnsVoid) Invalid("must return void");
+        }
+        else if (method.ReturnsByRef || method.ReturnsByRefReadonly ||
+                 method.ReturnType.SpecialType is not (SpecialType.System_Single or SpecialType.System_Double))
+        {
+            Invalid("must return float or double (the amount of violation; <= 0 means satisfied)");
+        }
+
+        string expected = isRepair ? "(TGenome genome) or (TGenome genome, ref Rng rng)" : "(TGenome genome)";
+        var parameters = method.Parameters;
+        bool shapeOk = parameters.Length == 1 || (isRepair && parameters.Length == 2);
+        if (!shapeOk || !HasAttribute(parameters[0].Type, GenomeAttribute))
+        {
+            Invalid($"must take {expected}, where TGenome is marked with [Genome]");
+            return null;
+        }
+        if (parameters.Length == 2)
+        {
+            takesRng = true;
+            if (parameters[1].RefKind != RefKind.Ref || FullName(parameters[1].Type as INamedTypeSymbol) != RngType)
+                Invalid($"must take {expected}");
+        }
+
+        var p = parameters[0];
+        if (p.RefKind is RefKind.Ref or RefKind.Out)
+            Invalid("must take the genome by value, 'in' or 'ref readonly'");
+        else if (p.Type is INamedTypeSymbol genome && !IsAtLeastAsVisibleAs(genome, owner))
+            Invalid($"takes genome '{genome.ToDisplayString()}', which is less accessible than problem '{owner.ToDisplayString()}'");
+        prefix = p.RefKind is RefKind.In or RefKind.RefReadOnlyParameter ? "in " : "";
+
+        if (CountErrors(diagnostics) > errorsBefore) return null;
+        return p.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
     }
 
     /// <summary>

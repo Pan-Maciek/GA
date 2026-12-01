@@ -143,4 +143,20 @@ internal static class Diagnostics
     public static readonly DiagnosticDescriptor InvalidEnumGene = Error(
         "GA034", "Invalid enum gene",
         "Enum gene '{0}': {1}");
+
+    public static readonly DiagnosticDescriptor InvalidConstraintOrRepair = Error(
+        "GA035", "Invalid constraint or repair method",
+        "{0} method '{1}' {2}");
+
+    public static readonly DiagnosticDescriptor ConstraintTargetNotEvaluated = Error(
+        "GA036", "Constraint or repair target is not evaluated by the problem",
+        "{0} method '{1}' takes '{2}', but problem '{3}' has no [Fitness] method for that genome");
+
+    public static readonly DiagnosticDescriptor MultipleRepairs = Error(
+        "GA037", "Multiple repair methods for one genome",
+        "'{0}' declares more than one [Repair] method for genome '{1}'");
+
+    public static readonly DiagnosticDescriptor ConstraintOnGenome = Error(
+        "GA038", "Constraint or repair method on a genome",
+        "[{0}] method '{1}' must be declared on a [Problem] class that evaluates '{2}', not on the genome");
 }

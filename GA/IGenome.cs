@@ -72,6 +72,24 @@ public interface IProblem<TGenome>
     /// [<paramref name="start"/>, <paramref name="end"/>) into <paramref name="scores"/>.
     /// </summary>
     void Evaluate(PopulationStorage population, Span<double> scores, int start, int end);
+
+    /// <summary>Whether <see cref="EvaluateConstraints"/> can report violations; false skips constraint handling.</summary>
+    bool HasConstraints => false;
+
+    /// <summary>
+    /// Writes the total constraint violation (0 = feasible, positive = violated by that much, NaN mapped to +∞)
+    /// of individuals [<paramref name="start"/>, <paramref name="end"/>) into <paramref name="violations"/>.
+    /// Generated problems sum their <see cref="ConstraintAttribute"/> methods.
+    /// </summary>
+    void EvaluateConstraints(PopulationStorage population, Span<double> violations, int start, int end)
+        => violations[start..end].Clear();
+
+    /// <summary>
+    /// Repairs individuals [<paramref name="start"/>, <paramref name="end"/>) in place before they are evaluated.
+    /// Individual <c>i</c> uses <c>new Rng(seed, stream, i)</c>, so results do not depend on how work is split
+    /// between threads. Generated problems call their <see cref="RepairAttribute"/> method.
+    /// </summary>
+    void Repair(PopulationStorage population, int start, int end, ulong seed, ulong stream) { }
 }
 
 /// <summary>Number of scalars per genome in each storage lane.</summary>

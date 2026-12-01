@@ -66,6 +66,12 @@ internal sealed record StubModel(string Name, AccessorsModel Accessors, string R
 /// </summary>
 internal sealed record FitnessModel(string MethodName, string? GenomeType, string ArgumentPrefix, bool Minimize, bool ReturnsDouble);
 
+/// <summary>A [Constraint] method of a problem, returning the violation of <see cref="GenomeType"/>.</summary>
+internal sealed record ConstraintModel(string MethodName, string GenomeType, string ArgumentPrefix);
+
+/// <summary>A [Repair] method of a problem; <see cref="TakesRng"/> when it has a second <c>ref Rng</c> parameter.</summary>
+internal sealed record RepairModel(string MethodName, string GenomeType, string ArgumentPrefix, bool TakesRng);
+
 /// <summary>An [Options] method. <see cref="GenomeType"/> is the targeted genome, or null for all genomes.</summary>
 internal sealed record OptionsModel(string MethodName, string? GenomeType, bool TakesDefaults);
 
@@ -76,6 +82,8 @@ internal sealed record ProblemModel(
     string HintName,
     EquatableArray<FitnessModel> Fitness,
     EquatableArray<OptionsModel> Options,
+    EquatableArray<ConstraintModel> Constraints,
+    EquatableArray<RepairModel> Repairs,
     EquatableArray<DiagnosticInfo> Diagnostics);
 
 internal sealed record ContainingTypeModel(string Keyword, string Name);

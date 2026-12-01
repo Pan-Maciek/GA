@@ -46,7 +46,7 @@ For problems with no data, put `[Fitness]` directly on the genome and use
 |---|---|
 | `GA` | Runtime: attributes, `IGenome<T>` / `IProblem<T>`, operators, `Rng`, `GeneticAlgorithm<T>` |
 | `GA.Generators` | Incremental source generator (netstandard2.0), shipped inside the GA package |
-| `GA.Samples` | Point spreading, Rastrigin, curve fitting. Generated code lands in `obj/.../generated` |
+| `GA.Samples` | Point spreading, Rastrigin, curve fitting, plus constraint and repair samples: backpack (both), tin can (`[Constraint]` only), team split (`[Repair]` with an `Rng`). Generated code lands in `obj/.../generated` |
 | `GA.Tests` | Generator diagnostics, bit operators, engine determinism and correctness |
 
 ```sh
@@ -102,7 +102,41 @@ The generator implements `IProblem<TGenome>` with a batched `Evaluate(population
 loop that calls your method directly. The engine calls that loop once per chunk of 64 individuals,
 so there's no virtual call per evaluation even though the problem is a class.
 
-Chunks run in parallel, so **fitness methods must be safe to call concurrently**.
+Chunks run in parallel, so **fitness, constraint and repair methods must be safe to call concurrently**.
+
+### Constraints and repair
+A `[Constraint]` method returns by how much a genome **violates** a constraint: `<= 0` means satisfied,
+a positive value is the amount of violation, and NaN counts as infinitely violated. Return an amount
+rather than a `bool`, so the engine can tell a pack that is 1 kg over from one that is 30 kg over.
+A problem can declare several constraints per genome, and their violations are summed, so give them
+comparable scales.
+
+A `[Repair]` method (`void Name(TGenome g)` or `void Name(TGenome g, ref Rng rng)`, at most one per
+genome) runs on every new genome, both initial and bred, before it is evaluated. It changes the genes
+in place, so children inherit the repaired version.
+
+```csharp
+[Problem]
+public sealed partial class BackpackProblem
+{
+    [Fitness]    public float Value(BackpackGenome g) => Totals(g).Value;
+    [Constraint] public float Weight(BackpackGenome g) => Totals(g).Weight - Capacity;   // kg over capacity
+    [Repair]     public void CapCounts(BackpackGenome g) { /* clamp each count to its item's max */ }
+}
+
+ga.Run(stop: g => g.BestIsFeasible && g.BestFitness >= 164);
+```
+
+Selection follows **Deb's feasibility rules**:
+
+1. A feasible genome beats an infeasible one.
+2. Two infeasible genomes are ranked by total violation.
+3. Two feasible genomes are ranked by fitness.
+
+These rules apply to tournaments, elitism and `Best`, so there is no penalty weight to tune.
+`BestIsFeasible`, `BestViolation`, `GetViolation(i)` and `Violations` report feasibility. Use constraints
+for limits a genome can break and still be worth comparing, and repair when fixing a genome is cheap and
+always possible. Hand-written `IProblem<T>` implementations get no-op defaults for both.
 
 ### Options: generated defaults, problem overrides
 The generator gives every genome a `static GaOptions RecommendedOptions`, derived at compile time
@@ -159,13 +193,13 @@ Like the Regex source generator, the output is meant to be read:
 ### Engine
 `GeneticAlgorithm<TGenome>` is generational and double-buffered:
 
-- tournament selection
+- tournament selection (by feasibility first when the problem has constraints)
 - elitism (`EliteCount`, default 2)
 - crossover probability (`CrossoverRate`, default 0.9)
 - parallel breeding and evaluation
 
-Every individual gets its own `Rng(seed, generation, index)`, so a run with the same seed is
-identical whether it runs in parallel or sequentially.
+Every individual gets its own `Rng(seed, generation, index)`, with a separate stream for repair, so
+a run with the same seed is identical whether it runs in parallel or sequentially.
 
 ## Diagnostics
 
@@ -190,6 +224,8 @@ identical whether it runs in parallel or sequentially.
 | GA031 | `[Fitness]` genome is less accessible than its `[Problem]` class (the generated `IProblem<T>` would not compile) |
 | GA032 / GA033 | `[Domain]` on a property without `[Gene]` / `[BinaryGene]`; integer gene without `[Domain]` |
 | GA034 | Invalid enum gene: `[BinaryGene]`, `Span` / `ref` shape, `[Domain]`, or an enum with no members |
+| GA035 / GA036 | Invalid `[Constraint]` / `[Repair]` signature; it takes a genome the problem has no `[Fitness]` method for |
+| GA037 / GA038 | More than one `[Repair]` method for a genome; `[Constraint]` / `[Repair]` declared on a genome instead of a problem |
 
 Invalid genes still get a throwing stub (and an invalid genome `[Fitness]` a throwing `DefaultProblem`),
 so the genome keeps implementing `IGenome<T>` and you see the GA diagnostic rather than a pile of
@@ -197,7 +233,8 @@ so the genome keeps implementing `IGenome<T>` and you see the GA diagnostic rath
 
 ## Roadmap
 - Permutation genes (`[PermutationGene]` with OX / PMX / cycle crossover, swap / inversion mutation)
-- Multi-objective `[Objective]` methods on problems (NSGA-II) and `[Constraint]` violations
+- Multi-objective `[Objective]` methods on problems (NSGA-II, with constrained domination from `[Constraint]`)
+- Per-item domains for `Span` genes (e.g. a different max count per item)
 - Problem-aware operators (e.g. `[Mutation] void TwoOpt(Tour g, ref Rng rng)` on the problem)
 - User-written `[BatchFitness]` for SIMD/GPU evaluation of a whole chunk
 - Merging adjacent genes with identical operators into a single call; BenchmarkDotNet suite
