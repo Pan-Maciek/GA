@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Text;
@@ -11,6 +12,9 @@ namespace GA.Generators;
 // All model types are value-equatable so the incremental pipeline can cache them.
 
 internal enum Lane { Single, Double, Int32, Bits }
+
+/// <summary>What a gene encodes; decides its storage, the operators it accepts and its defaults.</summary>
+internal enum GeneKind { Real, Integer, Binary, Enum }
 
 internal enum GeneShape { Span, Ref, RefReadOnly, Value }
 
@@ -44,7 +48,9 @@ internal sealed record GeneModel(
     string PropertyType,   // fully qualified type of the property (e.g. global::System.Span<global::Point>)
     string ElementType,    // fully qualified element type (e.g. global::Point)
     bool ElementIsScalar,  // element type is the lane scalar itself
-    Lane Lane,
+    GeneKind Kind,
+    Lane Lane,             // where the gene is stored
+    Lane ValueLane,        // the scalar type of its values and bounds (Int32 for enum indices)
     int Length,            // items for Span<T> genes, 1 otherwise
     int Count,             // scalars in the lane (or bits for Lane.Bits)
     double Min,
@@ -54,7 +60,8 @@ internal sealed record GeneModel(
     OpModel Crossover,
     EquatableArray<string> EnumMembers = default) // enum genes: the declared values (fully qualified, distinct), in index order
 {
-    public bool IsEnum => EnumMembers.Length > 0;
+    /// <summary>Values are whole numbers: integer genes, binary-encoded ints and enum indices.</summary>
+    public bool IsInteger => ValueLane == Lane.Int32;
 }
 
 /// <summary>An invalid gene: implemented as a throwing stub so its diagnostic is not buried in cascading errors.</summary>
@@ -64,7 +71,7 @@ internal sealed record StubModel(string Name, AccessorsModel Accessors, string R
 /// A [Fitness] method. On a genome (shortcut) <see cref="GenomeType"/> is null; on a problem it is the
 /// fully qualified genome type taken from the method's single parameter.
 /// </summary>
-internal sealed record FitnessModel(string MethodName, string? GenomeType, string ArgumentPrefix, bool Minimize, bool ReturnsDouble);
+internal sealed record FitnessModel(string MethodName, string? GenomeType, string ArgumentPrefix, bool Minimize);
 
 /// <summary>A [Constraint] method of a problem, returning the violation of <see cref="GenomeType"/>.</summary>
 internal sealed record ConstraintModel(string MethodName, string GenomeType, string ArgumentPrefix);
@@ -93,7 +100,6 @@ internal sealed record GenomeModel(
     EquatableArray<ContainingTypeModel> ContainingTypes,
     string Name,
     string HintName,
-    bool HasErrors,
     bool Fatal,              // the struct itself is unusable (not a ref partial struct, generic, ...): emit nothing
     bool ImplementsInterface,// false when generated members would clash with user members (GA018)
     bool SelfEvaluating,     // declares a [Fitness] method (Fitness is null when that method is invalid)
@@ -113,12 +119,49 @@ internal sealed record LocationInfo(string FilePath, TextSpan Span, LinePosition
         if (location?.SourceTree is null) return null;
         return new LocationInfo(location.SourceTree.FilePath, location.SourceSpan, location.GetLineSpan().Span);
     }
+
+    public static LocationInfo? Of(ISymbol symbol) => From(symbol.Locations.FirstOrDefault());
 }
 
 internal sealed record DiagnosticInfo(DiagnosticDescriptor Descriptor, LocationInfo? Location, EquatableArray<string> Arguments)
 {
     public Diagnostic ToDiagnostic() =>
         Diagnostic.Create(Descriptor, Location?.ToLocation(), Arguments.AsArray().Cast<object>().ToArray());
+}
+
+/// <summary>Text helpers shared by the parser (diagnostics) and the emitter (generated code and docs).</summary>
+internal static class Text
+{
+    public static string Label(this GeneKind kind) => kind switch
+    {
+        GeneKind.Real => "real",
+        GeneKind.Integer => "integer",
+        GeneKind.Binary => "binary",
+        _ => "enum",
+    };
+
+    /// <summary>The C# keyword of a lane's scalar.</summary>
+    public static string Keyword(this Lane lane) => lane switch
+    {
+        Lane.Single => "float",
+        Lane.Double => "double",
+        Lane.Int32 => "int",
+        _ => "ulong",
+    };
+
+    /// <summary>A fully qualified type name without <c>global::</c>.</summary>
+    public static string TypeName(string fullyQualified) => fullyQualified.Replace("global::", "");
+
+    /// <summary>The last segment of a fully qualified type name (e.g. <c>Point</c>).</summary>
+    public static string ShortName(string fullyQualified)
+    {
+        string name = TypeName(fullyQualified);
+        int dot = name.LastIndexOf('.');
+        return dot < 0 ? name : name.Substring(dot + 1);
+    }
+
+    /// <summary>A number for generated comments and docs.</summary>
+    public static string Number(double value) => value.ToString("G4", CultureInfo.InvariantCulture);
 }
 
 internal readonly struct EquatableArray<T> : IEquatable<EquatableArray<T>>, IEnumerable<T>

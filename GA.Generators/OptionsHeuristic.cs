@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 
 namespace GA.Generators;
@@ -19,7 +18,7 @@ internal sealed record OptionsHeuristic(
     int PopulationSize, int EliteCount, int TournamentSize, double MutationRate, double CrossoverRate, int MaxGenerations)
 {
     public const int MinPopulation = 50, MaxPopulation = 1000;
-    public const int MinGenerations = 200, MaxGenerations_ = 5000;
+    public const int MinGenerations = 200, MaxGenerationsCap = 5000;
 
     public int Variables => RealScalars + IntegerScalars + EnumGenes + BinaryGenes;
     public int Units => RealScalars + IntegerScalars + EnumGenes + Bits;
@@ -29,17 +28,17 @@ internal sealed record OptionsHeuristic(
         int real = 0, integer = 0, enums = 0, binary = 0, bits = 0;
         foreach (var g in genes)
         {
-            if (g.IsEnum) { enums++; continue; } // one decision variable and one mutable unit, whatever its bit count
-            switch (g.Lane)
+            switch (g.Kind)
             {
-                case Lane.Bits: binary++; bits += g.Count; break;
-                case Lane.Int32: integer += g.Count; break;
+                case GeneKind.Enum: enums++; break; // one decision variable and one mutable unit, whatever its bit count
+                case GeneKind.Binary: binary++; bits += g.Count; break;
+                case GeneKind.Integer: integer += g.Count; break;
                 default: real += g.Count; break;
             }
         }
-
-        int d = Math.Max(1, real + integer + enums + binary);
-        int u = Math.Max(1, real + integer + enums + bits);
+        var counts = new OptionsHeuristic(real, integer, enums, binary, bits, 0, 0, 0, 0, 0, 0);
+        int d = Math.Max(1, counts.Variables);
+        int u = Math.Max(1, counts.Units);
 
         // Population grows linearly with dimensionality (the "10 x D" rule of thumb from DE/real-coded GAs).
         int population = Clamp(RoundUp(10 * d, 10), MinPopulation, MaxPopulation);
@@ -50,9 +49,13 @@ internal sealed record OptionsHeuristic(
         // One mutated unit per child on average.
         double mutation = 1.0 / u;
         // Budget grows with dimensionality as well.
-        int generations = Clamp(RoundUp(50 * d, 100), MinGenerations, MaxGenerations_);
+        int generations = Clamp(RoundUp(50 * d, 100), MinGenerations, MaxGenerationsCap);
 
-        return new OptionsHeuristic(real, integer, enums, binary, bits, population, elite, tournament, mutation, 0.9, generations);
+        return counts with
+        {
+            PopulationSize = population, EliteCount = elite, TournamentSize = tournament,
+            MutationRate = mutation, CrossoverRate = 0.9, MaxGenerations = generations,
+        };
     }
 
     /// <summary>Lines for the generated <c>&lt;code&gt;</c> block explaining every value.</summary>
@@ -63,9 +66,9 @@ internal sealed record OptionsHeuristic(
         yield return ("PopulationSize", $"{PopulationSize} = 10 × D = {10 * Variables}, rounded up to a multiple of 10, clamped to [{MinPopulation}, {MaxPopulation}]");
         yield return ("EliteCount", $"{EliteCount} = 1% of the population, at least 1");
         yield return ("TournamentSize", $"{TournamentSize} = 2 below 200 individuals (keeps diversity), 3 from 200 up");
-        yield return ("MutationRate", $"{Number(MutationRate)} = 1 / U: one mutated unit per child on average");
-        yield return ("CrossoverRate", $"{Number(CrossoverRate)} = usual value for generational GAs");
-        yield return ("MaxGenerations", $"{MaxGenerations} = 50 × D = {50 * Variables}, rounded up to a multiple of 100, clamped to [{MinGenerations}, {MaxGenerations_}]");
+        yield return ("MutationRate", $"{Text.Number(MutationRate)} = 1 / U: one mutated unit per child on average");
+        yield return ("CrossoverRate", $"{Text.Number(CrossoverRate)} = usual value for generational GAs");
+        yield return ("MaxGenerations", $"{MaxGenerations} = 50 × D = {50 * Variables}, rounded up to a multiple of 100, clamped to [{MinGenerations}, {MaxGenerationsCap}]");
     }
 
     public string Summary =>
@@ -74,6 +77,4 @@ internal sealed record OptionsHeuristic(
     private static int RoundUp(int value, int step) => (value + step - 1) / step * step;
 
     private static int Clamp(int value, int min, int max) => Math.Min(max, Math.Max(min, value));
-
-    private static string Number(double value) => value.ToString("G4", CultureInfo.InvariantCulture);
 }

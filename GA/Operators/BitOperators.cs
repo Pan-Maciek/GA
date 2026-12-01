@@ -97,13 +97,13 @@ public static class BitCodec
         int w = offset >> 6, sh = offset & 63;
         ulong v = bits[w] >> sh;
         if (sh + count > 64) v |= bits[w + 1] << (64 - sh);
-        return count == 64 ? v : v & ((1UL << count) - 1);
+        return v & MaxValue(count);
     }
 
     public static void Write(Span<ulong> bits, int offset, int count, ulong value)
     {
         int w = offset >> 6, sh = offset & 63;
-        ulong mask = count == 64 ? ~0UL : (1UL << count) - 1;
+        ulong mask = MaxValue(count);
         value &= mask;
         bits[w] = (bits[w] & ~(mask << sh)) | (value << sh);
         if (sh + count > 64)

@@ -186,6 +186,16 @@ public class GeneratorTests
     }
 
     [Theory]
+    [InlineData("[Genome] public ref partial struct G { [Gene] public partial ref int X { get; } }")]
+    [InlineData("[Genome] public ref partial struct G { [Gene] public partial ref decimal X { get; } }")]
+    public void Invalid_only_gene_does_not_also_report_empty_genome(string source)
+    {
+        var result = Run(source);
+        Assert.NotEmpty(result.GeneratorDiagnostics);
+        Assert.DoesNotContain(result.GeneratorDiagnostics, d => d.Id == "GA019");
+    }
+
+    [Theory]
     [InlineData("[Genome] public ref partial struct G { [Gene] public partial ref float Ok { get; } [Gene] public partial Span<float> Bad { get; } }")]
     [InlineData("[Genome] public ref partial struct G { [Gene] public partial ref decimal Bad { get; } [BinaryGene, Domain(9, 1)] public partial int Worse { get; set; } }")]
     public void Invalid_genes_do_not_cause_cascading_compiler_errors(string source)
