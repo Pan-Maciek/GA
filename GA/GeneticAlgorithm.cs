@@ -314,7 +314,16 @@ public class GeneticAlgorithm<TGenome>
             body(start, end);
             return;
         }
-        int chunks = (count + ChunkSize - 1) / ChunkSize;
+        ForRangeParallel(start, end, body);
+    }
+
+    /// <summary>
+    /// Kept out of <see cref="ForRange"/>: a lambda capturing parameters makes the compiler allocate its closure at
+    /// method entry, which would cost the serial path an allocation per generation.
+    /// </summary>
+    private static void ForRangeParallel(int start, int end, Action<int, int> body)
+    {
+        int chunks = (end - start + ChunkSize - 1) / ChunkSize;
         System.Threading.Tasks.Parallel.For(0, chunks, c =>
         {
             int s = start + c * ChunkSize;

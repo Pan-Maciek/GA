@@ -527,3 +527,23 @@ public class DoubleFitnessTests
         Assert.Equal(ga.Scores[ga.BestIndex], ga.GetFitness(ga.BestIndex));
     }
 }
+
+public class AllocationRegressionTests
+{
+    /// <summary>
+    /// A serial generation must not allocate. ForRange once captured its parameters in the Parallel.For lambda,
+    /// which made the compiler allocate the closure at method entry even on the serial path (32 B per step).
+    /// </summary>
+    [Fact]
+    public void Serial_step_does_not_allocate()
+    {
+        var ga = GeneticAlgorithm.Create<Sphere>(o => o with { Seed = 1, PopulationSize = 200, Parallel = false });
+        ga.Run(50); // JIT and tier up first
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        ga.Run(500);
+        long perStep = (GC.GetAllocatedBytesForCurrentThread() - before) / 500;
+
+        Assert.Equal(0, perStep);
+    }
+}

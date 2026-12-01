@@ -48,11 +48,17 @@ For problems with no data, put `[Fitness]` directly on the genome and use
 | `GA.Generators` | Incremental source generator (netstandard2.0), shipped inside the GA package |
 | `GA.Samples` | Point spreading, Rastrigin, curve fitting, plus constraint and repair samples: backpack (both), tin can (`[Constraint]` only), team split (`[Repair]` with an `Rng`). Generated code lands in `obj/.../generated` |
 | `GA.Tests` | Generator diagnostics, bit operators, engine determinism and correctness |
+| `GA.Benchmarks` | BenchmarkDotNet: a whole generation (`EngineBenchmarks`), and each operator, record copies and evaluation on their own (`OperatorBenchmarks`) |
 
 ```sh
 dotnet test
 dotnet run -c Release --project GA.Samples
+dotnet run -c Release --project GA.Benchmarks -- --filter '*'                      # all benchmarks
+dotnet run -c Release --project GA.Benchmarks -- --filter '*OperatorBenchmarks*'   # one class
 ```
+
+The benchmarks use a BenchmarkDotNet 0.16 preview, because 0.15 doesn't recognise .NET 11. A steady-state
+serial generation allocates nothing; `[MemoryDiagnoser]` reports it, and a test guards it.
 
 Requires the .NET 11 SDK. The library uses `allows ref struct`, static abstract interface members
 and partial properties.
