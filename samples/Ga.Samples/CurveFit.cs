@@ -28,6 +28,14 @@ public sealed partial class CurveProblem
     public required float[] Xs { get; init; }
     public required float[] Ys { get; init; }
 
+    /// <summary>Starts from the generated recommendation and tweaks it for this problem.</summary>
+    [Options]
+    public GaOptions Options(GaOptions defaults) => defaults with
+    {
+        PopulationSize = 300,
+        MaxGenerations = 2000
+    };
+
     [Fitness(Goal.Minimize)]
     public float MeanSquaredError(CurveFit genome)
     {

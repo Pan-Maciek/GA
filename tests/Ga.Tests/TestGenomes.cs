@@ -37,6 +37,14 @@ public sealed partial class SumProblem
 {
     public int Evaluations;
 
+    /// <summary>Applies to MixedGenome (no specific method); ignores the generated defaults.</summary>
+    [Options]
+    public GaOptions AllGenomes() => new() { PopulationSize = 77 };
+
+    /// <summary>Takes precedence over <see cref="AllGenomes"/> for Sphere.</summary>
+    [Options(typeof(Sphere))]
+    public GaOptions ForSphere(GaOptions defaults) => defaults with { PopulationSize = 123 };
+
     [Fitness]
     public double Sum(MixedGenome g)
     {

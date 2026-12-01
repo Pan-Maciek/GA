@@ -27,10 +27,13 @@ public sealed partial class CurveProblem
 
     [Fitness(Goal.Minimize)]
     public float MeanSquaredError(CurveFit genome) { /* ... */ }
+
+    [Options]                                  // optional: tweak the generated defaults
+    public GaOptions Options(GaOptions defaults) => defaults with { PopulationSize = 300 };
 }
 
-var ga = new GeneticAlgorithm<CurveFit>(problem, new GaOptions { PopulationSize = 300, Seed = 3 });
-ga.Run(maxGenerations: 2000, stop: g => g.BestFitness < 1e-5f);
+var ga = new GeneticAlgorithm<CurveFit>(problem, o => o with { Seed = 3 });
+ga.Run(stop: g => g.BestFitness < 1e-5f);     // up to Options.MaxGenerations
 Console.WriteLine(ga.Best.ToString());
 ```
 
@@ -90,6 +93,37 @@ so there's no virtual call per evaluation even though the problem is a class.
 
 Chunks run in parallel, so **fitness methods must be safe to call concurrently**.
 
+### Options: generated defaults, problem overrides
+The generator gives every genome a `static GaOptions RecommendedOptions`, derived at compile time
+from its complexity:
+
+- **D**: decision variables. Every real or integer scalar counts once, and each binary gene counts
+  once regardless of its bit count.
+- **U**: mutable units, meaning scalars plus bits.
+
+| Option | Recommended value |
+|---|---|
+| `PopulationSize` | 10 × D, rounded up to 10, clamped to [50, 1000] |
+| `EliteCount` | 1% of the population, at least 1 |
+| `TournamentSize` | 2 below 200 individuals, 3 from 200 up |
+| `MutationRate` | 1 / U (one mutated unit per child on average) |
+| `CrossoverRate` | 0.9 |
+| `MaxGenerations` | 50 × D, rounded up to 100, clamped to [200, 5000] |
+
+The generated `<remarks>` on `RecommendedOptions` show the actual numbers and how each was derived.
+These rules live in one place (`src/Ga.Generators/OptionsHeuristic.cs`).
+
+The options used for a run are resolved in this order:
+1. Options passed to the engine: `new GeneticAlgorithm<T>(problem, options)`. Or adjust the problem's
+   options per run with `new GeneticAlgorithm<T>(problem, o => o with { Seed = 1 })`.
+2. The problem's `[Options(typeof(MyGenome))]` method, then its `[Options]` method (all genomes).
+   Signature: `GaOptions Name(GaOptions defaults)`, where `defaults` is the genome's
+   recommendation, or `GaOptions Name()`.
+3. `TGenome.RecommendedOptions`. This is also the default for hand-written `IProblem<T>`
+   implementations.
+
+For the genome-level `[Fitness]` shortcut, use a `static` `[Options]` method on the genome.
+
 ### Operators
 Operators are chosen per gene with attributes. Their parameters are compile-time constants baked
 into the generated calls. Mutation rate is a runtime option (`GaOptions.MutationRate`, default
@@ -136,6 +170,9 @@ identical whether it runs in parallel or sequentially.
 | GA018 / GA019 | Member name reserved for generated code; genome without genes |
 | GA020 / GA021 (warning) | Problem must be a `partial class`; it should be `sealed` |
 | GA022 / GA023 | Problem fitness must take a `[Genome]`; genome fitness can't take parameters |
+| GA024 / GA025 | Invalid `[Options]` signature; more than one `[Options]` method for the same target |
+| GA026 | `[Options(typeof(X))]` where the problem has no `[Fitness]` method for `X` |
+| GA027 (warning) | `[Options]` on a genome without its own `[Fitness]` method is unused |
 
 Invalid genes still get a throwing stub, so you see the GA diagnostic rather than a pile of
 "partial member has no implementation" errors.

@@ -14,6 +14,12 @@ public interface IGenome<TSelf>
     /// <summary>How many scalars of each storage lane one genome occupies.</summary>
     static abstract GenomeLayout Layout { get; }
 
+    /// <summary>
+    /// GA parameters the generator derived from this genome's complexity (number of decision
+    /// variables and mutable units). See the generated remarks for how each value was chosen.
+    /// </summary>
+    static abstract GaOptions RecommendedOptions { get; }
+
     /// <summary>Creates a view over one genome's slices of the lanes.</summary>
     [EditorBrowsable(EditorBrowsableState.Never)]
     static abstract TSelf Create(Span<float> singles, Span<double> doubles, Span<int> ints, Span<ulong> bits);
@@ -54,6 +60,12 @@ public interface IProblem<TGenome>
     where TGenome : IGenome<TGenome>, allows ref struct
 {
     Goal Goal { get; }
+
+    /// <summary>
+    /// GA parameters used when none are passed to the engine. Generated problems route this through
+    /// their <see cref="OptionsAttribute"/> method; by default it is the genome's recommendation.
+    /// </summary>
+    GaOptions CreateOptions() => TGenome.RecommendedOptions;
 
     /// <summary>
     /// Writes canonical scores (higher is better, NaN mapped to -∞) of individuals

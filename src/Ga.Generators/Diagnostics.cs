@@ -88,6 +88,22 @@ internal static class Diagnostics
         "GA023", "Genome fitness cannot take parameters",
         "Fitness method '{0}' on a genome cannot take parameters; move it to a [Problem] class that holds the data and take the genome as the parameter");
 
+    public static readonly DiagnosticDescriptor InvalidOptionsMethod = Error(
+        "GA024", "Invalid options method",
+        "Options method '{0}' {1}");
+
+    public static readonly DiagnosticDescriptor DuplicateOptions = Error(
+        "GA025", "Duplicate options method",
+        "'{0}' declares more than one [Options] method for {1}");
+
+    public static readonly DiagnosticDescriptor OptionsTargetNotEvaluated = Error(
+        "GA026", "Options target is not evaluated by the problem",
+        "Options method '{0}' targets '{1}', but problem '{2}' has no [Fitness] method for that genome");
+
+    public static readonly DiagnosticDescriptor UnusedGenomeOptions = Warning(
+        "GA027", "Genome options are unused",
+        "Options method '{0}' is only used by the genome's own [Fitness] shortcut, which '{1}' does not declare; put it on the [Problem] class instead");
+
     public static readonly DiagnosticDescriptor FitnessNotReadOnly = Warning(
         "GA017", "Fitness method should be readonly",
         "Fitness method '{0}' should be 'readonly' (or the genome declared 'readonly ref partial struct'); it runs in parallel and must not modify genes");

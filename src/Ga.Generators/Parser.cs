@@ -15,10 +15,12 @@ internal static class Parser
     private const string GeneAttribute = "Ga.GeneAttribute";
     private const string BinaryGeneAttribute = "Ga.BinaryGeneAttribute";
     private const string FitnessAttribute = "Ga.FitnessAttribute";
+    private const string OptionsAttribute = "Ga.OptionsAttribute";
+    private const string GaOptionsType = "Ga.GaOptions";
 
     private static readonly HashSet<string> ReservedNames =
     [
-        "Layout", "Create", "Randomize", "Mutate", "Crossover", "DefaultProblem", "DefaultProblemImpl",
+        "Layout", "Create", "Randomize", "Mutate", "Crossover", "DefaultProblem", "DefaultProblemImpl", "RecommendedOptions",
         "__singles", "__doubles", "__ints", "__bits",
     ];
 
@@ -63,11 +65,12 @@ internal static class Parser
         var containing = ContainingTypes(symbol, genomeLocation, diagnostics, ref fatal, ct);
 
         if (fatal)
-            return new GenomeModel(ns, containing, symbol.Name, hintName, true, false, Array.Empty<GeneModel>(), Array.Empty<StubModel>(), null, diagnostics);
+            return new GenomeModel(ns, containing, symbol.Name, hintName, true, false, Array.Empty<GeneModel>(), Array.Empty<StubModel>(), null, null, diagnostics);
 
         var genes = new List<GeneModel>();
         var stubs = new List<StubModel>();
         var fitnessMethods = new List<IMethodSymbol>();
+        var optionsMethods = new List<IMethodSymbol>();
         bool hasToString = false;
 
         foreach (var member in symbol.GetMembers())
@@ -91,6 +94,9 @@ internal static class Parser
                 case IMethodSymbol method when HasAttribute(method, FitnessAttribute):
                     fitnessMethods.Add(method);
                     break;
+                case IMethodSymbol method when HasAttribute(method, OptionsAttribute):
+                    optionsMethods.Add(method);
+                    break;
             }
         }
 
@@ -104,8 +110,18 @@ internal static class Parser
         else if (fitnessMethods.Count == 1)
             fitness = ParseFitness(symbol, fitnessMethods[0], onProblem: false, diagnostics);
 
+        OptionsModel? options = null;
+        if (optionsMethods.Count > 1)
+            Report(diagnostics, Diagnostics.DuplicateOptions, LocationInfo.From(optionsMethods[1].Locations.FirstOrDefault()), symbol.Name, "this genome");
+        else if (optionsMethods.Count == 1)
+        {
+            options = ParseOptions(optionsMethods[0], onProblem: false, diagnostics);
+            if (options is not null && fitnessMethods.Count == 0)
+                Report(diagnostics, Diagnostics.UnusedGenomeOptions, LocationInfo.From(optionsMethods[0].Locations.FirstOrDefault()), optionsMethods[0].Name, symbol.Name);
+        }
+
         bool hasErrors = diagnostics.Any(d => d.Descriptor.DefaultSeverity == DiagnosticSeverity.Error);
-        return new GenomeModel(ns, containing, symbol.Name, hintName, hasErrors, hasToString, genes, stubs, fitness, diagnostics);
+        return new GenomeModel(ns, containing, symbol.Name, hintName, hasErrors, hasToString, genes, stubs, fitness, options, diagnostics);
     }
 
     public static ProblemModel ParseProblem(GeneratorAttributeSyntaxContext context, CancellationToken ct)
@@ -127,7 +143,7 @@ internal static class Parser
         }
         var containing = ContainingTypes(symbol, location, diagnostics, ref fatal, ct);
         if (fatal)
-            return new ProblemModel(ns, containing, symbol.Name, hintName, Array.Empty<FitnessModel>(), diagnostics);
+            return new ProblemModel(ns, containing, symbol.Name, hintName, Array.Empty<FitnessModel>(), Array.Empty<OptionsModel>(), diagnostics);
 
         if (!symbol.IsSealed)
             Report(diagnostics, Diagnostics.ProblemShouldBeSealed, location, symbol.Name);
@@ -152,7 +168,28 @@ internal static class Parser
         if (!anyFitness)
             Report(diagnostics, Diagnostics.MissingFitness, location, symbol.Name);
 
-        return new ProblemModel(ns, containing, symbol.Name, hintName, fitness, diagnostics);
+        var options = new List<OptionsModel>();
+        foreach (var method in symbol.GetMembers().OfType<IMethodSymbol>())
+        {
+            if (!HasAttribute(method, OptionsAttribute)) continue;
+            var model = ParseOptions(method, onProblem: true, diagnostics);
+            if (model is null) continue;
+            var methodLocation = LocationInfo.From(method.Locations.FirstOrDefault());
+            if (model.GenomeType is not null && fitness.All(f => f.GenomeType != model.GenomeType))
+            {
+                Report(diagnostics, Diagnostics.OptionsTargetNotEvaluated, methodLocation, method.Name, TypeShortName(model.GenomeType), symbol.Name);
+                continue;
+            }
+            if (options.Any(o => o.GenomeType == model.GenomeType))
+            {
+                Report(diagnostics, Diagnostics.DuplicateOptions, methodLocation, symbol.Name,
+                    model.GenomeType is null ? "all genomes" : $"genome '{TypeShortName(model.GenomeType)}'");
+                continue;
+            }
+            options.Add(model);
+        }
+
+        return new ProblemModel(ns, containing, symbol.Name, hintName, fitness, options, diagnostics);
     }
 
     private static List<ContainingTypeModel> ContainingTypes(
@@ -418,6 +455,44 @@ internal static class Parser
         bool minimize = attr.ConstructorArguments.Length == 1 && Convert.ToInt32(attr.ConstructorArguments[0].Value) == 1;
 
         return new FitnessModel(method.Name, genomeType, prefix, minimize, method.ReturnType.SpecialType == SpecialType.System_Double);
+    }
+
+    private static OptionsModel? ParseOptions(IMethodSymbol method, bool onProblem, List<DiagnosticInfo> diagnostics)
+    {
+        var location = LocationInfo.From(method.Locations.FirstOrDefault());
+        int errorsBefore = CountErrors(diagnostics);
+
+        if (onProblem && method.IsStatic)
+            Report(diagnostics, Diagnostics.InvalidOptionsMethod, location, method.Name, "must be an instance method of the problem");
+        if (!onProblem && !method.IsStatic)
+            Report(diagnostics, Diagnostics.InvalidOptionsMethod, location, method.Name, "must be static on a genome (a genome has no instance when options are created)");
+        if (method.IsGenericMethod)
+            Report(diagnostics, Diagnostics.InvalidOptionsMethod, location, method.Name, "cannot be generic");
+        if (method.ReturnsByRef || method.ReturnsByRefReadonly || FullName(method.ReturnType as INamedTypeSymbol) != GaOptionsType)
+            Report(diagnostics, Diagnostics.InvalidOptionsMethod, location, method.Name, "must return GaOptions");
+        bool takesDefaults = method.Parameters.Length == 1;
+        if (method.Parameters.Length > 1 ||
+            (takesDefaults && (FullName(method.Parameters[0].Type as INamedTypeSymbol) != GaOptionsType ||
+                               method.Parameters[0].RefKind is RefKind.Ref or RefKind.Out)))
+            Report(diagnostics, Diagnostics.InvalidOptionsMethod, location, method.Name, "must take no parameters or a single 'GaOptions defaults' parameter");
+
+        string? genomeType = null;
+        var attr = method.GetAttributes().First(a => FullName(a.AttributeClass) == OptionsAttribute);
+        if (attr.ConstructorArguments.Length == 1 && attr.ConstructorArguments[0].Value is ITypeSymbol target)
+        {
+            if (!onProblem)
+                Report(diagnostics, Diagnostics.InvalidOptionsMethod, location, method.Name, "on a genome cannot target another genome; remove the typeof argument");
+            genomeType = target.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        }
+
+        if (CountErrors(diagnostics) > errorsBefore) return null;
+        return new OptionsModel(method.Name, genomeType, takesDefaults);
+    }
+
+    private static string TypeShortName(string fullyQualified)
+    {
+        int dot = fullyQualified.LastIndexOf('.');
+        return (dot < 0 ? fullyQualified : fullyQualified.Substring(dot + 1)).Replace("global::", "");
     }
 
     // ---- helpers ----------------------------------------------------------------------------

@@ -113,6 +113,8 @@ internal static class Emitter
             w.Line($"/// <remarks>{offsets[Lane.Single]} float, {offsets[Lane.Double]} double, {offsets[Lane.Int32]} int, {offsets[Lane.Bits]} bits.</remarks>");
             w.Line($"public static global::Ga.GenomeLayout Layout => new({offsets[Lane.Single]}, {offsets[Lane.Double]}, {offsets[Lane.Int32]}, {offsets[Lane.Bits]});");
 
+            EmitRecommendedOptions(w, OptionsHeuristic.Compute(model.Genes));
+
             w.Line();
             w.Line("/// <summary>Creates a view over one individual's slices of the population lanes. Nothing is copied.</summary>");
             w.Line(Never);
@@ -169,7 +171,8 @@ internal static class Emitter
                 w.Open();
                 w.Line("public static readonly DefaultProblemImpl Instance = new();");
                 w.Line();
-                EmitProblemMembers(w, model.Name, fitness, receiver: null, signature);
+                var (expr, doc) = OptionsCall(model.Options, model.Name, receiver: model.Name);
+                EmitProblemMembers(w, model.Name, fitness, receiver: null, signature, expr, doc);
                 w.Close();
             }
 
@@ -222,7 +225,10 @@ internal static class Emitter
             if (!first) w.Line();
             first = false;
             string signature = $"{f.MethodName}({ShortName(f.GenomeType!)})";
-            EmitProblemMembers(w, f.GenomeType!, f, receiver: "this", signature, explicitInterface: true);
+            var options = model.Options.FirstOrDefault(o => o.GenomeType == f.GenomeType)
+                ?? model.Options.FirstOrDefault(o => o.GenomeType is null);
+            var (expr, doc) = OptionsCall(options, f.GenomeType!, receiver: "this");
+            EmitProblemMembers(w, f.GenomeType!, f, receiver: "this", signature, expr, doc, explicitInterface: true);
         }
         w.Close();
 
@@ -232,10 +238,13 @@ internal static class Emitter
     }
 
     /// <summary>Emits Goal and the batched Evaluate loop of an <c>IProblem&lt;TGenome&gt;</c> implementation.</summary>
-    private static void EmitProblemMembers(CodeWriter w, string genomeType, FitnessModel f, string? receiver, string signature, bool explicitInterface = false)
+    private static void EmitProblemMembers(
+        CodeWriter w, string genomeType, FitnessModel f, string? receiver, string signature,
+        string optionsExpression, string optionsDoc, bool explicitInterface = false)
     {
         string iface = $"global::Ga.IProblem<{genomeType}>";
         string goalName = explicitInterface ? $"{iface}.Goal" : "Goal";
+        string optionsName = explicitInterface ? $"{iface}.CreateOptions" : "CreateOptions";
         string evaluateName = explicitInterface ? $"{iface}.Evaluate" : "Evaluate";
         string modifier = explicitInterface ? "" : "public ";
 
@@ -248,6 +257,10 @@ internal static class Emitter
 
         w.Line($"/// <summary>Taken from the <c>[Fitness]</c> attribute of <c>{Xml(signature)}</c>.</summary>");
         w.Line($"{modifier}global::Ga.Goal {goalName} => global::Ga.Goal.{(f.Minimize ? "Minimize" : "Maximize")};");
+        w.Line();
+        w.Line("/// <summary>GA parameters used when none are passed to the engine.</summary>");
+        w.Line($"/// <remarks>{optionsDoc}</remarks>");
+        w.Line($"{modifier}global::Ga.GaOptions {optionsName}() => {optionsExpression};");
         w.Line();
         w.Line($"/// <summary>Scores individuals [<paramref name=\"start\"/>, <paramref name=\"end\"/>) with <c>{Xml(signature)}</c>.</summary>");
         w.Line("/// <remarks>");
@@ -265,6 +278,47 @@ internal static class Emitter
         w.Line("scores[i] = float.IsNaN(score) ? float.NegativeInfinity : score;");
         w.Close();
         w.Close();
+    }
+
+    /// <summary>Expression and remarks for <c>CreateOptions()</c>, given the [Options] method that applies (if any).</summary>
+    private static (string Expression, string Doc) OptionsCall(OptionsModel? options, string genomeType, string receiver)
+    {
+        string defaults = $"{genomeType}.RecommendedOptions";
+        string genome = ShortName(genomeType);
+        if (options is null)
+            return (defaults,
+                $"No <c>[Options]</c> method, so this is <c>{Xml(genome)}.RecommendedOptions</c>, derived from the genome's complexity. " +
+                "Add <c>[Options] GaOptions Options(GaOptions defaults) =&gt; defaults with { ... };</c> to change it.");
+
+        string target = options.GenomeType is null ? "<c>[Options]</c>" : $"<c>[Options(typeof({Xml(genome)}))]</c>";
+        return options.TakesDefaults
+            ? ($"{receiver}.{options.MethodName}({defaults})",
+               $"Calls {target} <c>{options.MethodName}(defaults)</c> with <c>{Xml(genome)}.RecommendedOptions</c> as the defaults.")
+            : ($"{receiver}.{options.MethodName}()",
+               $"Calls {target} <c>{options.MethodName}()</c>; the generated <c>{Xml(genome)}.RecommendedOptions</c> are not used.");
+    }
+
+    private static void EmitRecommendedOptions(CodeWriter w, OptionsHeuristic o)
+    {
+        w.Line();
+        w.Line("/// <summary>GA parameters derived from this genome's complexity; used when no options are given.</summary>");
+        w.Line("/// <remarks>");
+        w.Line("/// <code>");
+        foreach (var (key, value) in o.Explain())
+            w.Line($"/// {key.PadRight(15)} {Xml(value)}");
+        w.Line("/// </code>");
+        w.Line("/// Customise per problem with an <c>[Options]</c> method, e.g. <c>defaults with { PopulationSize = 1000 }</c>,");
+        w.Line("/// or per run with <c>new GeneticAlgorithm&lt;T&gt;(problem, o =&gt; o with { Seed = 1 })</c>.");
+        w.Line("/// </remarks>");
+        w.Line("public static global::Ga.GaOptions RecommendedOptions { get; } = new()");
+        w.Open();
+        w.Line($"PopulationSize = {o.PopulationSize},");
+        w.Line($"EliteCount = {o.EliteCount},");
+        w.Line($"TournamentSize = {o.TournamentSize},");
+        w.Line($"MutationRate = {Literal(o.MutationRate, "float")},");
+        w.Line($"CrossoverRate = {Literal(o.CrossoverRate, "float")},");
+        w.Line($"MaxGenerations = {o.MaxGenerations},");
+        w.Close(";");
     }
 
     private static string ShortName(string fullyQualified)
@@ -295,7 +349,7 @@ internal static class Emitter
         int words = (offsets[Lane.Bits] + 63) / 64;
         w.Line($"//   Totals: {offsets[Lane.Single]} float, {offsets[Lane.Double]} double, {offsets[Lane.Int32]} int, " +
                $"{offsets[Lane.Bits]} bits ({words} ulong word{(words == 1 ? "" : "s")}) = {geneCount} mutable units.");
-        w.Line($"//   Default mutation rate (GaOptions.MutationRate = null): 1 / {geneCount}.");
+        w.Line($"//   Recommended options: {OptionsHeuristic.Compute(model.Genes).Summary}.");
         w.Line(model.Fitness is { } f
             ? $"//   Fitness: {f.MethodName}(), {(f.Minimize ? "minimized" : "maximized")}; GeneticAlgorithm.Create<{model.Name}>() uses it."
             : $"//   Fitness: supplied by [Problem] classes with a [Fitness] method taking {model.Name}.");
@@ -558,7 +612,7 @@ internal static class Emitter
 
         public void Open() { Line("{"); _indent++; }
 
-        public void Close() { _indent--; Line("}"); }
+        public void Close(string suffix = "") { _indent--; Line("}" + suffix); }
 
         public override string ToString() => _sb.ToString();
     }

@@ -147,6 +147,74 @@ public class EngineTests
     }
 }
 
+public class OptionsTests
+{
+    [Fact]
+    public void Recommended_options_follow_genome_complexity()
+    {
+        // MixedGenome: D = 12 real + 2 integer + 3 binary genes = 17 variables; U = 14 scalars + 60 bits = 74 units.
+        var o = MixedGenome.RecommendedOptions;
+        Assert.Equal(170, o.PopulationSize);   // 10 x D
+        Assert.Equal(1, o.EliteCount);         // 1%, at least 1
+        Assert.Equal(2, o.TournamentSize);     // below 200 individuals
+        Assert.Equal(1f / 74, o.MutationRate!.Value, 1e-6f);
+        Assert.Equal(0.9f, o.CrossoverRate);
+        Assert.Equal(900, o.MaxGenerations);   // 50 x D = 850, rounded up to 100
+
+        // Sphere: D = 8 -> 80 individuals, 400 generations; CustomOps: D = 4 -> both hit their lower clamps.
+        Assert.Equal(80, Sphere.RecommendedOptions.PopulationSize);
+        Assert.Equal(400, Sphere.RecommendedOptions.MaxGenerations);
+        Assert.Equal(50, CustomOps.RecommendedOptions.PopulationSize);
+        Assert.Equal(200, CustomOps.RecommendedOptions.MaxGenerations);
+    }
+
+    [Fact]
+    public void Problem_options_methods_are_resolved_per_genome()
+    {
+        var problem = new SumProblem();
+        Assert.Equal(77, ((IProblem<MixedGenome>)problem).CreateOptions().PopulationSize);
+
+        var sphere = ((IProblem<Sphere>)problem).CreateOptions();
+        Assert.Equal(123, sphere.PopulationSize);
+        Assert.Equal(Sphere.RecommendedOptions.MaxGenerations, sphere.MaxGenerations); // built from the defaults
+    }
+
+    [Fact]
+    public void Engine_uses_problem_options_unless_given_and_can_adjust_them()
+    {
+        var problem = new SumProblem();
+        Assert.Equal(123, new GeneticAlgorithm<Sphere>(problem).PopulationSize);
+        Assert.Equal(10, new GeneticAlgorithm<Sphere>(problem, new GaOptions { PopulationSize = 10 }).PopulationSize);
+
+        var adjusted = new GeneticAlgorithm<Sphere>(problem, o => o with { Seed = 9 });
+        Assert.Equal(123, adjusted.PopulationSize);
+        Assert.Equal(9UL, adjusted.Options.Seed);
+
+        Assert.Equal(Sphere.RecommendedOptions.PopulationSize, GeneticAlgorithm.Create<Sphere>().PopulationSize);
+    }
+
+    [Fact]
+    public void Run_without_arguments_uses_max_generations()
+    {
+        var ga = GeneticAlgorithm.Create<Sphere>(o => o with { MaxGenerations = 7, Seed = 1 });
+        ga.Run();
+        Assert.Equal(7, ga.Generation);
+    }
+
+    [Fact]
+    public void Hand_written_problems_default_to_the_genome_recommendation()
+    {
+        IProblem<Sphere> problem = new ManualProblem();
+        Assert.Same(Sphere.RecommendedOptions, problem.CreateOptions());
+    }
+
+    private sealed class ManualProblem : IProblem<Sphere>
+    {
+        public Goal Goal => Goal.Minimize;
+        public void Evaluate(PopulationStorage population, Span<float> scores, int start, int end) { }
+    }
+}
+
 public class BitTests
 {
     [Fact]

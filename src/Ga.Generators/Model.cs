@@ -50,12 +50,16 @@ internal sealed record StubModel(string Name, string Accessibility, string RefKi
 /// </summary>
 internal sealed record FitnessModel(string MethodName, string? GenomeType, string ArgumentPrefix, bool Minimize, bool ReturnsDouble);
 
+/// <summary>An [Options] method. <see cref="GenomeType"/> is the targeted genome, or null for all genomes.</summary>
+internal sealed record OptionsModel(string MethodName, string? GenomeType, bool TakesDefaults);
+
 internal sealed record ProblemModel(
     string? Namespace,
     EquatableArray<ContainingTypeModel> ContainingTypes,
     string Name,
     string HintName,
     EquatableArray<FitnessModel> Fitness,
+    EquatableArray<OptionsModel> Options,
     EquatableArray<DiagnosticInfo> Diagnostics);
 
 internal sealed record ContainingTypeModel(string Keyword, string Name);
@@ -70,6 +74,7 @@ internal sealed record GenomeModel(
     EquatableArray<GeneModel> Genes,
     EquatableArray<StubModel> Stubs,
     FitnessModel? Fitness,
+    OptionsModel? Options,
     EquatableArray<DiagnosticInfo> Diagnostics);
 
 internal sealed record LocationInfo(string FilePath, TextSpan Span, LinePositionSpan LineSpan)

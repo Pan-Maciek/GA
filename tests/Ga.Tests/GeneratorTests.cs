@@ -81,6 +81,8 @@ public class GeneratorTests
         Assert.Contains("// Points: floats [0, 8), BLX-α (α = 0.5).", genome);
         Assert.Contains("with Score(in G), minimized", problem);
         Assert.Contains("negated because the goal is Minimize", problem);
+        Assert.Contains("/// PopulationSize  100 = 10 × D = 100", genome); // 8 (4 points) + 1 int + 1 binary
+        Assert.Contains("CreateOptions() => global::Demo.G.RecommendedOptions;", problem);
     }
 
     public static TheoryData<string, string> InvalidSources => new()
@@ -106,6 +108,11 @@ public class GeneratorTests
         { "GA020", "[Problem] public partial struct P { }" },
         { "GA021", "[Genome] public ref partial struct G { [Gene] public partial ref float X { get; } } [Problem] public partial class P { [Fitness] public float F(G g) => 0; }" },
         { "GA022", "[Problem] public sealed partial class P { [Fitness] public float F(int x) => 0; }" },
+        { "GA024", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { [Fitness] public float F(G g) => 0; [Options] public int O() => 0; }" },
+        { "GA024", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } [Fitness] public float F() => 0; [Options] public GaOptions O(GaOptions d) => d; }" },
+        { "GA025", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { [Fitness] public float F(G g) => 0; [Options] public GaOptions A() => new(); [Options] public GaOptions B() => new(); }" },
+        { "GA026", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } } [Genome] public readonly ref partial struct H { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { [Fitness] public float F(G g) => 0; [Options(typeof(H))] public GaOptions O() => new(); }" },
+        { "GA027", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } [Options] public static GaOptions O(GaOptions d) => d; }" },
         { "GA023", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } [Fitness] public float F(int data) => 0; }" },
     };
 

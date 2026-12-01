@@ -21,14 +21,25 @@ public sealed record GaOptions
     public ulong? Seed { get; init; }
 
     public bool Parallel { get; init; } = true;
+
+    /// <summary>Generation budget used by <see cref="GeneticAlgorithm{TGenome}.Run()"/> and the stop-condition overload.</summary>
+    public int MaxGenerations { get; init; } = 1000;
 }
 
 public static class GeneticAlgorithm
 {
-    /// <summary>Creates an engine for a genome that declares its own [Fitness] method.</summary>
+    /// <summary>
+    /// Creates an engine for a genome that declares its own [Fitness] method. Without
+    /// <paramref name="options"/> the genome's [Options] method or recommended options are used.
+    /// </summary>
     public static GeneticAlgorithm<TGenome> Create<TGenome>(GaOptions? options = null)
         where TGenome : ISelfEvaluatingGenome<TGenome>, allows ref struct
         => new(TGenome.DefaultProblem, options);
+
+    /// <summary>Like <see cref="Create{TGenome}(GaOptions?)"/>, adjusting the default options, e.g. <c>o =&gt; o with { Seed = 1 }</c>.</summary>
+    public static GeneticAlgorithm<TGenome> Create<TGenome>(Func<GaOptions, GaOptions> configure)
+        where TGenome : ISelfEvaluatingGenome<TGenome>, allows ref struct
+        => new(TGenome.DefaultProblem, configure);
 }
 
 /// <summary>
@@ -58,10 +69,19 @@ public class GeneticAlgorithm<TGenome>
     private float[] _nextScores;
     private int _bestIndex;
 
+    /// <summary>Adjusts the problem's default options, e.g. <c>o =&gt; o with { Seed = 1 }</c>.</summary>
+    public GeneticAlgorithm(IProblem<TGenome> problem, Func<GaOptions, GaOptions> configure)
+        : this(problem, configure(problem.CreateOptions()))
+    {
+    }
+
+    /// <param name="problem">Scores the genomes.</param>
+    /// <param name="options">GA parameters; when null, <see cref="IProblem{TGenome}.CreateOptions"/> supplies them.</param>
     public GeneticAlgorithm(IProblem<TGenome> problem, GaOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(problem);
-        Options = options ?? new GaOptions();
+        Options = options ?? problem.CreateOptions();
+        ArgumentOutOfRangeException.ThrowIfNegative(Options.MaxGenerations, nameof(GaOptions.MaxGenerations));
         ArgumentOutOfRangeException.ThrowIfLessThan(Options.PopulationSize, 1, nameof(GaOptions.PopulationSize));
         ArgumentOutOfRangeException.ThrowIfLessThan(Options.TournamentSize, 1, nameof(GaOptions.TournamentSize));
         ArgumentOutOfRangeException.ThrowIfNegative(Options.EliteCount, nameof(GaOptions.EliteCount));
@@ -110,6 +130,12 @@ public class GeneticAlgorithm<TGenome>
 
     /// <summary>Canonical scores (higher is better) of the current population.</summary>
     public ReadOnlySpan<float> Scores => _scores;
+
+    /// <summary>Runs <see cref="GaOptions.MaxGenerations"/> generations.</summary>
+    public void Run() => Run(Options.MaxGenerations);
+
+    /// <summary>Runs until <paramref name="stop"/> returns true or <see cref="GaOptions.MaxGenerations"/> is reached.</summary>
+    public void Run(Func<GeneticAlgorithm<TGenome>, bool> stop) => Run(Options.MaxGenerations, stop);
 
     public void Run(int generations)
     {

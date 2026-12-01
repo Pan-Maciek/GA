@@ -1,0 +1,78 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+
+namespace Ga.Generators;
+
+/// <summary>
+/// Derives GA parameters from a genome's complexity at compile time. The values and the reasoning
+/// behind each one are emitted into the generated <c>RecommendedOptions</c> remarks.
+/// </summary>
+/// <remarks>
+/// D = decision variables: every real/integer scalar counts once (a <c>Point(X, Y)</c> is 2), and a
+/// binary gene counts once however many bits encode it.
+/// U = mutable units: scalars plus individual bits, i.e. what the mutation rate applies to.
+/// </remarks>
+internal sealed record OptionsHeuristic(
+    int RealScalars, int IntegerScalars, int BinaryGenes, int Bits,
+    int PopulationSize, int EliteCount, int TournamentSize, double MutationRate, double CrossoverRate, int MaxGenerations)
+{
+    public const int MinPopulation = 50, MaxPopulation = 1000;
+    public const int MinGenerations = 200, MaxGenerations_ = 5000;
+
+    public int Variables => RealScalars + IntegerScalars + BinaryGenes;
+    public int Units => RealScalars + IntegerScalars + Bits;
+
+    public static OptionsHeuristic Compute(IEnumerable<GeneModel> genes)
+    {
+        int real = 0, integer = 0, binary = 0, bits = 0;
+        foreach (var g in genes)
+        {
+            switch (g.Lane)
+            {
+                case Lane.Bits: binary++; bits += g.Count; break;
+                case Lane.Int32: integer += g.Count; break;
+                default: real += g.Count; break;
+            }
+        }
+
+        int d = Math.Max(1, real + integer + binary);
+        int u = Math.Max(1, real + integer + bits);
+
+        // Population grows linearly with dimensionality (the "10 x D" rule of thumb from DE/real-coded GAs).
+        int population = Clamp(RoundUp(10 * d, 10), MinPopulation, MaxPopulation);
+        // Keep the top 1%: enough to never lose the best, few enough not to stall diversity.
+        int elite = Math.Max(1, population / 100);
+        // Binary tournaments are gentler; larger populations can afford more selection pressure.
+        int tournament = population >= 200 ? 3 : 2;
+        // One mutated unit per child on average.
+        double mutation = 1.0 / u;
+        // Budget grows with dimensionality as well.
+        int generations = Clamp(RoundUp(50 * d, 100), MinGenerations, MaxGenerations_);
+
+        return new OptionsHeuristic(real, integer, binary, bits, population, elite, tournament, mutation, 0.9, generations);
+    }
+
+    /// <summary>Lines for the generated <c>&lt;code&gt;</c> block explaining every value.</summary>
+    public IEnumerable<(string Key, string Value)> Explain()
+    {
+        yield return ("Complexity", $"D = {Variables} decision variables ({RealScalars} real, {IntegerScalars} integer, {BinaryGenes} binary)");
+        yield return ("", $"U = {Units} mutable units ({RealScalars + IntegerScalars} scalars + {Bits} bits)");
+        yield return ("PopulationSize", $"{PopulationSize} = 10 × D = {10 * Variables}, rounded up to a multiple of 10, clamped to [{MinPopulation}, {MaxPopulation}]");
+        yield return ("EliteCount", $"{EliteCount} = 1% of the population, at least 1");
+        yield return ("TournamentSize", $"{TournamentSize} = 2 below 200 individuals (keeps diversity), 3 from 200 up");
+        yield return ("MutationRate", $"{Number(MutationRate)} = 1 / U: one mutated unit per child on average");
+        yield return ("CrossoverRate", $"{Number(CrossoverRate)} = usual value for generational GAs");
+        yield return ("MaxGenerations", $"{MaxGenerations} = 50 × D = {50 * Variables}, rounded up to a multiple of 100, clamped to [{MinGenerations}, {MaxGenerations_}]");
+    }
+
+    public string Summary =>
+        $"population {PopulationSize}, {MaxGenerations} generations, mutation rate 1/{Units}, elite {EliteCount}, tournament {TournamentSize}";
+
+    private static int RoundUp(int value, int step) => (value + step - 1) / step * step;
+
+    private static int Clamp(int value, int min, int max) => Math.Min(max, Math.Max(min, value));
+
+    private static string Number(double value) => value.ToString("G4", CultureInfo.InvariantCulture);
+}
