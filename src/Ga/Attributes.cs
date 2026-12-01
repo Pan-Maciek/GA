@@ -1,0 +1,141 @@
+namespace Ga;
+
+/// <summary>
+/// Marks a <c>ref partial struct</c> as a genome. The source generator emits the storage
+/// layout, gene accessors and the genetic operators for it.
+/// </summary>
+[AttributeUsage(AttributeTargets.Struct, Inherited = false)]
+public sealed class GenomeAttribute : Attribute;
+
+/// <summary>
+/// A real or integer gene. Supported property shapes:
+/// <list type="bullet">
+/// <item><c>partial Span&lt;T&gt; Name { get; }</c> with <see cref="Length"/> set</item>
+/// <item><c>partial ref T Name { get; }</c></item>
+/// <item><c>partial T Name { get; set; }</c></item>
+/// </list>
+/// <c>T</c> is <c>float</c>, <c>double</c>, <c>int</c>, or a struct whose fields are all of one of those types
+/// (for example <c>record struct Point(float X, float Y)</c>).
+/// </summary>
+[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+public sealed class GeneAttribute : Attribute
+{
+    public GeneAttribute() { }
+    public GeneAttribute(double min, double max) { Min = min; Max = max; }
+
+    /// <summary>Lower bound of every scalar in this gene. Defaults to -1 for reals and -100 for integers.</summary>
+    public double Min { get; set; }
+    /// <summary>Upper bound of every scalar in this gene. Defaults to 1 for reals and 100 for integers.</summary>
+    public double Max { get; set; }
+    /// <summary>Number of items for <c>Span&lt;T&gt;</c> genes.</summary>
+    public int Length { get; set; }
+}
+
+/// <summary>
+/// A scalar gene stored as a fixed-point bit string. Mutated by bit flips and crossed over at
+/// bit granularity. Property shape: <c>partial T Name { get; set; }</c> where T is float, double or int.
+/// </summary>
+[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+public sealed class BinaryGeneAttribute : Attribute
+{
+    public BinaryGeneAttribute() { }
+    public BinaryGeneAttribute(double min, double max) { Min = min; Max = max; }
+
+    public double Min { get; set; }
+    public double Max { get; set; }
+    /// <summary>Number of bits (1-52). Defaults to 16 for reals and the minimum needed for integers.</summary>
+    public int Bits { get; set; }
+    /// <summary>Use Gray coding, so neighbouring values differ by a single bit. Default true.</summary>
+    public bool Gray { get; set; } = true;
+}
+
+/// <summary>
+/// Marks a <c>sealed partial class</c> holding problem data and one <see cref="FitnessAttribute"/>
+/// method per genome type it can evaluate, e.g. <c>[Fitness] float Error(MyGenome genome)</c>.
+/// The generator implements <see cref="IProblem{TGenome}"/> for each of those genome types.
+/// </summary>
+[AttributeUsage(AttributeTargets.Class, Inherited = false)]
+public sealed class ProblemAttribute : Attribute;
+
+public enum Goal
+{
+    Maximize,
+    Minimize,
+}
+
+/// <summary>
+/// Marks a fitness method: an instance method returning <c>float</c> or <c>double</c>.
+/// <list type="bullet">
+/// <item>On a <see cref="ProblemAttribute"/> class it takes the genome as its only parameter.</item>
+/// <item>On a <see cref="GenomeAttribute"/> struct it takes no parameters (shortcut for data-free problems).</item>
+/// </list>
+/// </summary>
+[AttributeUsage(AttributeTargets.Method, Inherited = false)]
+public sealed class FitnessAttribute(Goal goal = Goal.Maximize) : Attribute
+{
+    public Goal Goal { get; } = goal;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Mutation operators
+// ---------------------------------------------------------------------------------------------
+
+/// <summary>Adds N(0, sigma * (max - min)) noise and clamps to the domain. Default for real genes.</summary>
+[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+public sealed class GaussianMutationAttribute(double sigma = 0.1) : Attribute
+{
+    public double Sigma { get; } = sigma;
+}
+
+/// <summary>Replaces the value with a uniform random one from the domain. Default for integer genes.</summary>
+[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+public sealed class RandomResetMutationAttribute : Attribute;
+
+/// <summary>Adds a random non-zero integer step in [-step, step]. Integer genes only.</summary>
+[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+public sealed class CreepMutationAttribute(int step = 1) : Attribute
+{
+    public int Step { get; } = step;
+}
+
+/// <summary>Uses a custom <see cref="IMutation{T}"/> implementation.</summary>
+[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+public sealed class MutationAttribute<TOperator> : Attribute;
+
+// ---------------------------------------------------------------------------------------------
+// Crossover operators
+// ---------------------------------------------------------------------------------------------
+
+/// <summary>Each scalar (or bit) is taken from a random parent. Default for integer and binary genes.</summary>
+[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+public sealed class UniformCrossoverAttribute : Attribute;
+
+/// <summary>Prefix from parent A, suffix from parent B, cut at a random point within the gene.</summary>
+[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+public sealed class SinglePointCrossoverAttribute : Attribute;
+
+/// <summary>Middle section from parent B, the rest from parent A.</summary>
+[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+public sealed class TwoPointCrossoverAttribute : Attribute;
+
+/// <summary>child = t*a + (1-t)*b with a random t per gene. Real and integer genes.</summary>
+[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+public sealed class ArithmeticCrossoverAttribute : Attribute;
+
+/// <summary>BLX-alpha: uniform sample from the parents' interval extended by alpha. Default for real genes.</summary>
+[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+public sealed class BlendCrossoverAttribute(double alpha = 0.5) : Attribute
+{
+    public double Alpha { get; } = alpha;
+}
+
+/// <summary>Simulated binary crossover with distribution index eta. Real genes only.</summary>
+[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+public sealed class SbxCrossoverAttribute(double eta = 15) : Attribute
+{
+    public double Eta { get; } = eta;
+}
+
+/// <summary>Uses a custom <see cref="ICrossover{T}"/> implementation.</summary>
+[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+public sealed class CrossoverAttribute<TOperator> : Attribute;

@@ -1,0 +1,129 @@
+using System.Collections.Immutable;
+using Ga.Generators;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+
+namespace Ga.Tests;
+
+public class GeneratorTests
+{
+    private static readonly MetadataReference[] References =
+        ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
+            .Split(Path.PathSeparator)
+            .Select(p => MetadataReference.CreateFromFile(p))
+            .Append(MetadataReference.CreateFromFile(typeof(GenomeAttribute).Assembly.Location))
+            .ToArray();
+
+    private sealed record Result(
+        ImmutableArray<Diagnostic> GeneratorDiagnostics,
+        ImmutableArray<Diagnostic> CompilationErrors,
+        string[] Sources);
+
+    private static Result Run(string source)
+    {
+        var parseOptions = new CSharpParseOptions(LanguageVersion.Preview);
+        var compilation = CSharpCompilation.Create(
+            "Test",
+            [CSharpSyntaxTree.ParseText("using System; using Ga;\n" + source, parseOptions)],
+            References,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+        var driver = CSharpGeneratorDriver.Create([new GenomeGenerator().AsSourceGenerator()], parseOptions: parseOptions)
+            .RunGeneratorsAndUpdateCompilation(compilation, out var output, out var generatorDiagnostics);
+        var errors = output.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToImmutableArray();
+        var sources = driver.GetRunResult().GeneratedTrees.Select(t => t.ToString()).ToArray();
+        return new Result(generatorDiagnostics, errors, sources);
+    }
+
+    private const string ValidSource = """
+        namespace Demo;
+        public record struct P(float X, float Y);
+
+        [Genome]
+        public readonly ref partial struct G
+        {
+            [Gene(-10, 10, Length = 4)] public partial Span<P> Points { get; }
+            [Gene(0, 9)] public partial ref int N { get; }
+            [BinaryGene(0, 1)] public partial float R { get; set; }
+        }
+
+        public static class Outer2 { }
+
+        public partial class Outer
+        {
+            [Problem]
+            public sealed partial class Prob
+            {
+                [Fitness(Goal.Minimize)] public double Score(in G g) => g.N + g.R;
+            }
+        }
+        """;
+
+    [Fact]
+    public void Valid_genome_and_nested_problem_compile_cleanly()
+    {
+        var result = Run(ValidSource);
+        Assert.Empty(result.GeneratorDiagnostics);
+        Assert.Empty(result.CompilationErrors);
+        Assert.Equal(2, result.Sources.Length);
+    }
+
+    [Fact]
+    public void Generated_code_is_documented()
+    {
+        var result = Run(ValidSource);
+        string genome = result.Sources.Single(s => s.Contains("ref partial struct G"));
+        string problem = result.Sources.Single(s => s.Contains("partial class Prob"));
+
+        Assert.Contains("// Genome layout of G (one individual):", genome);
+        Assert.Contains("/// Mutation   Gaussian: x += N(0, σ), σ = 0.1 × (max − min) = 2", genome);
+        Assert.Contains("/// Encoding   16-bit fixed point, Gray-coded", genome);
+        Assert.Contains("// Points: floats [0, 8), BLX-α (α = 0.5).", genome);
+        Assert.Contains("with Score(in G), minimized", problem);
+        Assert.Contains("negated because the goal is Minimize", problem);
+    }
+
+    public static TheoryData<string, string> InvalidSources => new()
+    {
+        { "GA001", "[Genome] public partial struct G { [Gene] public partial ref int N { get; } }" },
+        { "GA004", "[Genome] public ref partial struct G { [Gene] public int N { get; set; } }" },
+        { "GA005", "[Genome] public ref partial struct G { [Gene, BinaryGene] public partial int N { get; set; } }" },
+        { "GA006", "[Genome] public ref partial struct G { [Gene] public partial Span<float> X { get; } }" },
+        { "GA007", "[Genome] public ref partial struct G { [Gene] public partial ref decimal X { get; } }" },
+        { "GA007", "public record struct Mixed(float A, int B); [Genome] public ref partial struct G { [Gene] public partial ref Mixed X { get; } }" },
+        { "GA008", "[Genome] public ref partial struct G { [BinaryGene(Length = 3)] public partial Span<float> X { get; } }" },
+        { "GA009", "[Genome] public ref partial struct G { [Gene(5, -5)] public partial ref float X { get; } }" },
+        { "GA011", "[Genome] public ref partial struct G { [Gene, GaussianMutation, RandomResetMutation] public partial ref float X { get; } }" },
+        { "GA012", "[Genome] public ref partial struct G { [Gene, CreepMutation] public partial ref float X { get; } }" },
+        { "GA012", "[Genome] public ref partial struct G { [BinaryGene, BlendCrossover] public partial float X { get; set; } }" },
+        { "GA013", "public struct Op { } [Genome] public ref partial struct G { [Gene, Mutation<Op>] public partial ref float X { get; } }" },
+        { "GA014", "[Genome] public ref partial struct G { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { }" },
+        { "GA015", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { [Fitness] public float A(G g) => 0; [Fitness] public float B(G g) => 0; }" },
+        { "GA016", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } [Fitness] public int F() => 0; }" },
+        { "GA017", "[Genome] public ref partial struct G { [Gene] public partial ref float X { get; } [Fitness] public float F() => X; }" },
+        { "GA018", "[Genome] public ref partial struct G { [Gene] public partial ref float X { get; } public void Mutate() { } }" },
+        { "GA019", "[Genome] public ref partial struct G { }" },
+        { "GA020", "[Problem] public partial struct P { }" },
+        { "GA021", "[Genome] public ref partial struct G { [Gene] public partial ref float X { get; } } [Problem] public partial class P { [Fitness] public float F(G g) => 0; }" },
+        { "GA022", "[Problem] public sealed partial class P { [Fitness] public float F(int x) => 0; }" },
+        { "GA023", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } [Fitness] public float F(int data) => 0; }" },
+    };
+
+    [Theory]
+    [MemberData(nameof(InvalidSources))]
+    public void Reports_diagnostic(string id, string source)
+    {
+        var result = Run(source);
+        Assert.Contains(result.GeneratorDiagnostics, d => d.Id == id);
+    }
+
+    [Theory]
+    [InlineData("[Genome] public ref partial struct G { [Gene] public partial ref float Ok { get; } [Gene] public partial Span<float> Bad { get; } }")]
+    [InlineData("[Genome] public ref partial struct G { [Gene] public partial ref decimal Bad { get; } [BinaryGene(9, 1)] public partial int Worse { get; set; } }")]
+    public void Invalid_genes_do_not_cause_cascading_compiler_errors(string source)
+    {
+        var result = Run(source);
+        Assert.NotEmpty(result.GeneratorDiagnostics);
+        Assert.Empty(result.CompilationErrors);
+    }
+}

@@ -1,0 +1,222 @@
+namespace Ga.Tests;
+
+public class LayoutAndAccessorTests
+{
+    [Fact]
+    public void Layout_counts_every_lane()
+    {
+        // floats: 5 weights; doubles: 2 * Vec3 + bias = 7; ints: count + level = 2;
+        // bits: ratio 12 + code 8 (range 207 needs 8 bits) + fine 40 = 60.
+        Assert.Equal(new GenomeLayout(5, 7, 2, 60), MixedGenome.Layout);
+    }
+
+    [Fact]
+    public void Accessors_write_through_to_population_storage()
+    {
+        var storage = new PopulationStorage(MixedGenome.Layout, 3);
+        var g = storage.View<MixedGenome>(1);
+
+        g.Weights[4] = 1.5f;
+        g.Positions[1] = new Vec3(0.1, 0.2, 0.3);
+        g.Bias = -2.5;
+        g.Count = 42;
+        g.Level = -7;
+
+        Assert.Equal(1.5f, storage.Singles(1)[4]);
+        Assert.Equal([0.1, 0.2, 0.3], storage.Doubles(1)[3..6].ToArray());
+        Assert.Equal(-2.5, storage.Doubles(1)[6]);
+        Assert.Equal([42, -7], storage.Ints(1).ToArray());
+        Assert.All(storage.Singles(0).ToArray(), v => Assert.Equal(0f, v)); // neighbours untouched
+        Assert.All(storage.Singles(2).ToArray(), v => Assert.Equal(0f, v));
+    }
+
+    [Fact]
+    public void Binary_genes_round_trip_within_resolution()
+    {
+        var storage = new PopulationStorage(MixedGenome.Layout, 1);
+        var g = storage.View<MixedGenome>(0);
+
+        g.Ratio = 0.3f;
+        g.Code = 123;
+        g.Fine = -0.123456789;
+
+        Assert.Equal(0.3f, g.Ratio, 1f / 4095);
+        Assert.Equal(123, g.Code);
+        Assert.Equal(-0.123456789, g.Fine, 2.0 / ((1L << 40) - 1));
+
+        g.Code = 1000; // clamped to the domain
+        Assert.Equal(200, g.Code);
+    }
+
+    [Fact]
+    public void ToString_lists_genes()
+    {
+        var storage = new PopulationStorage(Sphere.Layout, 1);
+        storage.Singles(0)[0] = 1.5f;
+        Assert.StartsWith("Sphere { X = [1.5, 0,", storage.View<Sphere>(0).ToString());
+    }
+}
+
+public class EngineTests
+{
+    [Fact]
+    public void Same_seed_gives_identical_runs_sequential_and_parallel()
+    {
+        var a = GeneticAlgorithm.Create<Sphere>(new GaOptions { PopulationSize = 300, Seed = 42, Parallel = false });
+        var b = GeneticAlgorithm.Create<Sphere>(new GaOptions { PopulationSize = 300, Seed = 42, Parallel = true });
+        a.Run(30);
+        b.Run(30);
+        Assert.Equal(a.Scores.ToArray(), b.Scores.ToArray());
+    }
+
+    [Fact]
+    public void Elitism_never_loses_the_best()
+    {
+        var ga = GeneticAlgorithm.Create<Sphere>(new GaOptions { PopulationSize = 100, Seed = 7 });
+        float previous = ga.BestFitness;
+        for (int i = 0; i < 100; i++)
+        {
+            ga.Step();
+            Assert.True(ga.BestFitness <= previous, $"generation {ga.Generation}: {ga.BestFitness} > {previous}");
+            previous = ga.BestFitness;
+        }
+        Assert.True(previous < 0.1f, $"sphere did not converge: {previous}");
+    }
+
+    [Fact]
+    public void Problem_maximizes_and_genes_stay_in_their_domains()
+    {
+        var problem = new SumProblem();
+        var ga = new GeneticAlgorithm<MixedGenome>(problem, new GaOptions { PopulationSize = 200, Seed = 1 });
+        float initial = ga.BestFitness;
+        ga.Run(200);
+
+        Assert.True(ga.BestFitness > initial);
+        Assert.Equal(200 + 200 * 198, problem.Evaluations); // initial population, then every non-elite child
+        for (int i = 0; i < ga.PopulationSize; i++)
+        {
+            var g = ga[i];
+            Assert.All(g.Weights.ToArray(), w => Assert.InRange(w, -2f, 2f));
+            foreach (var p in g.Positions)
+            {
+                Assert.InRange(p.X, -1, 1);
+                Assert.InRange(p.Y, -1, 1);
+                Assert.InRange(p.Z, -1, 1);
+            }
+            Assert.InRange(g.Bias, -3, 3);
+            Assert.InRange(g.Count, 0, 50);
+            Assert.InRange(g.Level, -10, 10);
+            Assert.InRange(g.Ratio, 0f, 1f);
+            Assert.InRange(g.Code, -7, 200);
+            Assert.InRange(g.Fine, -1, 1);
+        }
+    }
+
+    [Fact]
+    public void One_problem_serves_several_genomes_with_their_own_goals()
+    {
+        var problem = new SumProblem();
+        IProblem<Sphere> sphere = problem;
+        IProblem<MixedGenome> mixed = problem;
+        Assert.Equal(Goal.Minimize, sphere.Goal);
+        Assert.Equal(Goal.Maximize, mixed.Goal);
+
+        var ga = new GeneticAlgorithm<Sphere>(problem, new GaOptions { PopulationSize = 100, Seed = 3 });
+        ga.Run(100);
+        Assert.True(ga.BestFitness < 0.1f);
+    }
+
+    [Fact]
+    public void Custom_operators_are_called()
+    {
+        var ga = GeneticAlgorithm.Create<CustomOps>(new GaOptions { PopulationSize = 50, Seed = 5, MutationRate = 1f, EliteCount = 0 });
+        ga.Step();
+        for (int i = 0; i < ga.PopulationSize; i++)
+            Assert.All(ga[i].X.ToArray(), x => Assert.Equal(1f, x)); // ToMax fills with the domain maximum
+    }
+
+    [Fact]
+    public void NaN_fitness_is_ranked_last()
+    {
+        var storage = new PopulationStorage(Sphere.Layout, 2);
+        storage.Singles(0)[0] = float.NaN;
+        var scores = new float[2];
+        Sphere.DefaultProblem.Evaluate(storage, scores, 0, 2);
+        Assert.Equal(float.NegativeInfinity, scores[0]);
+        Assert.Equal(0f, scores[1]);
+    }
+}
+
+public class BitTests
+{
+    [Fact]
+    public void Codec_round_trips_across_word_boundaries_without_touching_neighbours()
+    {
+        var rng = new Rng(11);
+        for (int trial = 0; trial < 2000; trial++)
+        {
+            int count = 1 + rng.NextInt(64);
+            int offset = rng.NextInt(192 - count);
+            var bits = new ulong[3];
+            for (int w = 0; w < 3; w++) bits[w] = rng.NextUInt64();
+            var before = bits.ToArray();
+            ulong value = rng.NextUInt64() & (count == 64 ? ~0UL : (1UL << count) - 1);
+
+            BitCodec.Write(bits, offset, count, value);
+
+            Assert.Equal(value, BitCodec.Read(bits, offset, count));
+            for (int p = 0; p < 192; p++)
+                if (p < offset || p >= offset + count)
+                    Assert.Equal(Bit(before, p), Bit(bits, p));
+        }
+    }
+
+    [Fact]
+    public void Gray_code_round_trips()
+    {
+        var rng = new Rng(3);
+        for (int i = 0; i < 1000; i++)
+        {
+            ulong v = rng.NextUInt64();
+            Assert.Equal(v, BitCodec.FromGray(BitCodec.ToGray(v)));
+        }
+        Assert.Equal(1UL, ulong.PopCount(BitCodec.ToGray(127) ^ BitCodec.ToGray(128)));
+    }
+
+    public static TheoryData<string> Operators => ["Randomize", "Flip", "Uniform", "SinglePoint", "TwoPoint"];
+
+    [Theory]
+    [MemberData(nameof(Operators))]
+    public void Operators_only_touch_their_bit_range(string op)
+    {
+        var rng = new Rng(99);
+        for (int trial = 0; trial < 500; trial++)
+        {
+            int offset = rng.NextInt(150), count = 1 + rng.NextInt(192 - offset - 1);
+            ulong[] a = [rng.NextUInt64(), rng.NextUInt64(), rng.NextUInt64()];
+            ulong[] b = [rng.NextUInt64(), rng.NextUInt64(), rng.NextUInt64()];
+            ulong[] child = [rng.NextUInt64(), rng.NextUInt64(), rng.NextUInt64()];
+            var before = child.ToArray();
+
+            switch (op)
+            {
+                case "Randomize": BitOperators.Randomize(child, offset, count, ref rng); break;
+                case "Flip": BitOperators.Flip(child, offset, count, 0.5f, ref rng); break;
+                case "Uniform": BitOperators.Uniform(a, b, child, offset, count, ref rng); break;
+                case "SinglePoint": BitOperators.SinglePoint(a, b, child, offset, count, ref rng); break;
+                case "TwoPoint": BitOperators.TwoPoint(a, b, child, offset, count, ref rng); break;
+            }
+
+            for (int p = 0; p < 192; p++)
+            {
+                bool inside = p >= offset && p < offset + count;
+                if (!inside)
+                    Assert.Equal(Bit(before, p), Bit(child, p));
+                else if (op is "Uniform" or "SinglePoint" or "TwoPoint")
+                    Assert.True(Bit(child, p) == Bit(a, p) || Bit(child, p) == Bit(b, p));
+            }
+        }
+    }
+
+    private static bool Bit(ulong[] bits, int p) => ((bits[p >> 6] >> (p & 63)) & 1) != 0;
+}

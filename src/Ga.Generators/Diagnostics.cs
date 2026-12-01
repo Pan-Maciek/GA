@@ -1,0 +1,102 @@
+using Microsoft.CodeAnalysis;
+
+namespace Ga.Generators;
+
+internal static class Diagnostics
+{
+    private const string Category = "Ga";
+
+    private static DiagnosticDescriptor Error(string id, string title, string message) =>
+        new(id, title, message, Category, DiagnosticSeverity.Error, isEnabledByDefault: true);
+
+    private static DiagnosticDescriptor Warning(string id, string title, string message) =>
+        new(id, title, message, Category, DiagnosticSeverity.Warning, isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor GenomeMustBeRefPartialStruct = Error(
+        "GA001", "Genome must be a ref partial struct",
+        "Genome '{0}' must be declared as 'ref partial struct'");
+
+    public static readonly DiagnosticDescriptor GenericGenomeNotSupported = Error(
+        "GA002", "Generic genomes are not supported",
+        "Genome '{0}' cannot be generic");
+
+    public static readonly DiagnosticDescriptor ContainingTypeMustBePartial = Error(
+        "GA003", "Containing type must be partial",
+        "Type '{0}' containing genome '{1}' must be declared partial");
+
+    public static readonly DiagnosticDescriptor GeneMustBePartialProperty = Error(
+        "GA004", "Gene must be a partial instance property",
+        "Gene '{0}' must be a non-static property declared 'partial' without an implementation");
+
+    public static readonly DiagnosticDescriptor ConflictingGeneAttributes = Error(
+        "GA005", "Conflicting gene attributes",
+        "Gene '{0}' cannot have both [Gene] and [BinaryGene]");
+
+    public static readonly DiagnosticDescriptor InvalidGeneShape = Error(
+        "GA006", "Invalid gene property shape",
+        "Gene '{0}': {1}");
+
+    public static readonly DiagnosticDescriptor UnsupportedGeneType = Error(
+        "GA007", "Unsupported gene type",
+        "Gene '{0}' has unsupported type '{1}'; use float, double, int, or a struct whose fields are all one of those types");
+
+    public static readonly DiagnosticDescriptor InvalidBinaryGene = Error(
+        "GA008", "Invalid binary gene",
+        "Binary gene '{0}': {1}");
+
+    public static readonly DiagnosticDescriptor InvalidDomain = Error(
+        "GA009", "Invalid gene domain",
+        "Gene '{0}' has an invalid domain [{1}, {2}]; Min must be less than or equal to Max and both must be finite");
+
+    public static readonly DiagnosticDescriptor MultipleOperators = Error(
+        "GA011", "Multiple operators of the same kind",
+        "Gene '{0}' declares more than one {1} operator");
+
+    public static readonly DiagnosticDescriptor OperatorNotApplicable = Error(
+        "GA012", "Operator not applicable",
+        "Operator '{0}' cannot be applied to {1} gene '{2}'");
+
+    public static readonly DiagnosticDescriptor InvalidCustomOperator = Error(
+        "GA013", "Invalid custom operator",
+        "Operator type '{0}' on gene '{1}' must implement '{2}'");
+
+    public static readonly DiagnosticDescriptor MissingFitness = Error(
+        "GA014", "Problem has no fitness method",
+        "Problem '{0}' must declare at least one [Fitness] method taking a genome, e.g. 'float Error(MyGenome genome)'");
+
+    public static readonly DiagnosticDescriptor MultipleFitness = Error(
+        "GA015", "Multiple fitness methods for one genome",
+        "'{0}' declares more than one [Fitness] method for genome '{1}'");
+
+    public static readonly DiagnosticDescriptor InvalidFitnessSignature = Error(
+        "GA016", "Invalid fitness method signature",
+        "Fitness method '{0}' {1}");
+
+    public static readonly DiagnosticDescriptor ProblemMustBePartialClass = Error(
+        "GA020", "Problem must be a partial class",
+        "Problem '{0}' must be declared as a non-static, non-generic 'partial class'");
+
+    public static readonly DiagnosticDescriptor ProblemShouldBeSealed = Warning(
+        "GA021", "Problem should be sealed",
+        "Problem '{0}' should be 'sealed' so the generated evaluation loop can call its fitness methods directly");
+
+    public static readonly DiagnosticDescriptor FitnessParameterNotGenome = Error(
+        "GA022", "Fitness parameter is not a genome",
+        "Fitness method '{0}' must take a single parameter whose type is marked with [Genome]");
+
+    public static readonly DiagnosticDescriptor FitnessOnGenomeWithParameters = Error(
+        "GA023", "Genome fitness cannot take parameters",
+        "Fitness method '{0}' on a genome cannot take parameters; move it to a [Problem] class that holds the data and take the genome as the parameter");
+
+    public static readonly DiagnosticDescriptor FitnessNotReadOnly = Warning(
+        "GA017", "Fitness method should be readonly",
+        "Fitness method '{0}' should be 'readonly' (or the genome declared 'readonly ref partial struct'); it runs in parallel and must not modify genes");
+
+    public static readonly DiagnosticDescriptor ReservedMemberName = Error(
+        "GA018", "Reserved member name",
+        "Genome '{0}' cannot declare a member named '{1}'; the name is used by generated code");
+
+    public static readonly DiagnosticDescriptor EmptyGenome = Error(
+        "GA019", "Genome has no genes",
+        "Genome '{0}' must declare at least one [Gene] or [BinaryGene] property");
+}
