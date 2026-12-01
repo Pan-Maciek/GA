@@ -17,14 +17,14 @@ internal static class Emitter
     private const string GeneratedCode = "[global::System.CodeDom.Compiler.GeneratedCode(\"GA.Generators\", \"1.0.0\")]";
     private const string Never = "[global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]";
 
-    private sealed record LaneInfo(string Type, string Field, string Parameter, string Span, string Display);
+    private sealed record LaneInfo(string Type, string Field, string Span, string Display);
 
     private static readonly Dictionary<Lane, LaneInfo> Lanes = new()
     {
-        [Lane.Single] = new("float", "__singles", "singles", "global::System.Span<float>", "float"),
-        [Lane.Double] = new("double", "__doubles", "doubles", "global::System.Span<double>", "double"),
-        [Lane.Int32] = new("int", "__ints", "ints", "global::System.Span<int>", "int"),
-        [Lane.Bits] = new("ulong", "__bits", "bits", "global::System.Span<ulong>", "bits"),
+        [Lane.Single] = new("float", "__singles", "global::System.Span<float>", "float"),
+        [Lane.Double] = new("double", "__doubles", "global::System.Span<double>", "double"),
+        [Lane.Int32] = new("int", "__ints", "global::System.Span<int>", "int"),
+        [Lane.Bits] = new("ulong", "__bits", "global::System.Span<ulong>", "bits"),
     };
 
     private static readonly Lane[] LaneOrder = [Lane.Single, Lane.Double, Lane.Int32, Lane.Bits];
@@ -83,15 +83,23 @@ internal static class Emitter
         w.Open();
 
         // ---- storage ----------------------------------------------------------------------
-        w.Line("// Slices of the population's flat lane arrays that belong to this individual.");
-        foreach (var lane in usedLanes)
-            w.Line($"private readonly {Lanes[lane].Span} {Lanes[lane].Field};");
+        // Must match GA.GenomeLayout: lanes ordered by alignment (double, bit words, float, int).
+        var byteOffsets = RecordOffsets(offsets);
+        w.Line("// This individual's record in the population buffer: every lane lives at a fixed byte offset from here.");
+        w.Line("private readonly ref byte __data;");
         w.Line();
-        w.Line($"private {model.Name}({string.Join(", ", LaneOrder.Select(l => $"{Lanes[l].Span} {Lanes[l].Parameter}"))})");
-        w.Open();
+        w.Line($"private {model.Name}(ref byte data) => this.__data = ref data;");
         foreach (var lane in usedLanes)
-            w.Line($"this.{Lanes[lane].Field} = {Lanes[lane].Parameter};");
-        w.Close();
+        {
+            var info = Lanes[lane];
+            int count = lane == Lane.Bits ? (offsets[lane] + 63) / 64 : offsets[lane];
+            w.Line();
+            w.Line($"// {info.Display} lane: bytes [{byteOffsets[lane]}, {byteOffsets[lane] + count * LaneSize(lane)}) of the record.");
+            w.Line($"private readonly {info.Span} {info.Field}");
+            w.Line("    => global::System.Runtime.InteropServices.MemoryMarshal.CreateSpan(" +
+                   $"ref global::System.Runtime.CompilerServices.Unsafe.As<byte, {info.Type}>(" +
+                   $"ref global::System.Runtime.CompilerServices.Unsafe.Add(ref this.__data, {byteOffsets[lane]})), {count});");
+        }
 
         // ---- gene accessors ---------------------------------------------------------------
         foreach (var p in placed)
@@ -112,8 +120,6 @@ internal static class Emitter
 
         if (complete)
         {
-            string ctor = string.Join(", ", LaneOrder.Select(l => $"{Lanes[l].Span} {Lanes[l].Parameter}"));
-
             w.Line();
             w.Line("/// <summary>Number of scalars of each storage lane one genome occupies.</summary>");
             w.Line($"/// <remarks>{offsets[Lane.Single]} float, {offsets[Lane.Double]} double, {offsets[Lane.Int32]} int, {offsets[Lane.Bits]} bits.</remarks>");
@@ -147,10 +153,9 @@ internal static class Emitter
             EmitRecommendedOptions(w, OptionsHeuristic.Compute(model.Genes));
 
             w.Line();
-            w.Line("/// <summary>Creates a view over one individual's slices of the population lanes. Nothing is copied.</summary>");
+            w.Line("/// <summary>Creates a view over one individual's record in the population buffer. Nothing is copied.</summary>");
             w.Line(Never);
-            w.Line($"public static {model.Name} Create({ctor})");
-            w.Line($"    => new {model.Name}({string.Join(", ", LaneOrder.Select(l => Lanes[l].Parameter))});");
+            w.Line($"public static {model.Name} Create(ref byte record) => new {model.Name}(ref record);");
 
             w.Line();
             w.Line("/// <summary>Initialises every gene with uniform random values from its domain.</summary>");
@@ -433,6 +438,17 @@ internal static class Emitter
         string name = TypeName(fullyQualified);
         int dot = name.LastIndexOf('.');
         return dot < 0 ? name : name.Substring(dot + 1);
+    }
+
+    private static int LaneSize(Lane lane) => lane is Lane.Double or Lane.Bits ? 8 : 4;
+
+    /// <summary>Byte offset of each lane inside a record; mirrors <c>GA.GenomeLayout</c>.</summary>
+    private static Dictionary<Lane, int> RecordOffsets(Dictionary<Lane, int> counts)
+    {
+        int bits = counts[Lane.Double] * 8;
+        int singles = bits + (counts[Lane.Bits] + 63) / 64 * 8;
+        int ints = singles + counts[Lane.Single] * 4;
+        return new Dictionary<Lane, int> { [Lane.Double] = 0, [Lane.Bits] = bits, [Lane.Single] = singles, [Lane.Int32] = ints };
     }
 
     // ---- documentation --------------------------------------------------------------------

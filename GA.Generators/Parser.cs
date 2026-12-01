@@ -33,7 +33,7 @@ internal static class Parser
     private static readonly HashSet<string> ReservedNames =
     [
         "Layout", "Create", "Randomize", "Mutate", "Crossover", "DefaultProblem", "DefaultProblemImpl", "RecommendedOptions",
-        "__singles", "__doubles", "__ints", "__bits", "__Format", "__AppendJoin", "__Mutate", "__Crossover",
+        "__data", "__singles", "__doubles", "__ints", "__bits", "__Format", "__AppendJoin", "__Mutate", "__Crossover",
     ];
 
     private static readonly Dictionary<string, (OpKind Kind, bool IsMutation, double DefaultParameter)> Operators = new()

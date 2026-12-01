@@ -20,9 +20,12 @@ public interface IGenome<TSelf>
     /// </summary>
     static abstract GaOptions RecommendedOptions { get; }
 
-    /// <summary>Creates a view over one genome's slices of the lanes.</summary>
+    /// <summary>
+    /// Creates a view over one genome's record: <see cref="GenomeLayout.Stride"/> bytes starting at <paramref name="record"/>,
+    /// 8-byte aligned. The view reads the genes at fixed offsets without bounds checks, so the record must be that large.
+    /// </summary>
     [EditorBrowsable(EditorBrowsableState.Never)]
-    static abstract TSelf Create(Span<float> singles, Span<double> doubles, Span<int> ints, Span<ulong> bits);
+    static abstract TSelf Create(ref byte record);
 
     /// <summary>Fills every gene with a uniform random value from its domain.</summary>
     [EditorBrowsable(EditorBrowsableState.Never)]
@@ -92,10 +95,31 @@ public interface IProblem<TGenome>
     void Repair(PopulationStorage population, int start, int end, ulong seed, ulong stream) { }
 }
 
-/// <summary>Number of scalars per genome in each storage lane.</summary>
+/// <summary>Number of scalars per genome in each storage lane, and where each lane sits in the genome's record.</summary>
+/// <remarks>
+/// One individual is a single contiguous record of <see cref="Stride"/> bytes. Lanes are ordered by alignment
+/// (doubles, bit words, floats, ints) so no padding is needed between them; the stride is rounded up to 8 bytes
+/// so every record keeps 8-byte alignment. The source generator bakes the same offsets into each genome as
+/// constants, so the two must agree.
+/// </remarks>
 public readonly record struct GenomeLayout(int Singles, int Doubles, int Ints, int Bits)
 {
     public int BitWords => (Bits + 63) >> 6;
+
+    /// <summary>Byte offset of the double lane inside a record.</summary>
+    public int DoublesOffset => 0;
+
+    /// <summary>Byte offset of the bit lane (ulong words) inside a record.</summary>
+    public int BitsOffset => Doubles * sizeof(double);
+
+    /// <summary>Byte offset of the float lane inside a record.</summary>
+    public int SinglesOffset => BitsOffset + BitWords * sizeof(ulong);
+
+    /// <summary>Byte offset of the int lane inside a record.</summary>
+    public int IntsOffset => SinglesOffset + Singles * sizeof(float);
+
+    /// <summary>Size in bytes of one individual's record, a multiple of 8.</summary>
+    public int Stride => (IntsOffset + Ints * sizeof(int) + 7) & ~7;
 
     /// <summary>Total number of independently mutable units (scalars plus bits).</summary>
     public int GeneCount => Singles + Doubles + Ints + Bits;

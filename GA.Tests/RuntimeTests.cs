@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace GA.Tests;
 
 public class LayoutAndAccessorTests
@@ -28,6 +30,29 @@ public class LayoutAndAccessorTests
         Assert.Equal([42, -7], storage.Ints(1).ToArray());
         Assert.All(storage.Singles(0).ToArray(), v => Assert.Equal(0f, v)); // neighbours untouched
         Assert.All(storage.Singles(2).ToArray(), v => Assert.Equal(0f, v));
+    }
+
+    [Fact]
+    public unsafe void Each_individual_is_one_aligned_record_with_lanes_ordered_by_alignment()
+    {
+        var layout = MixedGenome.Layout; // 5 float, 7 double, 2 int, 60 bits (1 word)
+        Assert.Equal((0, 56, 64, 84), (layout.DoublesOffset, layout.BitsOffset, layout.SinglesOffset, layout.IntsOffset));
+        Assert.Equal(96, layout.Stride); // 92 rounded up to 8
+
+        var storage = new PopulationStorage(layout, 3);
+        Assert.Equal(0, (nint)Unsafe.AsPointer(ref storage.Record(0)) % 64);
+        Assert.Equal(layout.Stride, (int)Unsafe.ByteOffset(ref storage.Record(0), ref storage.Record(1)));
+
+        // The generator's constant offsets must agree with GenomeLayout's, including the bit lane.
+        var g = storage.View<MixedGenome>(1);
+        g.Code = 123;
+        Assert.NotEqual(0ul, storage.Bits(1)[0]);
+        Assert.Equal(0ul, storage.Bits(0)[0]);
+
+        storage.CopyTo(1, storage, 2);
+        Assert.True(storage.RecordBytes(1).SequenceEqual(storage.RecordBytes(2)));
+        Assert.Equal(123, storage.View<MixedGenome>(2).Code);
+        Assert.Throws<ArgumentOutOfRangeException>(() => storage.Record(3));
     }
 
     [Fact]

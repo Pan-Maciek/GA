@@ -61,16 +61,24 @@ and partial properties.
 
 ### Genome: the representation
 A `ref partial struct` (preferably `readonly`) is a **view** over one individual's slice of the
-population storage. It lives only as long as you hold it. The population owns one array per *lane*:
+population storage. It lives only as long as you hold it. The population is one pinned,
+cache-line-aligned buffer holding a fixed-size *record* per individual, and each record is split
+into *lanes* ordered by alignment:
 
 ```
-float[]  singles   ┐
-double[] doubles   │  individual i owns [i * stride, (i + 1) * stride) of each lane
-int[]    ints      │
-ulong[]  bits      ┘
+individual i at byte i * stride:
+┌──────────────┬──────────────┬─────────────┬───────────┬─────────┐
+│ double lane  │ bit lane     │ float lane  │ int lane  │ padding │  stride = multiple of 8
+│              │ (ulong words)│             │           │         │
+└──────────────┴──────────────┴─────────────┴───────────┴─────────┘
 ```
 
-Each gene gets a contiguous range in its lane, so an operator runs one tight loop over a span.
+All of an individual's genes are therefore adjacent in memory, and copying an individual is one
+block copy. The view holds a single `ref byte` to its record; the generator bakes every lane's byte
+offset in as a constant, so a gene access is a fixed offset from that reference with no bounds
+checks. Each gene gets a contiguous range in its lane, so an operator runs one tight loop over a span.
+Scores and constraint violations are kept in separate dense `double[]` arrays, not in the records,
+because tournament selection reads them at random indices.
 
 | Gene shape | Example |
 |---|---|
@@ -82,7 +90,7 @@ Each gene gets a contiguous range in its lane, so an operator runs one tight loo
 
 `T` can be `float`, `double`, `int`, or any struct whose fields all share one of those types, for
 example `record struct Point(float X, float Y)`. Nested structs are fine too. A `Span<Point>` is just
-`MemoryMarshal.Cast` over the float lane.
+a reinterpretation of the float lane.
 
 The values a gene may take are set with `[Domain(min, max)]` (both inclusive), separately from the
 `[Gene]` / `[BinaryGene]` attribute that picks the representation. Real genes without `[Domain]` use
