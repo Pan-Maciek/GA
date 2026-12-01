@@ -1,12 +1,6 @@
 <Solution>
-  <Folder Name="/src/">
-    <Project Path="src/GA/GA.csproj" />
-    <Project Path="src/GA.Generators/GA.Generators.csproj" />
-  </Folder>
-  <Folder Name="/samples/">
-    <Project Path="samples/GA.Samples/GA.Samples.csproj" />
-  </Folder>
-  <Folder Name="/tests/">
-    <Project Path="tests/GA.Tests/GA.Tests.csproj" />
-  </Folder>
+  <Project Path="GA/GA.csproj" />
+  <Project Path="GA.Generators/GA.Generators.csproj" />
+  <Project Path="GA.Samples/GA.Samples.csproj" />
+  <Project Path="GA.Tests/GA.Tests.csproj" />
 </Solution>

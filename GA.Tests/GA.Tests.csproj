@@ -13,9 +13,9 @@
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\..\src\GA\GA.csproj" />
+    <ProjectReference Include="..\GA\GA.csproj" />
     <!-- Both: runs as an analyzer on the test genomes, and is referenced to drive it in GeneratorTests. -->
-    <ProjectReference Include="..\..\src\GA.Generators\GA.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="true" />
+    <ProjectReference Include="..\GA.Generators\GA.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="true" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />
