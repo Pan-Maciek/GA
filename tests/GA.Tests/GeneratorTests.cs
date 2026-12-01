@@ -1,9 +1,9 @@
 using System.Collections.Immutable;
-using Ga.Generators;
+using GA.Generators;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
-namespace Ga.Tests;
+namespace GA.Tests;
 
 public class GeneratorTests
 {
@@ -24,7 +24,7 @@ public class GeneratorTests
         var parseOptions = new CSharpParseOptions(LanguageVersion.Preview);
         var compilation = CSharpCompilation.Create(
             "Test",
-            [CSharpSyntaxTree.ParseText("using System; using Ga;\n" + source, parseOptions)],
+            [CSharpSyntaxTree.ParseText("using System; using GA;\n" + source, parseOptions)],
             References,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 

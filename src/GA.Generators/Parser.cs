@@ -6,17 +6,17 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-namespace Ga.Generators;
+namespace GA.Generators;
 
 internal static class Parser
 {
-    public const string GenomeAttribute = "Ga.GenomeAttribute";
-    public const string ProblemAttribute = "Ga.ProblemAttribute";
-    private const string GeneAttribute = "Ga.GeneAttribute";
-    private const string BinaryGeneAttribute = "Ga.BinaryGeneAttribute";
-    private const string FitnessAttribute = "Ga.FitnessAttribute";
-    private const string OptionsAttribute = "Ga.OptionsAttribute";
-    private const string GaOptionsType = "Ga.GaOptions";
+    public const string GenomeAttribute = "GA.GenomeAttribute";
+    public const string ProblemAttribute = "GA.ProblemAttribute";
+    private const string GeneAttribute = "GA.GeneAttribute";
+    private const string BinaryGeneAttribute = "GA.BinaryGeneAttribute";
+    private const string FitnessAttribute = "GA.FitnessAttribute";
+    private const string OptionsAttribute = "GA.OptionsAttribute";
+    private const string GaOptionsType = "GA.GaOptions";
 
     private static readonly HashSet<string> ReservedNames =
     [
@@ -26,17 +26,17 @@ internal static class Parser
 
     private static readonly Dictionary<string, (OpKind Kind, bool IsMutation, double DefaultParameter)> Operators = new()
     {
-        ["Ga.GaussianMutationAttribute"] = (OpKind.Gaussian, true, 0.1),
-        ["Ga.RandomResetMutationAttribute"] = (OpKind.RandomReset, true, 0),
-        ["Ga.CreepMutationAttribute"] = (OpKind.Creep, true, 1),
-        ["Ga.MutationAttribute`1"] = (OpKind.CustomMutation, true, 0),
-        ["Ga.UniformCrossoverAttribute"] = (OpKind.Uniform, false, 0),
-        ["Ga.SinglePointCrossoverAttribute"] = (OpKind.SinglePoint, false, 0),
-        ["Ga.TwoPointCrossoverAttribute"] = (OpKind.TwoPoint, false, 0),
-        ["Ga.ArithmeticCrossoverAttribute"] = (OpKind.Arithmetic, false, 0),
-        ["Ga.BlendCrossoverAttribute"] = (OpKind.Blend, false, 0.5),
-        ["Ga.SbxCrossoverAttribute"] = (OpKind.Sbx, false, 15),
-        ["Ga.CrossoverAttribute`1"] = (OpKind.CustomCrossover, false, 0),
+        ["GA.GaussianMutationAttribute"] = (OpKind.Gaussian, true, 0.1),
+        ["GA.RandomResetMutationAttribute"] = (OpKind.RandomReset, true, 0),
+        ["GA.CreepMutationAttribute"] = (OpKind.Creep, true, 1),
+        ["GA.MutationAttribute`1"] = (OpKind.CustomMutation, true, 0),
+        ["GA.UniformCrossoverAttribute"] = (OpKind.Uniform, false, 0),
+        ["GA.SinglePointCrossoverAttribute"] = (OpKind.SinglePoint, false, 0),
+        ["GA.TwoPointCrossoverAttribute"] = (OpKind.TwoPoint, false, 0),
+        ["GA.ArithmeticCrossoverAttribute"] = (OpKind.Arithmetic, false, 0),
+        ["GA.BlendCrossoverAttribute"] = (OpKind.Blend, false, 0.5),
+        ["GA.SbxCrossoverAttribute"] = (OpKind.Sbx, false, 15),
+        ["GA.CrossoverAttribute`1"] = (OpKind.CustomCrossover, false, 0),
     };
 
     public static GenomeModel Parse(GeneratorAttributeSyntaxContext context, CancellationToken ct)
@@ -367,11 +367,11 @@ internal static class Parser
             {
                 var operatorType = attr.AttributeClass!.TypeArguments[0];
                 var laneType = compilation.GetSpecialType(LaneSpecialType(lane));
-                var iface = compilation.GetTypeByMetadataName(mutation ? "Ga.IMutation`1" : "Ga.ICrossover`1")?.Construct(laneType);
+                var iface = compilation.GetTypeByMetadataName(mutation ? "GA.IMutation`1" : "GA.ICrossover`1")?.Construct(laneType);
                 if (iface is null || !operatorType.AllInterfaces.Contains(iface, SymbolEqualityComparer.Default))
                 {
                     Report(diagnostics, Diagnostics.InvalidCustomOperator, location, operatorType.ToDisplayString(), property.Name,
-                        iface?.ToDisplayString() ?? (mutation ? "Ga.IMutation<T>" : "Ga.ICrossover<T>"));
+                        iface?.ToDisplayString() ?? (mutation ? "GA.IMutation<T>" : "GA.ICrossover<T>"));
                     continue;
                 }
                 custom = operatorType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);

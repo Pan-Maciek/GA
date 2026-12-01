@@ -1,6 +1,6 @@
 using System.ComponentModel;
 
-namespace Ga;
+namespace GA;
 
 /// <summary>
 /// Implemented by the source generator for every <see cref="GenomeAttribute"/> struct.

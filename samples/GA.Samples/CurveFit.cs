@@ -1,6 +1,4 @@
-using Ga;
-
-namespace Ga.Samples;
+namespace GA.Samples;
 
 /// <summary>Fits y = a x^3 + b x^2 + c x + d (mixed gene kinds: a real span and a binary scalar).</summary>
 [Genome]

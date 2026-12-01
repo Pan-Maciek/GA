@@ -1,4 +1,4 @@
-# Ga: a source-generated genetic algorithm framework for .NET
+# GA: a source-generated genetic algorithm framework for .NET
 
 You describe **what a solution looks like** (a `[Genome]`) and **how good it is** (a `[Fitness]`
 method). A Roslyn source generator writes everything else at compile time:
@@ -44,14 +44,14 @@ For problems with no data, put `[Fitness]` directly on the genome and use
 
 | Path | What |
 |---|---|
-| `src/Ga` | Runtime: attributes, `IGenome<T>` / `IProblem<T>`, operators, `Rng`, `GeneticAlgorithm<T>` |
-| `src/Ga.Generators` | Incremental source generator (netstandard2.0), shipped inside the Ga package |
-| `samples/Ga.Samples` | Point spreading, Rastrigin, curve fitting. Generated code lands in `obj/.../generated` |
-| `tests/Ga.Tests` | Generator diagnostics, bit operators, engine determinism and correctness |
+| `src/GA` | Runtime: attributes, `IGenome<T>` / `IProblem<T>`, operators, `Rng`, `GeneticAlgorithm<T>` |
+| `src/GA.Generators` | Incremental source generator (netstandard2.0), shipped inside the GA package |
+| `samples/GA.Samples` | Point spreading, Rastrigin, curve fitting. Generated code lands in `obj/.../generated` |
+| `tests/GA.Tests` | Generator diagnostics, bit operators, engine determinism and correctness |
 
 ```sh
 dotnet test
-dotnet run -c Release --project samples/Ga.Samples
+dotnet run -c Release --project samples/GA.Samples
 ```
 
 Requires the .NET 11 SDK. The library uses `allows ref struct`, static abstract interface members
@@ -111,7 +111,7 @@ from its complexity:
 | `MaxGenerations` | 50 × D, rounded up to 100, clamped to [200, 5000] |
 
 The generated `<remarks>` on `RecommendedOptions` show the actual numbers and how each was derived.
-These rules live in one place (`src/Ga.Generators/OptionsHeuristic.cs`).
+These rules live in one place (`src/GA.Generators/OptionsHeuristic.cs`).
 
 The options used for a run are resolved in this order:
 1. Options passed to the engine: `new GeneticAlgorithm<T>(problem, options)`. Or adjust the problem's

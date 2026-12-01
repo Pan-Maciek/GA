@@ -1,7 +1,7 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
 
-namespace Ga;
+namespace GA;
 
 /// <summary>Built-in operators for real-valued lanes (float, double).</summary>
 public static class RealOperators

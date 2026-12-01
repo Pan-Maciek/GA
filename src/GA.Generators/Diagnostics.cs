@@ -1,10 +1,10 @@
 using Microsoft.CodeAnalysis;
 
-namespace Ga.Generators;
+namespace GA.Generators;
 
 internal static class Diagnostics
 {
-    private const string Category = "Ga";
+    private const string Category = "GA";
 
     private static DiagnosticDescriptor Error(string id, string title, string message) =>
         new(id, title, message, Category, DiagnosticSeverity.Error, isEnabledByDefault: true);

@@ -1,6 +1,6 @@
-using Ga;
+using GA;
 
-namespace Ga.Samples;
+namespace GA.Samples;
 
 /// <summary>Classic multimodal benchmark; global minimum 0 at the origin.</summary>
 [Genome]

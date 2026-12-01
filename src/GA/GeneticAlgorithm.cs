@@ -1,6 +1,6 @@
 using System.Runtime.CompilerServices;
 
-namespace Ga;
+namespace GA;
 
 public sealed record GaOptions
 {

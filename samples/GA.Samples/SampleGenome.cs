@@ -1,6 +1,6 @@
-using Ga;
+using GA;
 
-namespace Ga.Samples;
+namespace GA.Samples;
 
 /// <summary>
 /// Spread 32 points inside a 20x20 square so that the closest pair is as far apart as possible.

@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <RootNamespace>GA</RootNamespace>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Ship the generator inside the GA package so consumers get it automatically. -->
+    <ProjectReference Include="..\GA.Generators\GA.Generators.csproj" ReferenceOutputAssembly="false" />
+    <None Include="..\GA.Generators\bin\$(Configuration)\netstandard2.0\GA.Generators.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+  </ItemGroup>
+</Project>

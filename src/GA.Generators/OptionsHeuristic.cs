@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 
-namespace Ga.Generators;
+namespace GA.Generators;
 
 /// <summary>
 /// Derives GA parameters from a genome's complexity at compile time. The values and the reasoning

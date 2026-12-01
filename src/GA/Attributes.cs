@@ -1,4 +1,4 @@
-namespace Ga;
+namespace GA;
 
 /// <summary>
 /// Marks a <c>ref partial struct</c> as a genome. The source generator emits the storage

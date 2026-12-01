@@ -1,6 +1,6 @@
 using System.Diagnostics;
-using Ga;
-using Ga.Samples;
+using GA;
+using GA.Samples;
 
 // No options passed: SampleGenome.RecommendedOptions (derived from its 64 variables) are used.
 Run("Spread 32 points (maximize min distance)", () =>

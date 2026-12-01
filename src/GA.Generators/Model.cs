@@ -6,7 +6,7 @@ using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Text;
 
-namespace Ga.Generators;
+namespace GA.Generators;
 
 // All model types are value-equatable so the incremental pipeline can cache them.
 

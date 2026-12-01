@@ -1,6 +1,6 @@
 using System.Runtime.CompilerServices;
 
-namespace Ga;
+namespace GA;
 
 /// <summary>
 /// Flat storage for a whole population: one array per lane, genome <c>i</c> owns the

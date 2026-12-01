@@ -1,4 +1,4 @@
-namespace Ga.Tests;
+namespace GA.Tests;
 
 public class LayoutAndAccessorTests
 {

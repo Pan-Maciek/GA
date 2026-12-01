@@ -1,4 +1,4 @@
-namespace Ga.Tests;
+namespace GA.Tests;
 
 public record struct Vec3(double X, double Y, double Z);
 

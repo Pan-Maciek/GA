@@ -1,6 +1,6 @@
 using System.Runtime.CompilerServices;
 
-namespace Ga;
+namespace GA;
 
 /// <summary>
 /// xoshiro256** generator. A mutable struct: always pass it by <c>ref</c>.

@@ -4,7 +4,7 @@ using System.Globalization;
 using System.Linq;
 using System.Text;
 
-namespace Ga.Generators;
+namespace GA.Generators;
 
 /// <summary>
 /// Writes the generated half of a genome. Like the Regex source generator, the output is meant to
@@ -14,7 +14,7 @@ namespace Ga.Generators;
 internal static class Emitter
 {
     private const string MemoryMarshal = "global::System.Runtime.InteropServices.MemoryMarshal";
-    private const string GeneratedCode = "[global::System.CodeDom.Compiler.GeneratedCode(\"Ga.Generators\", \"1.0.0\")]";
+    private const string GeneratedCode = "[global::System.CodeDom.Compiler.GeneratedCode(\"GA.Generators\", \"1.0.0\")]";
     private const string Never = "[global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]";
 
     private sealed record LaneInfo(string Type, string Field, string Parameter, string Span, string Display);
@@ -35,8 +35,8 @@ internal static class Emitter
         public LaneInfo Lane => Lanes[Gene.Lane];
         public string SliceOf(string instance) => $"{instance}.{Lane.Field}.Slice({Offset}, {Gene.Count})";
         public string Range => $"[{Offset}, {Offset + Gene.Count})";
-        public bool IsBinary => Gene.Lane == Ga.Generators.Lane.Bits;
-        public bool IsInteger => Gene.Lane == Ga.Generators.Lane.Int32 || (IsBinary && Gene.ElementType == "int");
+        public bool IsBinary => Gene.Lane == Generators.Lane.Bits;
+        public bool IsInteger => Gene.Lane == Generators.Lane.Int32 || (IsBinary && Gene.ElementType == "int");
         public string Kind => IsBinary ? "binary" : IsInteger ? "integer" : "real";
     }
 
@@ -74,7 +74,7 @@ internal static class Emitter
         EmitLayoutComment(w, model, placed, offsets, geneCount);
         w.Line(GeneratedCode);
         w.Line(complete
-            ? $"ref partial struct {model.Name} : global::Ga.{genomeInterface}<{model.Name}>"
+            ? $"ref partial struct {model.Name} : global::GA.{genomeInterface}<{model.Name}>"
             : $"ref partial struct {model.Name}");
         w.Open();
 
@@ -99,7 +99,7 @@ internal static class Emitter
         foreach (var stub in model.Stubs)
         {
             w.Line();
-            w.Line("/// <remarks>This gene is invalid (see the Ga diagnostics); the accessor throws.</remarks>");
+            w.Line("/// <remarks>This gene is invalid (see the GA diagnostics); the accessor throws.</remarks>");
             string setter = stub.HasSetter ? " set => throw null!;" : "";
             w.Line($"{stub.Accessibility} partial {stub.RefKind}{stub.PropertyType} {stub.Name} {{ get => throw null!;{setter} }}");
         }
@@ -111,7 +111,7 @@ internal static class Emitter
             w.Line();
             w.Line("/// <summary>Number of scalars of each storage lane one genome occupies.</summary>");
             w.Line($"/// <remarks>{offsets[Lane.Single]} float, {offsets[Lane.Double]} double, {offsets[Lane.Int32]} int, {offsets[Lane.Bits]} bits.</remarks>");
-            w.Line($"public static global::Ga.GenomeLayout Layout => new({offsets[Lane.Single]}, {offsets[Lane.Double]}, {offsets[Lane.Int32]}, {offsets[Lane.Bits]});");
+            w.Line($"public static global::GA.GenomeLayout Layout => new({offsets[Lane.Single]}, {offsets[Lane.Double]}, {offsets[Lane.Int32]}, {offsets[Lane.Bits]});");
 
             EmitRecommendedOptions(w, OptionsHeuristic.Compute(model.Genes));
 
@@ -124,7 +124,7 @@ internal static class Emitter
             w.Line();
             w.Line("/// <summary>Initialises every gene with uniform random values from its domain.</summary>");
             w.Line(Never);
-            w.Line($"public static void Randomize({model.Name} genome, ref global::Ga.Rng rng)");
+            w.Line($"public static void Randomize({model.Name} genome, ref global::GA.Rng rng)");
             w.Open();
             foreach (var p in placed)
             {
@@ -137,7 +137,7 @@ internal static class Emitter
             w.Line("/// <summary>Mutates every gene with its operator.</summary>");
             w.Line("/// <param name=\"rate\">Probability that any single scalar (or bit) is mutated.</param>");
             w.Line(Never);
-            w.Line($"public static void Mutate({model.Name} genome, float rate, ref global::Ga.Rng rng)");
+            w.Line($"public static void Mutate({model.Name} genome, float rate, ref global::GA.Rng rng)");
             w.Open();
             foreach (var p in placed)
             {
@@ -149,7 +149,7 @@ internal static class Emitter
             w.Line();
             w.Line("/// <summary>Writes a child of <paramref name=\"a\"/> and <paramref name=\"b\"/> into <paramref name=\"child\"/>, gene by gene.</summary>");
             w.Line(Never);
-            w.Line($"public static void Crossover({model.Name} a, {model.Name} b, {model.Name} child, ref global::Ga.Rng rng)");
+            w.Line($"public static void Crossover({model.Name} a, {model.Name} b, {model.Name} child, ref global::GA.Rng rng)");
             w.Open();
             foreach (var p in placed)
             {
@@ -164,10 +164,10 @@ internal static class Emitter
                 w.Line();
                 w.Line($"/// <summary>Problem that scores this genome with its own <c>{signature}</c> method.</summary>");
                 w.Line($"/// <remarks>Used by <c>GeneticAlgorithm.Create&lt;{model.Name}&gt;()</c>. For problems that need data, use a <c>[Problem]</c> class instead.</remarks>");
-                w.Line($"public static global::Ga.IProblem<{model.Name}> DefaultProblem => DefaultProblemImpl.Instance;");
+                w.Line($"public static global::GA.IProblem<{model.Name}> DefaultProblem => DefaultProblemImpl.Instance;");
                 w.Line();
-                w.Line($"/// <summary>Wraps <c>{signature}</c> as a <see cref=\"global::Ga.IProblem{{TGenome}}\"/>.</summary>");
-                w.Line("private sealed class DefaultProblemImpl : global::Ga.IProblem<" + model.Name + ">");
+                w.Line($"/// <summary>Wraps <c>{signature}</c> as a <see cref=\"global::GA.IProblem{{TGenome}}\"/>.</summary>");
+                w.Line("private sealed class DefaultProblemImpl : global::GA.IProblem<" + model.Name + ">");
                 w.Open();
                 w.Line("public static readonly DefaultProblemImpl Instance = new();");
                 w.Line();
@@ -216,7 +216,7 @@ internal static class Emitter
         w.Line("// in parallel, so fitness methods must be safe to run concurrently.");
         w.Line("// -----------------------------------------------------------------------------");
         w.Line(GeneratedCode);
-        string interfaces = string.Join(", ", model.Fitness.Select(f => $"global::Ga.IProblem<{f.GenomeType}>"));
+        string interfaces = string.Join(", ", model.Fitness.Select(f => $"global::GA.IProblem<{f.GenomeType}>"));
         w.Line(model.Fitness.Length == 0 ? $"partial class {model.Name}" : $"partial class {model.Name} : {interfaces}");
         w.Open();
         bool first = true;
@@ -242,7 +242,7 @@ internal static class Emitter
         CodeWriter w, string genomeType, FitnessModel f, string? receiver, string signature,
         string optionsExpression, string optionsDoc, bool explicitInterface = false)
     {
-        string iface = $"global::Ga.IProblem<{genomeType}>";
+        string iface = $"global::GA.IProblem<{genomeType}>";
         string goalName = explicitInterface ? $"{iface}.Goal" : "Goal";
         string optionsName = explicitInterface ? $"{iface}.CreateOptions" : "CreateOptions";
         string evaluateName = explicitInterface ? $"{iface}.Evaluate" : "Evaluate";
@@ -256,11 +256,11 @@ internal static class Emitter
         if (f.Minimize) call = $"-{call}";
 
         w.Line($"/// <summary>Taken from the <c>[Fitness]</c> attribute of <c>{Xml(signature)}</c>.</summary>");
-        w.Line($"{modifier}global::Ga.Goal {goalName} => global::Ga.Goal.{(f.Minimize ? "Minimize" : "Maximize")};");
+        w.Line($"{modifier}global::GA.Goal {goalName} => global::GA.Goal.{(f.Minimize ? "Minimize" : "Maximize")};");
         w.Line();
         w.Line("/// <summary>GA parameters used when none are passed to the engine.</summary>");
         w.Line($"/// <remarks>{optionsDoc}</remarks>");
-        w.Line($"{modifier}global::Ga.GaOptions {optionsName}() => {optionsExpression};");
+        w.Line($"{modifier}global::GA.GaOptions {optionsName}() => {optionsExpression};");
         w.Line();
         w.Line($"/// <summary>Scores individuals [<paramref name=\"start\"/>, <paramref name=\"end\"/>) with <c>{Xml(signature)}</c>.</summary>");
         w.Line("/// <remarks>");
@@ -269,7 +269,7 @@ internal static class Emitter
             : "/// Scores are canonical (higher is better): the goal is Maximize, so the result is used as is.");
         w.Line("/// NaN is mapped to negative infinity so a broken individual never wins a tournament.");
         w.Line("/// </remarks>");
-        w.Line($"{modifier}void {evaluateName}(global::Ga.PopulationStorage population, global::System.Span<float> scores, int start, int end)");
+        w.Line($"{modifier}void {evaluateName}(global::GA.PopulationStorage population, global::System.Span<float> scores, int start, int end)");
         w.Open();
         w.Line("for (int i = start; i < end; i++)");
         w.Open();
@@ -310,7 +310,7 @@ internal static class Emitter
         w.Line("/// Customise per problem with an <c>[Options]</c> method, e.g. <c>defaults with { PopulationSize = 1000 }</c>,");
         w.Line("/// or per run with <c>new GeneticAlgorithm&lt;T&gt;(problem, o =&gt; o with { Seed = 1 })</c>.");
         w.Line("/// </remarks>");
-        w.Line("public static global::Ga.GaOptions RecommendedOptions { get; } = new()");
+        w.Line("public static global::GA.GaOptions RecommendedOptions { get; } = new()");
         w.Open();
         w.Line($"PopulationSize = {o.PopulationSize},");
         w.Line($"EliteCount = {o.EliteCount},");
@@ -483,11 +483,11 @@ internal static class Emitter
                     ? $"this.__bits, {p.Offset}, {g.Count}, {Long(g.Min)}, {Long(g.Max)}, {Bool(g.Gray)}"
                     : $"this.__bits, {p.Offset}, {g.Count}, {Literal(g.Min, g.ElementType)}, {Literal(g.Max, g.ElementType)}, {Bool(g.Gray)}";
                 string get = isInt
-                    ? $"(int)global::Ga.BitCodec.DecodeInteger({args})"
-                    : $"global::Ga.BitCodec.DecodeReal<{g.ElementType}>({args})";
+                    ? $"(int)global::GA.BitCodec.DecodeInteger({args})"
+                    : $"global::GA.BitCodec.DecodeReal<{g.ElementType}>({args})";
                 string set = isInt
-                    ? $"global::Ga.BitCodec.EncodeInteger({args}, value)"
-                    : $"global::Ga.BitCodec.EncodeReal<{g.ElementType}>({args}, value)";
+                    ? $"global::GA.BitCodec.EncodeInteger({args}, value)"
+                    : $"global::GA.BitCodec.EncodeReal<{g.ElementType}>({args}, value)";
                 w.Line($"{g.Accessibility} partial {g.ElementType} {g.Name}");
                 w.Open();
                 w.Line($"get => {get};");
@@ -510,9 +510,9 @@ internal static class Emitter
         string t = p.Lane.Type;
         return g.Lane switch
         {
-            Lane.Bits => $"global::Ga.BitOperators.Randomize(genome.__bits, {p.Offset}, {g.Count}, ref rng);",
-            Lane.Int32 => $"global::Ga.IntegerOperators.RandomUniform<int>({p.SliceOf("genome")}, {Min(p)}, {Max(p)}, ref rng);",
-            _ => $"global::Ga.RealOperators.RandomUniform<{t}>({p.SliceOf("genome")}, {Min(p)}, {Max(p)}, ref rng);",
+            Lane.Bits => $"global::GA.BitOperators.Randomize(genome.__bits, {p.Offset}, {g.Count}, ref rng);",
+            Lane.Int32 => $"global::GA.IntegerOperators.RandomUniform<int>({p.SliceOf("genome")}, {Min(p)}, {Max(p)}, ref rng);",
+            _ => $"global::GA.RealOperators.RandomUniform<{t}>({p.SliceOf("genome")}, {Min(p)}, {Max(p)}, ref rng);",
         };
     }
 
@@ -525,10 +525,10 @@ internal static class Emitter
         string family = g.Lane == Lane.Int32 ? "IntegerOperators" : "RealOperators";
         return op.Kind switch
         {
-            OpKind.BitFlip => $"global::Ga.BitOperators.Flip(genome.__bits, {p.Offset}, {g.Count}, rate, ref rng);",
-            OpKind.Gaussian => $"global::Ga.RealOperators.Gaussian<{t}>({span}, {Min(p)}, {Max(p)}, {Literal(op.Parameter, t)}, rate, ref rng);",
-            OpKind.RandomReset => $"global::Ga.{family}.RandomReset<{t}>({span}, {Min(p)}, {Max(p)}, rate, ref rng);",
-            OpKind.Creep => $"global::Ga.IntegerOperators.Creep<int>({span}, {Min(p)}, {Max(p)}, {Long(op.Parameter)}, rate, ref rng);",
+            OpKind.BitFlip => $"global::GA.BitOperators.Flip(genome.__bits, {p.Offset}, {g.Count}, rate, ref rng);",
+            OpKind.Gaussian => $"global::GA.RealOperators.Gaussian<{t}>({span}, {Min(p)}, {Max(p)}, {Literal(op.Parameter, t)}, rate, ref rng);",
+            OpKind.RandomReset => $"global::GA.{family}.RandomReset<{t}>({span}, {Min(p)}, {Max(p)}, rate, ref rng);",
+            OpKind.Creep => $"global::GA.IntegerOperators.Creep<int>({span}, {Min(p)}, {Max(p)}, {Long(op.Parameter)}, rate, ref rng);",
             OpKind.CustomMutation => $"{op.CustomType}.Mutate({span}, {Min(p)}, {Max(p)}, rate, ref rng);",
             _ => $"// unsupported mutation {op.Kind}",
         };
@@ -541,16 +541,16 @@ internal static class Emitter
         string t = p.Lane.Type;
 
         if (g.Lane == Lane.Bits)
-            return $"global::Ga.BitOperators.{op.Kind}(a.__bits, b.__bits, child.__bits, {p.Offset}, {g.Count}, ref rng);";
+            return $"global::GA.BitOperators.{op.Kind}(a.__bits, b.__bits, child.__bits, {p.Offset}, {g.Count}, ref rng);";
 
         string spans = $"{p.SliceOf("a")}, {p.SliceOf("b")}, {p.SliceOf("child")}";
         string family = g.Lane == Lane.Int32 ? "IntegerOperators" : "RealOperators";
         return op.Kind switch
         {
-            OpKind.Uniform or OpKind.SinglePoint or OpKind.TwoPoint => $"global::Ga.CrossoverOperators.{op.Kind}<{t}>({spans}, ref rng);",
-            OpKind.Arithmetic => $"global::Ga.{family}.Arithmetic<{t}>({spans}, ref rng);",
-            OpKind.Blend => $"global::Ga.RealOperators.Blend<{t}>({spans}, {Min(p)}, {Max(p)}, {Literal(op.Parameter, t)}, ref rng);",
-            OpKind.Sbx => $"global::Ga.RealOperators.Sbx<{t}>({spans}, {Min(p)}, {Max(p)}, {Literal(op.Parameter, t)}, ref rng);",
+            OpKind.Uniform or OpKind.SinglePoint or OpKind.TwoPoint => $"global::GA.CrossoverOperators.{op.Kind}<{t}>({spans}, ref rng);",
+            OpKind.Arithmetic => $"global::GA.{family}.Arithmetic<{t}>({spans}, ref rng);",
+            OpKind.Blend => $"global::GA.RealOperators.Blend<{t}>({spans}, {Min(p)}, {Max(p)}, {Literal(op.Parameter, t)}, ref rng);",
+            OpKind.Sbx => $"global::GA.RealOperators.Sbx<{t}>({spans}, {Min(p)}, {Max(p)}, {Literal(op.Parameter, t)}, ref rng);",
             OpKind.CustomCrossover => $"{op.CustomType}.Crossover({spans}, {Min(p)}, {Max(p)}, ref rng);",
             _ => $"// unsupported crossover {op.Kind}",
         };

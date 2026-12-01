@@ -1,6 +1,6 @@
 using System.Runtime.CompilerServices;
 
-namespace Ga;
+namespace GA;
 
 /// <summary>
 /// Operators for the packed bit lane. Every operator works on the bit range

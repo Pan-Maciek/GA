@@ -1,7 +1,7 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-namespace Ga.Generators;
+namespace GA.Generators;
 
 [Generator(LanguageNames.CSharp)]
 public sealed class GenomeGenerator : IIncrementalGenerator
