@@ -13,10 +13,10 @@ The engine has no reflection, no boxing and no virtual calls per gene.
 [Genome]
 public readonly ref partial struct CurveFit
 {
-    [Gene(-5, 5, Length = 3)]                  // real genes, Gaussian mutation + BLX-α by default
+    [Gene(Length = 3), Domain(-5, 5)]          // real genes, Gaussian mutation + BLX-α by default
     public partial Span<float> Coefficients { get; }
 
-    [BinaryGene(-5, 5, Bits = 20)]             // 20-bit Gray-coded fixed point, bit-flip mutation
+    [BinaryGene(Bits = 20), Domain(-5, 5)]     // 20-bit Gray-coded fixed point, bit-flip mutation
     public partial float Offset { get; set; }
 }
 
@@ -33,7 +33,7 @@ public sealed partial class CurveProblem
 }
 
 var ga = new GeneticAlgorithm<CurveFit>(problem, o => o with { Seed = 3 });
-ga.Run(stop: g => g.BestFitness < 1e-5f);     // up to Options.MaxGenerations
+ga.Run(stop: g => g.BestFitness < 1e-5);     // up to Options.MaxGenerations
 Console.WriteLine(ga.Best.ToString());
 ```
 
@@ -74,15 +74,18 @@ Each gene gets a contiguous range in its lane, so an operator runs one tight loo
 
 | Gene shape | Example |
 |---|---|
-| `Span<T>` with `Length` | `[Gene(-10, 10, Length = 32)] public partial Span<Point> Points { get; }` |
-| `ref T` | `[Gene(0, 100)] public partial ref int Count { get; }` |
-| `T { get; set; }` | `[Gene(-1, 1)] public partial double Bias { get; set; }` |
-| Binary scalar | `[BinaryGene(0, 1, Bits = 12)] public partial float Ratio { get; set; }` |
+| `Span<T>` with `Length` | `[Gene(Length = 32), Domain(-10, 10)] public partial Span<Point> Points { get; }` |
+| `ref T` | `[Gene, Domain(0, 100)] public partial ref int Count { get; }` |
+| `T { get; set; }` | `[Gene, Domain(-1, 1)] public partial double Bias { get; set; }` |
+| Binary scalar | `[BinaryGene(Bits = 12), Domain(0, 1)] public partial float Ratio { get; set; }` |
 
 `T` can be `float`, `double`, `int`, or any struct whose fields all share one of those types, for
 example `record struct Point(float X, float Y)`. Nested structs are fine too. A `Span<Point>` is just
-`MemoryMarshal.Cast` over the float lane. Domains default to [-1, 1] for reals and [-100, 100] for
-integers.
+`MemoryMarshal.Cast` over the float lane.
+
+The values a gene may take are set with `[Domain(min, max)]` (both inclusive), separately from the
+`[Gene]` / `[BinaryGene]` attribute that picks the representation. Real genes without `[Domain]` use
+[-1, 1]; integer genes must declare one (GA033).
 
 ### Problem: data and objective
 A `sealed partial class` holds the data and one `[Fitness]` method per genome type it can evaluate.
@@ -162,7 +165,7 @@ identical whether it runs in parallel or sequentially.
 |---|---|
 | GA001 / GA002 / GA003 | Genome must be a non-generic `ref partial struct`; containing types must be `partial` |
 | GA004 / GA005 | Gene must be a `partial` instance property; `[Gene]` and `[BinaryGene]` are exclusive |
-| GA006 / GA007 / GA008 | Invalid gene shape (e.g. `Span<T>` without `Length`), unsupported type, invalid binary gene |
+| GA006 / GA007 / GA008 | Invalid gene shape (e.g. `Span<T>` without `Length`) or operator parameter (e.g. non-finite σ), unsupported type, invalid binary gene (e.g. `Bits` outside 1-52) |
 | GA009 | Invalid domain (Min > Max or not finite) |
 | GA011 / GA012 / GA013 | Duplicate operator, operator not applicable to the gene kind, bad custom operator type |
 | GA014 / GA015 / GA016 | Problem without fitness, two fitness methods for one genome, bad fitness signature |
@@ -173,9 +176,15 @@ identical whether it runs in parallel or sequentially.
 | GA024 / GA025 | Invalid `[Options]` signature; more than one `[Options]` method for the same target |
 | GA026 | `[Options(typeof(X))]` where the problem has no `[Fitness]` method for `X` |
 | GA027 (warning) | `[Options]` on a genome without its own `[Fitness]` method is unused |
+| GA028 | Domain not representable in the gene type (e.g. `int` bounds outside Int32 or not whole numbers, `float` bounds beyond `float.MaxValue`) |
+| GA029 | Gene item struct has a non-default layout (`LayoutKind.Explicit`, `Size`, `[InlineArray]`), so it is not a contiguous run of scalars |
+| GA030 | Custom operator type is an interface or abstract class |
+| GA031 | `[Fitness]` genome is less accessible than its `[Problem]` class (the generated `IProblem<T>` would not compile) |
+| GA032 / GA033 | `[Domain]` on a property without `[Gene]` / `[BinaryGene]`; integer gene without `[Domain]` |
 
-Invalid genes still get a throwing stub, so you see the GA diagnostic rather than a pile of
-"partial member has no implementation" errors.
+Invalid genes still get a throwing stub (and an invalid genome `[Fitness]` a throwing `DefaultProblem`),
+so the genome keeps implementing `IGenome<T>` and you see the GA diagnostic rather than a pile of
+"partial member has no implementation" or CS0311 errors at every use site.
 
 ## Roadmap
 - Permutation genes (`[PermutationGene]` with OX / PMX / cycle crossover, swap / inversion mutation)

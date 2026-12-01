@@ -15,7 +15,7 @@ Run("Rastrigin, 20 dimensions (minimize)", () =>
 {
     var ga = GeneticAlgorithm.Create<Rastrigin>(o => o with { Seed = 2 });
     Describe(ga.Options);
-    ga.Run(stop: g => g.BestFitness < 1e-3f);
+    ga.Run(stop: g => g.BestFitness < 1e-3);
     Console.WriteLine($"  best value = {ga.BestFitness:F5} after {ga.Generation} generations");
 });
 
@@ -25,7 +25,7 @@ Run("Curve fit with a [Problem] class (minimize MSE)", () =>
     var problem = CurveProblem.FromCubic(0.5f, -1.25f, 2f, 3.3f);
     var ga = new GeneticAlgorithm<CurveFit>(problem, o => o with { Seed = 3 });
     Describe(ga.Options);
-    ga.Run(stop: g => g.BestFitness < 1e-5f);
+    ga.Run(stop: g => g.BestFitness < 1e-5);
     Console.WriteLine($"  MSE = {ga.BestFitness:E3} after {ga.Generation} generations");
     Console.WriteLine($"  {ga.Best.ToString()}");
 });

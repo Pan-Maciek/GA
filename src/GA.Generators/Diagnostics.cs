@@ -115,4 +115,28 @@ internal static class Diagnostics
     public static readonly DiagnosticDescriptor EmptyGenome = Error(
         "GA019", "Genome has no genes",
         "Genome '{0}' must declare at least one [Gene] or [BinaryGene] property");
+
+    public static readonly DiagnosticDescriptor DomainNotRepresentable = Error(
+        "GA028", "Gene domain is not representable",
+        "Gene '{0}' has domain [{1}, {2}] that cannot be used for '{3}' values: {4}");
+
+    public static readonly DiagnosticDescriptor UnsupportedStructLayout = Error(
+        "GA029", "Gene struct cannot be flattened",
+        "Gene '{0}': struct '{1}' cannot be stored as a contiguous run of scalars because {2}; use the default sequential layout");
+
+    public static readonly DiagnosticDescriptor AbstractCustomOperator = Error(
+        "GA030", "Custom operator must be a concrete type",
+        "Operator type '{0}' on gene '{1}' must be a concrete struct or class, not an interface or abstract class");
+
+    public static readonly DiagnosticDescriptor GenomeLessAccessibleThanProblem = Error(
+        "GA031", "Genome is less accessible than the problem",
+        "Fitness method '{0}' takes genome '{1}', which is less accessible than problem '{2}', so the generated 'IProblem<{1}>' implementation would have inconsistent accessibility; make '{1}' at least as accessible as '{2}', or make '{2}' less accessible");
+
+    public static readonly DiagnosticDescriptor DomainWithoutGene = Error(
+        "GA032", "Domain without a gene",
+        "Property '{0}' has [Domain] but no [Gene] or [BinaryGene] attribute");
+
+    public static readonly DiagnosticDescriptor IntegerGeneRequiresDomain = Error(
+        "GA033", "Integer gene requires a domain",
+        "Integer gene '{0}' must declare its range with [Domain(min, max)]; there is no default domain for integers");
 }

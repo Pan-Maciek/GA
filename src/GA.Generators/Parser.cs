@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using Microsoft.CodeAnalysis;
@@ -8,20 +9,28 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace GA.Generators;
 
+/// <remarks>
+/// The parser must never throw: user code is often incomplete while it is being typed, so every
+/// attribute argument is read defensively (erroneous arguments are already reported by the compiler).
+/// </remarks>
 internal static class Parser
 {
     public const string GenomeAttribute = "GA.GenomeAttribute";
     public const string ProblemAttribute = "GA.ProblemAttribute";
     private const string GeneAttribute = "GA.GeneAttribute";
     private const string BinaryGeneAttribute = "GA.BinaryGeneAttribute";
+    private const string DomainAttribute = "GA.DomainAttribute";
     private const string FitnessAttribute = "GA.FitnessAttribute";
     private const string OptionsAttribute = "GA.OptionsAttribute";
     private const string GaOptionsType = "GA.GaOptions";
+    private const string StructLayoutAttribute = "System.Runtime.InteropServices.StructLayoutAttribute";
+    private const string FieldOffsetAttribute = "System.Runtime.InteropServices.FieldOffsetAttribute";
+    private const string InlineArrayAttribute = "System.Runtime.CompilerServices.InlineArrayAttribute";
 
     private static readonly HashSet<string> ReservedNames =
     [
         "Layout", "Create", "Randomize", "Mutate", "Crossover", "DefaultProblem", "DefaultProblemImpl", "RecommendedOptions",
-        "__singles", "__doubles", "__ints", "__bits",
+        "__singles", "__doubles", "__ints", "__bits", "__Format", "__AppendJoin", "__Mutate", "__Crossover",
     ];
 
     private static readonly Dictionary<string, (OpKind Kind, bool IsMutation, double DefaultParameter)> Operators = new()
@@ -39,16 +48,18 @@ internal static class Parser
         ["GA.CrossoverAttribute`1"] = (OpKind.CustomCrossover, false, 0),
     };
 
-    public static GenomeModel Parse(GeneratorAttributeSyntaxContext context, CancellationToken ct)
+    /// <summary>Parses a [Genome] struct; null for every annotated partial declaration but the first.</summary>
+    public static GenomeModel? Parse(GeneratorAttributeSyntaxContext context, CancellationToken ct)
     {
-        var symbol = (INamedTypeSymbol)context.TargetSymbol;
-        var syntax = (TypeDeclarationSyntax)context.TargetNode;
+        if (context.TargetSymbol is not INamedTypeSymbol symbol || context.TargetNode is not TypeDeclarationSyntax syntax ||
+            !IsPrimaryDeclaration(symbol, syntax, GenomeAttribute, ct))
+            return null;
+
         var diagnostics = new List<DiagnosticInfo>();
         var genomeLocation = LocationInfo.From(syntax.Identifier.GetLocation());
 
-        string? ns = symbol.ContainingNamespace.IsGlobalNamespace ? null : symbol.ContainingNamespace.ToDisplayString();
-        string hintName = symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
-            .Replace("global::", "").Replace('<', '[').Replace('>', ']') + ".g.cs";
+        string? ns = symbol.ContainingNamespace is null or { IsGlobalNamespace: true } ? null : symbol.ContainingNamespace.ToDisplayString();
+        string hintName = HintName(symbol, "");
 
         bool fatal = false;
         if (symbol.TypeKind != TypeKind.Struct || !symbol.IsRefLikeType || !syntax.Modifiers.Any(SyntaxKind.PartialKeyword))
@@ -65,7 +76,8 @@ internal static class Parser
         var containing = ContainingTypes(symbol, genomeLocation, diagnostics, ref fatal, ct);
 
         if (fatal)
-            return new GenomeModel(ns, containing, symbol.Name, hintName, true, false, Array.Empty<GeneModel>(), Array.Empty<StubModel>(), null, null, diagnostics);
+            return new GenomeModel(ns, containing, symbol.Name, hintName, HasErrors: true, Fatal: true, ImplementsInterface: false,
+                SelfEvaluating: false, HasToString: false, Array.Empty<GeneModel>(), Array.Empty<StubModel>(), null, null, diagnostics);
 
         var genes = new List<GeneModel>();
         var stubs = new List<StubModel>();
@@ -84,9 +96,9 @@ internal static class Parser
             switch (member)
             {
                 case IPropertySymbol property:
-                    var gene = TryParseGene(property, context.SemanticModel.Compilation, diagnostics);
+                    var gene = TryParseGene(property, context.SemanticModel.Compilation, diagnostics, ct);
                     if (gene is not null) genes.Add(gene);
-                    else if (IsStubCandidate(property)) stubs.Add(Stub(property));
+                    else if (IsStubCandidate(property)) stubs.Add(Stub(property, ct));
                     break;
                 case IMethodSymbol { Name: "ToString", Parameters.Length: 0, IsStatic: false }:
                     hasToString = true;
@@ -100,7 +112,8 @@ internal static class Parser
             }
         }
 
-        if (genes.Count == 0 && !diagnostics.Any(d => d.Descriptor.Id is "GA004" or "GA005" or "GA006" or "GA007" or "GA008"))
+        if (genes.Count == 0 && !diagnostics.Any(d => d.Descriptor.Id is "GA004" or "GA005" or "GA006" or "GA007" or "GA008"
+                or "GA009" or "GA011" or "GA012" or "GA013" or "GA028" or "GA029" or "GA030"))
             Report(diagnostics, Diagnostics.EmptyGenome, genomeLocation, symbol.Name);
 
         // [Fitness] on the genome is optional: the shortcut for problems that need no data.
@@ -121,18 +134,25 @@ internal static class Parser
         }
 
         bool hasErrors = diagnostics.Any(d => d.Descriptor.DefaultSeverity == DiagnosticSeverity.Error);
-        return new GenomeModel(ns, containing, symbol.Name, hintName, hasErrors, hasToString, genes, stubs, fitness, options, diagnostics);
+        // Invalid genes become throwing stubs and an invalid [Fitness] a throwing DefaultProblem, so the genome
+        // keeps implementing IGenome<T> and use sites don't drown in cascading CS0311 errors. Only a user member
+        // clashing with a generated one (GA018) makes the generated members, and so the interface, unusable.
+        bool implementsInterface = !diagnostics.Any(d => d.Descriptor.Id == Diagnostics.ReservedMemberName.Id);
+        return new GenomeModel(ns, containing, symbol.Name, hintName, hasErrors, Fatal: false, implementsInterface,
+            SelfEvaluating: fitnessMethods.Count > 0, hasToString, genes, stubs, fitness, options, diagnostics);
     }
 
-    public static ProblemModel ParseProblem(GeneratorAttributeSyntaxContext context, CancellationToken ct)
+    /// <summary>Parses a [Problem] class; null for every annotated partial declaration but the first.</summary>
+    public static ProblemModel? ParseProblem(GeneratorAttributeSyntaxContext context, CancellationToken ct)
     {
-        var symbol = (INamedTypeSymbol)context.TargetSymbol;
-        var syntax = (TypeDeclarationSyntax)context.TargetNode;
+        if (context.TargetSymbol is not INamedTypeSymbol symbol || context.TargetNode is not TypeDeclarationSyntax syntax ||
+            !IsPrimaryDeclaration(symbol, syntax, ProblemAttribute, ct))
+            return null;
+
         var diagnostics = new List<DiagnosticInfo>();
         var location = LocationInfo.From(syntax.Identifier.GetLocation());
-        string? ns = symbol.ContainingNamespace.IsGlobalNamespace ? null : symbol.ContainingNamespace.ToDisplayString();
-        string hintName = symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
-            .Replace("global::", "").Replace('<', '[').Replace('>', ']') + ".g.cs";
+        string? ns = symbol.ContainingNamespace is null or { IsGlobalNamespace: true } ? null : symbol.ContainingNamespace.ToDisplayString();
+        string hintName = HintName(symbol, ".Problem");
 
         bool fatal = false;
         if (symbol.TypeKind != TypeKind.Class || symbol.IsStatic || symbol.TypeParameters.Length > 0 ||
@@ -171,6 +191,7 @@ internal static class Parser
         var options = new List<OptionsModel>();
         foreach (var method in symbol.GetMembers().OfType<IMethodSymbol>())
         {
+            ct.ThrowIfCancellationRequested();
             if (!HasAttribute(method, OptionsAttribute)) continue;
             var model = ParseOptions(method, onProblem: true, diagnostics);
             if (model is null) continue;
@@ -192,6 +213,49 @@ internal static class Parser
         return new ProblemModel(ns, containing, symbol.Name, hintName, fitness, options, diagnostics);
     }
 
+    /// <summary>
+    /// When the attribute is repeated on several partial declarations of one type, only the first of them
+    /// generates code (the compiler reports the duplicate attribute itself, CS0579).
+    /// </summary>
+    private static bool IsPrimaryDeclaration(INamedTypeSymbol symbol, TypeDeclarationSyntax node, string attributeName, CancellationToken ct)
+    {
+        var annotated = new List<SyntaxNode>();
+        foreach (var attribute in symbol.GetAttributes())
+        {
+            if (FullName(attribute.AttributeClass) != attributeName) continue;
+            var owner = attribute.ApplicationSyntaxReference?.GetSyntax(ct).FirstAncestorOrSelf<TypeDeclarationSyntax>();
+            if (owner is not null) annotated.Add(owner);
+        }
+        if (annotated.Count <= 1) return true;
+
+        foreach (var reference in symbol.DeclaringSyntaxReferences)
+        {
+            var decl = reference.GetSyntax(ct);
+            if (annotated.Any(a => SameNode(a, decl)))
+                return SameNode(decl, node);
+        }
+        return true;
+    }
+
+    private static bool SameNode(SyntaxNode a, SyntaxNode b) => a.SyntaxTree == b.SyntaxTree && a.Span == b.Span;
+
+    private static string HintName(INamedTypeSymbol symbol, string suffix)
+    {
+        string name = symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
+            .Replace("global::", "").Replace('<', '[').Replace('>', ']');
+        // File-local types of the same name in different files would otherwise collide.
+        if (symbol.IsFileLocal)
+            name += "." + StableHash(symbol.DeclaringSyntaxReferences.FirstOrDefault()?.SyntaxTree.FilePath ?? "").ToString("x8", CultureInfo.InvariantCulture);
+        return name + suffix + ".g.cs";
+    }
+
+    private static uint StableHash(string text)
+    {
+        uint hash = 2166136261;
+        foreach (char c in text) hash = (hash ^ c) * 16777619;
+        return hash;
+    }
+
     private static List<ContainingTypeModel> ContainingTypes(
         INamedTypeSymbol symbol, LocationInfo? location, List<DiagnosticInfo> diagnostics, ref bool fatal, CancellationToken ct)
     {
@@ -210,14 +274,20 @@ internal static class Parser
         return containing;
     }
 
-    private static GeneModel? TryParseGene(IPropertySymbol property, Compilation compilation, List<DiagnosticInfo> diagnostics)
+    private static GeneModel? TryParseGene(IPropertySymbol property, Compilation compilation, List<DiagnosticInfo> diagnostics, CancellationToken ct)
     {
         var geneAttr = property.GetAttributes().FirstOrDefault(a => FullName(a.AttributeClass) == GeneAttribute);
         var binaryAttr = property.GetAttributes().FirstOrDefault(a => FullName(a.AttributeClass) == BinaryGeneAttribute);
-        if (geneAttr is null && binaryAttr is null) return null;
+        var domainAttr = property.GetAttributes().FirstOrDefault(a => FullName(a.AttributeClass) == DomainAttribute);
 
         string name = property.Name;
         var location = LocationInfo.From(property.Locations.FirstOrDefault());
+        if (geneAttr is null && binaryAttr is null)
+        {
+            if (domainAttr is not null)
+                Report(diagnostics, Diagnostics.DomainWithoutGene, location, name);
+            return null;
+        }
         int errorsBefore = CountErrors(diagnostics);
 
         if (geneAttr is not null && binaryAttr is not null)
@@ -234,23 +304,29 @@ internal static class Parser
         bool isBinary = binaryAttr is not null;
         var attr = (geneAttr ?? binaryAttr)!;
 
+        // Erroneous arguments (Kind == Error) are reported by the compiler; they are ignored here.
         double? min = null, max = null;
-        int length = 0, bits = 0;
+        int length = 0;
+        int? bits = null;
         bool gray = true;
-        if (attr.ConstructorArguments.Length == 2)
+        bool domainErroneous = false;
+        if (domainAttr is not null)
         {
-            min = ToDouble(attr.ConstructorArguments[0]);
-            max = ToDouble(attr.ConstructorArguments[1]);
+            if (domainAttr.ConstructorArguments.Length == 2)
+            {
+                min = TryGetDouble(domainAttr.ConstructorArguments[0]);
+                max = TryGetDouble(domainAttr.ConstructorArguments[1]);
+            }
+            // An argument that failed to bind is already a compiler error; don't add a second one.
+            domainErroneous = min is null || max is null;
         }
         foreach (var named in attr.NamedArguments)
         {
             switch (named.Key)
             {
-                case "Min": min = ToDouble(named.Value); break;
-                case "Max": max = ToDouble(named.Value); break;
-                case "Length": length = (int)named.Value.Value!; break;
-                case "Bits": bits = (int)named.Value.Value!; break;
-                case "Gray": gray = (bool)named.Value.Value!; break;
+                case "Length": if (TryGet(named.Value, out int l)) length = l; break;
+                case "Bits": if (TryGet(named.Value, out int b)) bits = b; break;
+                case "Gray": if (TryGet(named.Value, out bool g)) gray = g; break;
             }
         }
 
@@ -259,7 +335,8 @@ internal static class Parser
         ITypeSymbol element;
         if (property.ReturnsByRef) { shape = GeneShape.Ref; element = property.Type; }
         else if (property.ReturnsByRefReadonly) { shape = GeneShape.RefReadOnly; element = property.Type; }
-        else if (property.Type is INamedTypeSymbol { IsGenericType: true } named && named.ConstructedFrom.ToDisplayString() == "System.Span<T>")
+        else if (property.Type is INamedTypeSymbol { IsGenericType: true, TypeArguments.Length: 1 } named &&
+                 named.ConstructedFrom.ToDisplayString() == "System.Span<T>")
         {
             shape = GeneShape.Span;
             element = named.TypeArguments[0];
@@ -282,37 +359,62 @@ internal static class Parser
 
         // ---- element type -> lane -------------------------------------------------------
         Lane lane;
+        Lane valueLane; // the scalar type the bounds are expressed in
         int scalarsPerItem;
         if (isBinary)
         {
             if (shape != GeneShape.Value)
                 Report(diagnostics, Diagnostics.InvalidBinaryGene, location, name, "must be declared as 'partial T Name { get; set; }'");
-            if (!TryScalarLane(element, out var valueLane))
+            if (!TryScalarLane(element, out valueLane))
             {
                 Report(diagnostics, Diagnostics.InvalidBinaryGene, location, name, "type must be float, double or int");
                 return null;
             }
             lane = Lane.Bits;
             scalarsPerItem = 1;
-            bool isInteger = valueLane == Lane.Int32;
-            ResolveDomain(isInteger, ref min, ref max);
-            if (bits == 0)
-                bits = isInteger ? BitsFor((ulong)(max!.Value - min!.Value)) : 16;
-            if (bits is < 1 or > 52)
-                Report(diagnostics, Diagnostics.InvalidBinaryGene, location, name, "Bits must be between 1 and 52");
         }
         else
         {
-            if (!TryFlatten(element, 0, out lane, out scalarsPerItem))
+            var flatten = TryFlatten(element, 0, out lane, out scalarsPerItem);
+            if (flatten.Error is not null)
+            {
+                Report(diagnostics, Diagnostics.UnsupportedStructLayout, location, name, flatten.Struct!.ToDisplayString(), flatten.Error);
+                return null;
+            }
+            if (!flatten.Ok)
             {
                 Report(diagnostics, Diagnostics.UnsupportedGeneType, location, name, element.ToDisplayString());
                 return null;
             }
-            ResolveDomain(lane == Lane.Int32, ref min, ref max);
+            valueLane = lane;
+            if ((long)scalarsPerItem * length > int.MaxValue / 2)
+                Report(diagnostics, Diagnostics.InvalidGeneShape, location, name, "Length is too large");
         }
 
-        if (double.IsNaN(min!.Value) || double.IsInfinity(min.Value) || double.IsNaN(max!.Value) || double.IsInfinity(max.Value) || min > max)
-            Report(diagnostics, Diagnostics.InvalidDomain, location, name, min.Value.ToString(), max!.Value.ToString());
+        // ---- domain: validated before anything is computed from it ------------------------
+        bool isInteger = valueLane == Lane.Int32;
+        if (isInteger && domainAttr is null)
+            Report(diagnostics, Diagnostics.IntegerGeneRequiresDomain, location, name);
+        bool domainSupplied = !domainErroneous && (domainAttr is not null || !isInteger);
+        min ??= isInteger ? 0 : -1;
+        max ??= isInteger ? 0 : 1;
+        bool domainValid = domainSupplied && IsFinite(min.Value) && IsFinite(max.Value) && min.Value <= max.Value;
+        if (domainSupplied && !domainValid)
+            Report(diagnostics, Diagnostics.InvalidDomain, location, name, Format(min.Value), Format(max.Value));
+        else if (domainValid && DomainProblem(valueLane, min.Value, max.Value) is { } problem)
+        {
+            Report(diagnostics, Diagnostics.DomainNotRepresentable, location, name, Format(min.Value), Format(max.Value), LaneTypeName(valueLane), problem);
+            domainValid = false;
+        }
+
+        if (isBinary)
+        {
+            // Explicit Bits (even 0) is validated; only an absent Bits argument means "choose for me".
+            int resolvedBits = bits ?? (isInteger && domainValid ? BitsFor((ulong)(max.Value - min.Value)) : 16);
+            if (resolvedBits is < 1 or > 52)
+                Report(diagnostics, Diagnostics.InvalidBinaryGene, location, name, "Bits must be between 1 and 52");
+            bits = resolvedBits;
+        }
 
         // ---- operators ------------------------------------------------------------------
         var laneKind = isBinary ? "binary" : lane == Lane.Int32 ? "integer" : "real";
@@ -324,20 +426,41 @@ internal static class Parser
         bool scalar = element.SpecialType is SpecialType.System_Single or SpecialType.System_Double or SpecialType.System_Int32;
         return new GeneModel(
             name,
-            SyntaxFacts.GetText(property.DeclaredAccessibility),
+            Accessors(property, ct),
             shape,
-            property.SetMethod is not null,
             property.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
             element.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
             scalar,
             lane,
             length,
-            isBinary ? bits : scalarsPerItem * length,
+            isBinary ? bits!.Value : scalarsPerItem * length,
             min.Value,
             max.Value,
             gray,
             mutation,
             crossover);
+    }
+
+    /// <summary>Why a finite, ordered domain cannot be used for the given scalar type, or null when it can.</summary>
+    private static string? DomainProblem(Lane lane, double min, double max)
+    {
+        switch (lane)
+        {
+            case Lane.Int32:
+                if (min < int.MinValue || max > int.MaxValue)
+                    return $"bounds must be within [{int.MinValue.ToString(CultureInfo.InvariantCulture)}, {int.MaxValue.ToString(CultureInfo.InvariantCulture)}]";
+                if (Math.Floor(min) != min || Math.Floor(max) != max)
+                    return "bounds of integer genes must be whole numbers";
+                return null;
+            case Lane.Single:
+                if (Math.Abs(min) > float.MaxValue || Math.Abs(max) > float.MaxValue)
+                    return $"bounds must be within ±{Format(float.MaxValue)}";
+                if ((double)(float)max - (float)min > float.MaxValue)
+                    return $"Max - Min must not exceed {Format(float.MaxValue)}";
+                return null;
+            default:
+                return IsFinite(max - min) ? null : "Max - Min must be finite";
+        }
     }
 
     private static OpModel ParseOperator(
@@ -361,11 +484,19 @@ internal static class Parser
                 continue;
             }
 
-            double parameter = attr.ConstructorArguments.Length > 0 ? ToDouble(attr.ConstructorArguments[0]) : op.DefaultParameter;
+            double parameter = op.DefaultParameter;
+            if (attr.ConstructorArguments.Length > 0)
+            {
+                // An erroneous argument is a compiler error already; fall back to the default meanwhile.
+                if (TryGetDouble(attr.ConstructorArguments[0]) is { } value) parameter = value;
+            }
+
             string? custom = null;
             if (op.Kind is OpKind.CustomMutation or OpKind.CustomCrossover)
             {
-                var operatorType = attr.AttributeClass!.TypeArguments[0];
+                if (attr.AttributeClass!.TypeArguments.Length != 1) continue;
+                var operatorType = attr.AttributeClass.TypeArguments[0];
+                if (operatorType.TypeKind == TypeKind.Error) continue; // CS0246 already
                 var laneType = compilation.GetSpecialType(LaneSpecialType(lane));
                 var iface = compilation.GetTypeByMetadataName(mutation ? "GA.IMutation`1" : "GA.ICrossover`1")?.Construct(laneType);
                 if (iface is null || !operatorType.AllInterfaces.Contains(iface, SymbolEqualityComparer.Default))
@@ -374,20 +505,29 @@ internal static class Parser
                         iface?.ToDisplayString() ?? (mutation ? "GA.IMutation<T>" : "GA.ICrossover<T>"));
                     continue;
                 }
+                // Static abstract members can only be called through a type parameter that is a concrete type.
+                if (operatorType.TypeKind is TypeKind.Interface or TypeKind.TypeParameter || operatorType.IsAbstract)
+                {
+                    Report(diagnostics, Diagnostics.AbstractCustomOperator, location, operatorType.ToDisplayString(), property.Name);
+                    continue;
+                }
                 custom = operatorType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
             }
 
-            bool validParameter = op.Kind switch
+            // Parameters are emitted as literals of the lane type: they must be finite and fit it.
+            bool representable = IsFinite(parameter) && (lane != Lane.Single || Math.Abs(parameter) <= float.MaxValue);
+            (bool valid, string requirement) = op.Kind switch
             {
-                OpKind.Gaussian => parameter > 0,
-                OpKind.Creep => parameter >= 1,
-                OpKind.Blend or OpKind.Sbx => parameter >= 0,
-                _ => true,
+                OpKind.Gaussian => (parameter > 0, "a finite value > 0"),
+                OpKind.Creep => (parameter >= 1, "a whole number >= 1"),
+                OpKind.Blend or OpKind.Sbx => (parameter >= 0, "a finite value >= 0"),
+                _ => (true, "finite"),
             };
-            if (!validParameter)
+            if (!valid || !representable)
             {
                 Report(diagnostics, Diagnostics.InvalidGeneShape, location, property.Name,
-                    $"invalid parameter {parameter} for operator '{attr.AttributeClass!.Name}'");
+                    $"invalid parameter {Format(parameter)} for operator '{attr.AttributeClass!.Name}'; it must be {requirement}" +
+                    (lane == Lane.Single ? " that fits in a float" : ""));
                 continue;
             }
 
@@ -436,8 +576,11 @@ internal static class Parser
             {
                 var p = method.Parameters[0];
                 if (p.RefKind is RefKind.Ref or RefKind.Out)
-                    Report(diagnostics, Diagnostics.InvalidFitnessSignature, location, method.Name, "must take the genome by value or 'in'");
+                    Report(diagnostics, Diagnostics.InvalidFitnessSignature, location, method.Name, "must take the genome by value, 'in' or 'ref readonly'");
+                else if (p.Type is INamedTypeSymbol genome && !IsAtLeastAsVisibleAs(genome, owner))
+                    Report(diagnostics, Diagnostics.GenomeLessAccessibleThanProblem, location, method.Name, genome.ToDisplayString(), owner.ToDisplayString());
                 genomeType = p.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+                // The generated loop passes a local, so 'in' works for both 'in' and 'ref readonly' parameters.
                 prefix = p.RefKind is RefKind.In or RefKind.RefReadOnlyParameter ? "in " : "";
             }
         }
@@ -452,7 +595,7 @@ internal static class Parser
             Report(diagnostics, Diagnostics.FitnessNotReadOnly, location, method.Name);
 
         var attr = method.GetAttributes().First(a => FullName(a.AttributeClass) == FitnessAttribute);
-        bool minimize = attr.ConstructorArguments.Length == 1 && Convert.ToInt32(attr.ConstructorArguments[0].Value) == 1;
+        bool minimize = attr.ConstructorArguments.Length == 1 && TryGet(attr.ConstructorArguments[0], out int goal) && goal == 1;
 
         return new FitnessModel(method.Name, genomeType, prefix, minimize, method.ReturnType.SpecialType == SpecialType.System_Double);
     }
@@ -478,7 +621,8 @@ internal static class Parser
 
         string? genomeType = null;
         var attr = method.GetAttributes().First(a => FullName(a.AttributeClass) == OptionsAttribute);
-        if (attr.ConstructorArguments.Length == 1 && attr.ConstructorArguments[0].Value is ITypeSymbol target)
+        if (attr.ConstructorArguments.Length == 1 && attr.ConstructorArguments[0] is { Kind: TypedConstantKind.Type, Value: ITypeSymbol target } &&
+            target.TypeKind != TypeKind.Error)
         {
             if (!onProblem)
                 Report(diagnostics, Diagnostics.InvalidOptionsMethod, location, method.Name, "on a genome cannot target another genome; remove the typeof argument");
@@ -495,28 +639,145 @@ internal static class Parser
         return (dot < 0 ? fullyQualified : fullyQualified.Substring(dot + 1)).Replace("global::", "");
     }
 
+    // ---- accessibility ----------------------------------------------------------------------
+
+    /// <summary>
+    /// Whether <paramref name="type"/> (and every type containing it) is at least as accessible as
+    /// <paramref name="symbol"/>, i.e. whether <c>symbol</c> may implement an interface constructed over
+    /// <c>type</c> without CS0060. Mirrors the C# compiler's <c>IsAtLeastAsVisibleAs</c> rules.
+    /// </summary>
+    private static bool IsAtLeastAsVisibleAs(INamedTypeSymbol type, ISymbol symbol)
+    {
+        for (INamedTypeSymbol? t = type; t is not null; t = t.ContainingType)
+        {
+            if (!IsAsRestrictive(t, symbol)) return false;
+            foreach (var argument in t.TypeArguments.OfType<INamedTypeSymbol>())
+                if (!IsAtLeastAsVisibleAs(argument, symbol)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>Whether <paramref name="s2"/>'s accessibility domain is contained in <paramref name="s1"/>'s.</summary>
+    private static bool IsAsRestrictive(INamedTypeSymbol s1, ISymbol s2)
+    {
+        var acc1 = s1.DeclaredAccessibility;
+        if (acc1 is Accessibility.Public or Accessibility.NotApplicable) return true;
+
+        for (ISymbol? s = s2; s is not null && s.Kind != SymbolKind.Namespace; s = s.ContainingSymbol)
+        {
+            var acc2 = s.DeclaredAccessibility;
+            bool sameAssembly = s1.ContainingAssembly is { } a1 && s.ContainingAssembly is { } a2 &&
+                (SymbolEqualityComparer.Default.Equals(a1, a2) || a1.GivesAccessTo(a2));
+            bool internalTest = acc2 is Accessibility.Private or Accessibility.Internal or Accessibility.ProtectedAndInternal && sameAssembly;
+            var parent1 = s1.ContainingType;
+            switch (acc1)
+            {
+                case Accessibility.Internal:
+                    if (internalTest) return true;
+                    break;
+                case Accessibility.ProtectedAndInternal:
+                    if (internalTest && ProtectedTest(parent1, s, acc2)) return true;
+                    break;
+                case Accessibility.Protected:
+                    if (ProtectedTest(parent1, s, acc2)) return true;
+                    break;
+                case Accessibility.ProtectedOrInternal:
+                    if (parent1 is null) break;
+                    switch (acc2)
+                    {
+                        case Accessibility.Private:
+                            if (sameAssembly) return true;
+                            for (var parent2 = s.ContainingType; parent2 is not null; parent2 = parent2.ContainingType)
+                                if (InheritsFromOrEquals(parent2, parent1)) return true;
+                            break;
+                        case Accessibility.Internal:
+                            if (sameAssembly) return true;
+                            break;
+                        case Accessibility.Protected:
+                            if (s.ContainingType is { } p2 && InheritsFromOrEquals(p2, parent1)) return true;
+                            break;
+                        case Accessibility.ProtectedAndInternal:
+                            if (sameAssembly || (s.ContainingType is { } p3 && InheritsFromOrEquals(p3, parent1))) return true;
+                            break;
+                        case Accessibility.ProtectedOrInternal:
+                            if (sameAssembly && s.ContainingType is { } p4 && InheritsFromOrEquals(p4, parent1)) return true;
+                            break;
+                    }
+                    break;
+                case Accessibility.Private:
+                    if (acc2 == Accessibility.Private && parent1 is not null)
+                        for (var parent2 = s.ContainingType; parent2 is not null; parent2 = parent2.ContainingType)
+                            if (SymbolEqualityComparer.Default.Equals(parent2.OriginalDefinition, parent1.OriginalDefinition)) return true;
+                    break;
+            }
+        }
+        return false;
+    }
+
+    private static bool ProtectedTest(INamedTypeSymbol? parent1, ISymbol s, Accessibility acc2)
+    {
+        if (parent1 is null) return false;
+        if (acc2 == Accessibility.Private)
+        {
+            for (var parent2 = s.ContainingType; parent2 is not null; parent2 = parent2.ContainingType)
+                if (InheritsFromOrEquals(parent2, parent1)) return true;
+        }
+        else if (acc2 is Accessibility.Protected or Accessibility.ProtectedAndInternal)
+        {
+            if (s.ContainingType is { } parent2 && InheritsFromOrEquals(parent2, parent1)) return true;
+        }
+        return false;
+    }
+
+    private static bool InheritsFromOrEquals(INamedTypeSymbol type, INamedTypeSymbol baseType)
+    {
+        for (INamedTypeSymbol? t = type; t is not null; t = t.BaseType)
+            if (SymbolEqualityComparer.Default.Equals(t.OriginalDefinition, baseType.OriginalDefinition)) return true;
+        return false;
+    }
+
     // ---- helpers ----------------------------------------------------------------------------
 
     private static bool IsStubCandidate(IPropertySymbol property) =>
         !property.IsStatic && property.IsPartialDefinition && property.PartialImplementationPart is null &&
         (HasAttribute(property, GeneAttribute) || HasAttribute(property, BinaryGeneAttribute));
 
-    private static StubModel Stub(IPropertySymbol property) => new(
+    private static StubModel Stub(IPropertySymbol property, CancellationToken ct) => new(
         property.Name,
-        SyntaxFacts.GetText(property.DeclaredAccessibility),
+        Accessors(property, ct),
         property.ReturnsByRefReadonly ? "ref readonly " : property.ReturnsByRef ? "ref " : "",
-        property.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
-        property.SetMethod is not null);
+        property.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
 
-    private static void ResolveDomain(bool isInteger, ref double? min, ref double? max)
+    /// <summary>
+    /// Reads the declared modifiers and accessors of a partial property definition, so the generated
+    /// implementation matches it (<c>readonly</c>, <c>init</c>, <c>private set</c>, ...).
+    /// </summary>
+    private static AccessorsModel Accessors(IPropertySymbol property, CancellationToken ct)
     {
-        min ??= isInteger ? -100 : -1;
-        max ??= isInteger ? 100 : 1;
-        if (isInteger)
+        var decl = property.DeclaringSyntaxReferences.Select(r => r.GetSyntax(ct)).OfType<PropertyDeclarationSyntax>().FirstOrDefault();
+        if (decl?.AccessorList is null)
         {
-            min = Math.Ceiling(min.Value);
-            max = Math.Floor(max.Value);
+            string accessibility = SyntaxFacts.GetText(property.DeclaredAccessibility);
+            return new AccessorsModel(
+                (accessibility.Length > 0 ? accessibility + " " : "") + "partial",
+                property.GetMethod is null ? null : "",
+                property.SetMethod is null ? null : property.SetMethod.IsInitOnly ? "init" : "set",
+                "");
         }
+
+        var modifiers = decl.Modifiers.Where(m => !m.IsKind(SyntaxKind.PartialKeyword)).Select(m => m.Text).Append("partial");
+        string? get = null, setKeyword = null, set = "";
+        foreach (var accessor in decl.AccessorList.Accessors)
+        {
+            string text = string.Join(" ", accessor.Modifiers.Select(m => m.Text));
+            switch (accessor.Kind())
+            {
+                case SyntaxKind.GetAccessorDeclaration: get = text; break;
+                case SyntaxKind.SetAccessorDeclaration: setKeyword = "set"; set = text; break;
+                case SyntaxKind.InitAccessorDeclaration: setKeyword = "init"; set = text; break;
+            }
+        }
+        return new AccessorsModel(string.Join(" ", modifiers), get, setKeyword, set);
     }
 
     private static int BitsFor(ulong range)
@@ -537,27 +798,64 @@ internal static class Parser
         }
     }
 
-    /// <summary>A struct is a valid gene item when all of its fields (recursively) share one scalar type.</summary>
-    private static bool TryFlatten(ITypeSymbol type, int depth, out Lane lane, out int count)
+    private readonly record struct FlattenResult(bool Ok, ITypeSymbol? Struct = null, string? Error = null);
+
+    /// <summary>
+    /// A struct is a valid gene item when all of its fields (recursively) share one scalar type and it has
+    /// the default layout, so that <c>sizeof(T) == count * sizeof(scalar)</c> and the generated code can
+    /// reinterpret a run of scalars as items with <c>MemoryMarshal.Cast</c>.
+    /// </summary>
+    private static FlattenResult TryFlatten(ITypeSymbol type, int depth, out Lane lane, out int count)
     {
         count = 1;
-        if (TryScalarLane(type, out lane)) return true;
+        if (TryScalarLane(type, out lane)) return new(true);
         count = 0;
         if (depth > 8 || type.TypeKind != TypeKind.Struct || type.IsRefLikeType || type.SpecialType != SpecialType.None)
-            return false;
+            return new(false);
+
+        if (LayoutProblem(type) is { } problem) return new(false, type, problem);
 
         Lane? common = null;
         foreach (var field in type.GetMembers().OfType<IFieldSymbol>())
         {
             if (field.IsStatic || field.IsConst) continue;
-            if (!TryFlatten(field.Type, depth + 1, out var fieldLane, out int fieldCount)) return false;
-            if (common is not null && common != fieldLane) return false;
+            if (field.IsFixedSizeBuffer) return new(false);
+            if (field.GetAttributes().Any(a => FullName(a.AttributeClass) == FieldOffsetAttribute))
+                return new(false, type, $"field '{field.Name}' has [FieldOffset]");
+            var inner = TryFlatten(field.Type, depth + 1, out var fieldLane, out int fieldCount);
+            if (!inner.Ok) return inner;
+            if (common is not null && common != fieldLane) return new(false);
             common = fieldLane;
             count += fieldCount;
         }
-        if (common is null) return false;
+        if (common is null) return new(false);
         lane = common.Value;
-        return true;
+        return new(true);
+    }
+
+    /// <summary>
+    /// Layout attributes that break the "contiguous run of scalars" assumption. Pack is allowed: with
+    /// fields of a single scalar type there is never padding to remove. Layout of types from referenced
+    /// assemblies is not visible to the generator; the generated <c>Layout</c> verifies it at run time.
+    /// </summary>
+    private static string? LayoutProblem(ITypeSymbol type)
+    {
+        foreach (var attribute in type.GetAttributes())
+        {
+            switch (FullName(attribute.AttributeClass))
+            {
+                case InlineArrayAttribute:
+                    return "it is an [InlineArray]";
+                case StructLayoutAttribute:
+                    if (attribute.ConstructorArguments.Length == 1 && TryGetInt(attribute.ConstructorArguments[0]) == 2 /* Explicit */)
+                        return "it has [StructLayout(LayoutKind.Explicit)]";
+                    foreach (var named in attribute.NamedArguments)
+                        if (named.Key == "Size" && TryGetInt(named.Value) is int size && size != 0)
+                            return "its [StructLayout] sets Size";
+                    break;
+            }
+        }
+        return null;
     }
 
     private static SpecialType LaneSpecialType(Lane lane) => lane switch
@@ -566,6 +864,14 @@ internal static class Parser
         Lane.Double => SpecialType.System_Double,
         Lane.Int32 => SpecialType.System_Int32,
         _ => SpecialType.System_UInt64,
+    };
+
+    private static string LaneTypeName(Lane lane) => lane switch
+    {
+        Lane.Single => "float",
+        Lane.Double => "double",
+        Lane.Int32 => "int",
+        _ => "ulong",
     };
 
     private static string TypeKeyword(INamedTypeSymbol type, TypeDeclarationSyntax decl)
@@ -590,8 +896,47 @@ internal static class Parser
         return ns is null || ns.IsGlobalNamespace ? type.MetadataName : ns.ToDisplayString() + "." + type.MetadataName;
     }
 
-    private static double ToDouble(TypedConstant constant) =>
-        constant.Value is null ? 0 : Convert.ToDouble(constant.Value, System.Globalization.CultureInfo.InvariantCulture);
+    // ---- attribute arguments: never throw on erroneous or ill-typed arguments -------------
+
+    private static bool IsUsable(TypedConstant constant) =>
+        constant.Kind is TypedConstantKind.Primitive or TypedConstantKind.Enum && !constant.IsNull;
+
+    private static bool TryGet<T>(TypedConstant constant, out T value)
+    {
+        if (IsUsable(constant) && constant.Value is T v)
+        {
+            value = v;
+            return true;
+        }
+        value = default!;
+        return false;
+    }
+
+    private static int? TryGetInt(TypedConstant constant) => TryGet(constant, out int value) ? value : null;
+
+    private static double? TryGetDouble(TypedConstant constant)
+    {
+        if (!IsUsable(constant)) return null;
+        return constant.Value switch
+        {
+            double d => d,
+            float f => f,
+            int i => i,
+            long l => l,
+            short s => s,
+            sbyte sb => sb,
+            byte b => b,
+            ushort us => us,
+            uint ui => ui,
+            ulong ul => ul,
+            _ => null,
+        };
+    }
+
+    private static bool IsFinite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
+
+    /// <summary>Culture-independent text of a number for diagnostics.</summary>
+    private static string Format(double value) => value.ToString("R", CultureInfo.InvariantCulture);
 
     private static int CountErrors(List<DiagnosticInfo> diagnostics) =>
         diagnostics.Count(d => d.Descriptor.DefaultSeverity == DiagnosticSeverity.Error);

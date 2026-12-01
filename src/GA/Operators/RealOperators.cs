@@ -4,55 +4,87 @@ using System.Runtime.CompilerServices;
 namespace GA;
 
 /// <summary>Built-in operators for real-valued lanes (float, double).</summary>
+/// <remarks>
+/// Range arithmetic is done in <see cref="double"/> and written in a form that cannot overflow
+/// for finite bounds, so domains such as [-3e38f, 3e38f] or [-double.MaxValue, double.MaxValue]
+/// never produce infinities or NaN. Every result is clamped to [min, max].
+/// </remarks>
 public static class RealOperators
 {
     public static void RandomUniform<T>(Span<T> genes, T min, T max, ref Rng rng)
         where T : unmanaged, IBinaryFloatingPointIeee754<T>
     {
-        T width = max - min;
+        double lo = double.CreateTruncating(min), hi = double.CreateTruncating(max);
         for (int i = 0; i < genes.Length; i++)
-            genes[i] = min + width * T.CreateTruncating(rng.NextDouble());
+            genes[i] = ToDomain(Lerp(lo, hi, rng.NextDouble()), min, max);
     }
 
     public static void Gaussian<T>(Span<T> genes, T min, T max, T sigma, float rate, ref Rng rng)
         where T : unmanaged, IBinaryFloatingPointIeee754<T>
     {
-        T scale = sigma * (max - min);
+        // sigma * (max - min), kept as sigma * half-width * 2 so the width itself never overflows.
+        double lo = double.CreateTruncating(min), hi = double.CreateTruncating(max);
+        double halfScale = double.CreateTruncating(sigma) * (hi * 0.5 - lo * 0.5);
+        if (genes.Length < GeometricSkip.BernoulliThreshold)
+        {
+            for (int i = 0; i < genes.Length; i++)
+                if (rng.NextDouble() < rate) GaussianOne(ref genes[i], min, max, halfScale, ref rng);
+            return;
+        }
         var skip = new GeometricSkip(rate);
         for (int i = skip.Next(ref rng); i < genes.Length; i += 1 + skip.Next(ref rng))
-            genes[i] = T.Clamp(genes[i] + scale * T.CreateTruncating(rng.NextGaussian()), min, max);
+            GaussianOne(ref genes[i], min, max, halfScale, ref rng);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void GaussianOne<T>(ref T gene, T min, T max, double halfScale, ref Rng rng)
+        where T : unmanaged, IBinaryFloatingPointIeee754<T>
+    {
+        double step = halfScale * rng.NextGaussian();
+        if (step == 0) return; // also avoids Inf * 0 for degenerate scales
+        gene = ToDomain(double.CreateTruncating(gene) + step * 2.0, min, max);
     }
 
     public static void RandomReset<T>(Span<T> genes, T min, T max, float rate, ref Rng rng)
         where T : unmanaged, IBinaryFloatingPointIeee754<T>
     {
-        T width = max - min;
+        double lo = double.CreateTruncating(min), hi = double.CreateTruncating(max);
+        if (genes.Length < GeometricSkip.BernoulliThreshold)
+        {
+            for (int i = 0; i < genes.Length; i++)
+                if (rng.NextDouble() < rate) genes[i] = ToDomain(Lerp(lo, hi, rng.NextDouble()), min, max);
+            return;
+        }
         var skip = new GeometricSkip(rate);
         for (int i = skip.Next(ref rng); i < genes.Length; i += 1 + skip.Next(ref rng))
-            genes[i] = min + width * T.CreateTruncating(rng.NextDouble());
+            genes[i] = ToDomain(Lerp(lo, hi, rng.NextDouble()), min, max);
     }
 
+    /// <summary>child = t*a + (1-t)*b with one random t; the result stays between the parents.</summary>
     public static void Arithmetic<T>(ReadOnlySpan<T> a, ReadOnlySpan<T> b, Span<T> child, ref Rng rng)
         where T : unmanaged, IBinaryFloatingPointIeee754<T>
     {
         T t = T.CreateTruncating(rng.NextDouble());
         T s = T.One - t;
         for (int i = 0; i < child.Length; i++)
-            child[i] = t * a[i] + s * b[i];
+        {
+            T x = a[i], y = b[i];
+            child[i] = Clamp(t * x + s * y, T.Min(x, y), T.Max(x, y));
+        }
     }
 
     /// <summary>BLX-alpha.</summary>
     public static void Blend<T>(ReadOnlySpan<T> a, ReadOnlySpan<T> b, Span<T> child, T min, T max, T alpha, ref Rng rng)
         where T : unmanaged, IBinaryFloatingPointIeee754<T>
     {
+        double al = double.CreateTruncating(alpha);
         for (int i = 0; i < child.Length; i++)
         {
-            T lo = T.Min(a[i], b[i]);
-            T hi = T.Max(a[i], b[i]);
-            T ext = alpha * (hi - lo);
-            lo -= ext;
-            T width = hi + ext - lo;
-            child[i] = T.Clamp(lo + width * T.CreateTruncating(rng.NextDouble()), min, max);
+            double x = double.CreateTruncating(a[i]), y = double.CreateTruncating(b[i]);
+            double lo = Math.Min(x, y), hi = Math.Max(x, y);
+            // Uniform on [lo - alpha*w, hi + alpha*w], expressed as a position relative to [lo, hi].
+            double t = rng.NextDouble() * (1.0 + 2.0 * al) - al;
+            child[i] = ToDomain(Lerp(lo, hi, t), min, max);
         }
     }
 
@@ -68,58 +100,158 @@ public static class RealOperators
                 ? Math.Pow(2.0 * u, exponent)
                 : Math.Pow(1.0 / (2.0 * (1.0 - u)), exponent);
             if ((rng.NextUInt64() & 1) != 0) beta = -beta;
-            double x = 0.5 * ((1.0 + beta) * double.CreateTruncating(a[i]) + (1.0 - beta) * double.CreateTruncating(b[i]));
-            child[i] = T.Clamp(T.CreateTruncating(x), min, max);
+            double x = double.CreateTruncating(a[i]), y = double.CreateTruncating(b[i]);
+            // 0.5 * ((1 + beta) * x + (1 - beta) * y), rearranged so it cannot overflow to Inf - Inf.
+            double mid = x * 0.5 + y * 0.5, halfDiff = x * 0.5 - y * 0.5;
+            child[i] = ToDomain(halfDiff == 0 ? mid : mid + beta * halfDiff, min, max);
         }
     }
+
+    /// <summary>
+    /// lo + (hi - lo) * t without overflow: when the width is not representable the two-term
+    /// form is used (then lo &lt; 0 &lt; hi, so neither term can be an infinity of opposite sign).
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static double Lerp(double lo, double hi, double t)
+    {
+        double width = hi - lo;
+        return double.IsFinite(width) ? lo + width * t : lo * (1.0 - t) + hi * t;
+    }
+
+    /// <summary>Rounds to <typeparamref name="T"/> and clamps to [min, max] (absorbs 1-ULP overshoot).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static T ToDomain<T>(double x, T min, T max)
+        where T : unmanaged, IBinaryFloatingPointIeee754<T>
+        => Clamp(T.CreateTruncating(x), min, max);
+
+    /// <summary>Clamp that does not throw when min &gt; max (min wins).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static T Clamp<T>(T x, T min, T max)
+        where T : unmanaged, IBinaryFloatingPointIeee754<T>
+        => T.Max(T.Min(x, max), min);
 }
 
 /// <summary>Built-in operators for integer lanes.</summary>
+/// <remarks>
+/// Works for every unmanaged <see cref="IBinaryInteger{TSelf}"/> (8- to 128-bit, signed or unsigned):
+/// values are mapped order-preservingly to <see cref="UInt128"/> keys, so range arithmetic never
+/// overflows or truncates, e.g. for <c>ulong.MaxValue</c> or values near <c>long.MaxValue</c>.
+/// </remarks>
 public static class IntegerOperators
 {
     public static void RandomUniform<T>(Span<T> genes, T min, T max, ref Rng rng)
         where T : unmanaged, IBinaryInteger<T>
     {
-        long lo = long.CreateTruncating(min), hi = long.CreateTruncating(max);
+        UInt128 lo = ToKey(min), width = Width(lo, ToKey(max));
         for (int i = 0; i < genes.Length; i++)
-            genes[i] = T.CreateTruncating(rng.NextInt64(lo, hi));
+            genes[i] = FromKey<T>(lo + NextUInt128(ref rng, width));
     }
 
     public static void RandomReset<T>(Span<T> genes, T min, T max, float rate, ref Rng rng)
         where T : unmanaged, IBinaryInteger<T>
     {
-        long lo = long.CreateTruncating(min), hi = long.CreateTruncating(max);
+        UInt128 lo = ToKey(min), width = Width(lo, ToKey(max));
+        if (genes.Length < GeometricSkip.BernoulliThreshold)
+        {
+            for (int i = 0; i < genes.Length; i++)
+                if (rng.NextDouble() < rate) genes[i] = FromKey<T>(lo + NextUInt128(ref rng, width));
+            return;
+        }
         var skip = new GeometricSkip(rate);
         for (int i = skip.Next(ref rng); i < genes.Length; i += 1 + skip.Next(ref rng))
-            genes[i] = T.CreateTruncating(rng.NextInt64(lo, hi));
+            genes[i] = FromKey<T>(lo + NextUInt128(ref rng, width));
     }
 
+    /// <summary>Adds a random non-zero step in [-step, step] (step below 1 is treated as 1), clamped to [min, max].</summary>
     public static void Creep<T>(Span<T> genes, T min, T max, int step, float rate, ref Rng rng)
         where T : unmanaged, IBinaryInteger<T>
     {
-        long lo = long.CreateTruncating(min), hi = long.CreateTruncating(max);
+        UInt128 lo = ToKey(min), hi = ToKey(max);
+        Width(lo, hi);
+        step = Math.Max(step, 1);
+        if (genes.Length < GeometricSkip.BernoulliThreshold)
+        {
+            for (int i = 0; i < genes.Length; i++)
+                if (rng.NextDouble() < rate) CreepOne(ref genes[i], lo, hi, step, ref rng);
+            return;
+        }
         var skip = new GeometricSkip(rate);
         for (int i = skip.Next(ref rng); i < genes.Length; i += 1 + skip.Next(ref rng))
-        {
-            long delta = rng.NextInt64(1, step);
-            if ((rng.NextUInt64() & 1) != 0) delta = -delta;
-            genes[i] = T.CreateTruncating(Math.Clamp(long.CreateTruncating(genes[i]) + delta, lo, hi));
-        }
+            CreepOne(ref genes[i], lo, hi, step, ref rng);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void CreepOne<T>(ref T gene, UInt128 lo, UInt128 hi, int step, ref Rng rng)
+        where T : unmanaged, IBinaryInteger<T>
+    {
+        UInt128 delta = (ulong)rng.NextInt64(1, step);
+        UInt128 key = UInt128.Clamp(ToKey(gene), lo, hi);
+        if ((rng.NextUInt64() & 1) != 0)
+            key = key - lo < delta ? lo : key - delta;
+        else
+            key = hi - key < delta ? hi : key + delta;
+        gene = FromKey<T>(key);
+    }
+
+    /// <summary>child = round(t*a + (1-t)*b) with one random t; the result stays between the parents.</summary>
     public static void Arithmetic<T>(ReadOnlySpan<T> a, ReadOnlySpan<T> b, Span<T> child, ref Rng rng)
         where T : unmanaged, IBinaryInteger<T>
     {
         double t = rng.NextDouble();
         for (int i = 0; i < child.Length; i++)
         {
-            double x = t * double.CreateTruncating(a[i]) + (1.0 - t) * double.CreateTruncating(b[i]);
-            child[i] = T.CreateTruncating(Math.Round(x));
+            // b + t * (a - b), measured from b towards a in key space.
+            UInt128 ka = ToKey(a[i]), kb = ToKey(b[i]);
+            UInt128 dist = ka >= kb ? ka - kb : kb - ka;
+            double scaled = Math.Round((double)dist * t);
+            UInt128 off = scaled >= (double)dist ? dist : (UInt128)scaled; // double rounding may overshoot
+            child[i] = FromKey<T>(ka >= kb ? kb + off : kb - off);
+        }
+    }
+
+    private static readonly UInt128 SignFlip = UInt128.One << 127;
+
+    private static bool IsSigned<T>() where T : IBinaryInteger<T> => T.IsNegative(T.AllBitsSet);
+
+    /// <summary>Order-preserving map to an unsigned 128-bit key (offset binary for signed types).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static UInt128 ToKey<T>(T x) where T : IBinaryInteger<T>
+        => IsSigned<T>() ? (UInt128)Int128.CreateTruncating(x) ^ SignFlip : UInt128.CreateTruncating(x);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static T FromKey<T>(UInt128 key) where T : IBinaryInteger<T>
+        => IsSigned<T>() ? T.CreateTruncating((Int128)(key ^ SignFlip)) : T.CreateTruncating(key);
+
+    private static UInt128 Width(UInt128 lo, UInt128 hi)
+    {
+        if (hi < lo) throw new ArgumentOutOfRangeException("max", "max must not be less than min.");
+        return hi - lo;
+    }
+
+    /// <summary>Uniform in [0, width] (both inclusive).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static UInt128 NextUInt128(ref Rng rng, UInt128 width)
+    {
+        if (width <= ulong.MaxValue)
+        {
+            ulong w = (ulong)width;
+            if (w == ulong.MaxValue) return rng.NextUInt64();
+            return Math.BigMul(rng.NextUInt64(), w + 1, out _);
+        }
+        // Only reachable for 128-bit element types: rejection sampling on the smallest covering mask.
+        UInt128 mask = UInt128.MaxValue >> (int)UInt128.LeadingZeroCount(width);
+        while (true)
+        {
+            UInt128 r = new UInt128(rng.NextUInt64(), rng.NextUInt64()) & mask;
+            if (r <= width) return r;
         }
     }
 }
 
 /// <summary>Type-agnostic crossover operators that only move values around.</summary>
+/// <remarks>
+/// All of them are alias-safe: <c>child</c> may be the same memory as <c>a</c> or <c>b</c>.
+/// </remarks>
 public static class CrossoverOperators
 {
     public static void Uniform<T>(ReadOnlySpan<T> a, ReadOnlySpan<T> b, Span<T> child, ref Rng rng)
@@ -138,17 +270,21 @@ public static class CrossoverOperators
     public static void SinglePoint<T>(ReadOnlySpan<T> a, ReadOnlySpan<T> b, Span<T> child, ref Rng rng)
         where T : unmanaged
     {
-        int cut = rng.NextInt(child.Length + 1);
-        a[..cut].CopyTo(child);
-        b[cut..].CopyTo(child[cut..]);
+        int n = child.Length;
+        int cut = rng.NextInt(n + 1);
+        // Each region of child is read from the same indices of one parent only.
+        a[..cut].CopyTo(child[..cut]);
+        b[cut..n].CopyTo(child[cut..]);
     }
 
     public static void TwoPoint<T>(ReadOnlySpan<T> a, ReadOnlySpan<T> b, Span<T> child, ref Rng rng)
         where T : unmanaged
     {
-        int p = rng.NextInt(child.Length + 1), q = rng.NextInt(child.Length + 1);
+        int n = child.Length;
+        int p = rng.NextInt(n + 1), q = rng.NextInt(n + 1);
         if (p > q) (p, q) = (q, p);
-        a.CopyTo(child);
+        a[..p].CopyTo(child[..p]);
         b[p..q].CopyTo(child[p..q]);
+        a[q..n].CopyTo(child[q..]);
     }
 }

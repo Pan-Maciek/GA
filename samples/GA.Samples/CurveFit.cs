@@ -5,11 +5,11 @@ namespace GA.Samples;
 public readonly ref partial struct CurveFit
 {
     /// <summary>a, b, c</summary>
-    [Gene(-5, 5, Length = 3)]
+    [Gene(Length = 3), Domain(-5, 5)]
     public partial Span<float> Coefficients { get; }
 
     /// <summary>d, encoded as a 20-bit Gray-coded fixed-point number.</summary>
-    [BinaryGene(-5, 5, Bits = 20)]
+    [BinaryGene(Bits = 20), Domain(-5, 5)]
     public partial float Offset { get; set; }
 
     public float At(float x)

@@ -5,6 +5,7 @@ namespace GA;
 /// <summary>
 /// Operators for the packed bit lane. Every operator works on the bit range
 /// [offset, offset + count) and leaves the other bits of the touched words alone.
+/// Crossovers are alias-safe: <c>child</c> may be the same memory as <c>a</c> or <c>b</c>.
 /// </summary>
 public static class BitOperators
 {
@@ -20,6 +21,12 @@ public static class BitOperators
     /// <summary>Flips each bit independently with probability <paramref name="rate"/>.</summary>
     public static void Flip(Span<ulong> bits, int offset, int count, float rate, ref Rng rng)
     {
+        if (count < GeometricSkip.BernoulliThreshold)
+        {
+            for (int p = offset, end = offset + count; p < end; p++)
+                if (rng.NextDouble() < rate) bits[p >> 6] ^= 1UL << (p & 63);
+            return;
+        }
         var skip = new GeometricSkip(rate);
         for (int i = skip.Next(ref rng); i < count; i += 1 + skip.Next(ref rng))
         {
@@ -49,8 +56,14 @@ public static class BitOperators
     {
         int p = rng.NextInt(count + 1), q = rng.NextInt(count + 1);
         if (p > q) (p, q) = (q, p);
-        Splice(a, b, child, offset, offset + p, offset + count);   // [offset,p) from a, rest from b
-        Splice(b, a, child, offset + p, offset + q, offset + count); // [p,q) from b, rest from a
+        // [offset, offset+p) and [offset+q, end) from a, [offset+p, offset+q) from b; each word written once.
+        int end = offset + count, from = offset + p, to = offset + q;
+        for (int w = offset >> 6; count > 0 && w <= (end - 1) >> 6; w++)
+        {
+            ulong m = RangeMask(w, offset, end);
+            ulong fromB = RangeMask(w, from, to);
+            child[w] = (child[w] & ~m) | (a[w] & m & ~fromB) | (b[w] & fromB);
+        }
     }
 
     /// <summary>Bits [start, cut) from <paramref name="a"/>, [cut, end) from <paramref name="b"/>.</summary>
@@ -122,13 +135,20 @@ public static class BitCodec
         ulong raw = Read(bits, offset, count);
         if (gray) raw = FromGray(raw);
         double t = raw / (double)MaxValue(count);
-        return min + (max - min) * T.CreateTruncating(t);
+        return RealOperators.ToDomain(RealOperators.Lerp(double.CreateTruncating(min), double.CreateTruncating(max), t), min, max);
     }
 
     public static void EncodeReal<T>(Span<ulong> bits, int offset, int count, T min, T max, bool gray, T value)
         where T : unmanaged, System.Numerics.IBinaryFloatingPointIeee754<T>
     {
-        double t = Math.Clamp(double.CreateTruncating((value - min) / (max - min)), 0.0, 1.0);
+        double lo = double.CreateTruncating(min), hi = double.CreateTruncating(max), v = double.CreateTruncating(value);
+        double t = 0;
+        if (hi > lo) // also false for min == max and NaN bounds, which would give 0 / 0
+        {
+            double width = hi - lo;
+            t = double.IsFinite(width) ? (v - lo) / width : (v * 0.5 - lo * 0.5) / (hi * 0.5 - lo * 0.5);
+            t = double.IsNaN(t) ? 0 : Math.Clamp(t, 0.0, 1.0);
+        }
         ulong raw = (ulong)Math.Round(t * MaxValue(count));
         Write(bits, offset, count, gray ? ToGray(raw) : raw);
     }
@@ -137,13 +157,16 @@ public static class BitCodec
     {
         ulong raw = Read(bits, offset, count);
         if (gray) raw = FromGray(raw);
-        return min + (long)Math.Round(raw * (double)(max - min) / MaxValue(count));
+        if (max <= min) return min;
+        ulong width = unchecked((ulong)(max - min)); // exact even when max - min overflows long
+        double step = Math.Round(raw * (double)width / MaxValue(count));
+        return unchecked((long)((ulong)min + (step >= width ? width : (ulong)step)));
     }
 
     public static void EncodeInteger(Span<ulong> bits, int offset, int count, long min, long max, bool gray, long value)
     {
         value = Math.Clamp(value, min, max);
-        ulong raw = max == min ? 0 : (ulong)Math.Round((value - min) * (double)MaxValue(count) / (max - min));
+        ulong raw = max == min ? 0 : (ulong)Math.Round(((double)value - min) * MaxValue(count) / ((double)max - min));
         Write(bits, offset, count, gray ? ToGray(raw) : raw);
     }
 

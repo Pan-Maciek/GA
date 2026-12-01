@@ -24,11 +24,23 @@ internal enum OpKind
 
 internal sealed record OpModel(OpKind Kind, double Parameter, string? CustomType, bool IsDefault = false);
 
+/// <summary>
+/// The accessors of a partial property definition, mirrored by the generated implementation (partial
+/// declarations must agree on modifiers, <c>readonly</c>, accessor kinds and accessor accessibility).
+/// </summary>
+/// <param name="Modifiers">Property modifiers as declared, with <c>partial</c> moved last (e.g. <c>public readonly partial</c>).</param>
+/// <param name="GetModifiers">Modifiers of the <c>get</c> accessor (e.g. <c>readonly</c>), or null when there is no getter.</param>
+/// <param name="SetKeyword"><c>set</c>, <c>init</c>, or null when there is no setter.</param>
+/// <param name="SetModifiers">Modifiers of the setter (e.g. <c>private</c>).</param>
+internal sealed record AccessorsModel(string Modifiers, string? GetModifiers, string? SetKeyword, string SetModifiers)
+{
+    public bool HasSetter => SetKeyword is not null;
+}
+
 internal sealed record GeneModel(
     string Name,
-    string Accessibility,
+    AccessorsModel Accessors,
     GeneShape Shape,
-    bool HasSetter,
     string PropertyType,   // fully qualified type of the property (e.g. global::System.Span<global::Point>)
     string ElementType,    // fully qualified element type (e.g. global::Point)
     bool ElementIsScalar,  // element type is the lane scalar itself
@@ -42,7 +54,7 @@ internal sealed record GeneModel(
     OpModel Crossover);
 
 /// <summary>An invalid gene: implemented as a throwing stub so its diagnostic is not buried in cascading errors.</summary>
-internal sealed record StubModel(string Name, string Accessibility, string RefKind, string PropertyType, bool HasSetter);
+internal sealed record StubModel(string Name, AccessorsModel Accessors, string RefKind, string PropertyType);
 
 /// <summary>
 /// A [Fitness] method. On a genome (shortcut) <see cref="GenomeType"/> is null; on a problem it is the
@@ -70,6 +82,9 @@ internal sealed record GenomeModel(
     string Name,
     string HintName,
     bool HasErrors,
+    bool Fatal,              // the struct itself is unusable (not a ref partial struct, generic, ...): emit nothing
+    bool ImplementsInterface,// false when generated members would clash with user members (GA018)
+    bool SelfEvaluating,     // declares a [Fitness] method (Fitness is null when that method is invalid)
     bool HasToString,
     EquatableArray<GeneModel> Genes,
     EquatableArray<StubModel> Stubs,

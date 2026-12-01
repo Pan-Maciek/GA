@@ -6,13 +6,13 @@ public sealed record GaOptions
 {
     public int PopulationSize { get; init; } = 200;
 
-    /// <summary>Per-scalar (or per-bit) mutation probability. Defaults to 1 / gene count.</summary>
+    /// <summary>Per-scalar (or per-bit) mutation probability in [0, 1]. Defaults to 1 / gene count.</summary>
     public float? MutationRate { get; init; }
 
-    /// <summary>Probability that a child is produced by crossover instead of copying a parent.</summary>
+    /// <summary>Probability in [0, 1] that a child is produced by crossover instead of copying a parent.</summary>
     public float CrossoverRate { get; init; } = 0.9f;
 
-    /// <summary>Number of best individuals copied unchanged into the next generation.</summary>
+    /// <summary>Number of best individuals copied unchanged into the next generation. Must be less than <see cref="PopulationSize"/>.</summary>
     public int EliteCount { get; init; } = 2;
 
     public int TournamentSize { get; init; } = 3;
@@ -65,14 +65,22 @@ public class GeneticAlgorithm<TGenome>
 
     private PopulationStorage _current;
     private PopulationStorage _next;
-    private float[] _scores;
-    private float[] _nextScores;
+    private double[] _scores;
+    private double[] _nextScores;
     private int _bestIndex;
 
     /// <summary>Adjusts the problem's default options, e.g. <c>o =&gt; o with { Seed = 1 }</c>.</summary>
     public GeneticAlgorithm(IProblem<TGenome> problem, Func<GaOptions, GaOptions> configure)
-        : this(problem, configure(problem.CreateOptions()))
+        : this(problem, Configure(problem, configure))
     {
+    }
+
+    private static GaOptions Configure(IProblem<TGenome> problem, Func<GaOptions, GaOptions> configure)
+    {
+        ArgumentNullException.ThrowIfNull(problem);
+        ArgumentNullException.ThrowIfNull(configure);
+        return configure(problem.CreateOptions())
+            ?? throw new ArgumentException("The configure delegate returned null.", nameof(configure));
     }
 
     /// <param name="problem">Scores the genomes.</param>
@@ -85,19 +93,23 @@ public class GeneticAlgorithm<TGenome>
         ArgumentOutOfRangeException.ThrowIfLessThan(Options.PopulationSize, 1, nameof(GaOptions.PopulationSize));
         ArgumentOutOfRangeException.ThrowIfLessThan(Options.TournamentSize, 1, nameof(GaOptions.TournamentSize));
         ArgumentOutOfRangeException.ThrowIfNegative(Options.EliteCount, nameof(GaOptions.EliteCount));
+        // At least one slot must be bred, otherwise the population can never change.
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(Options.EliteCount, Options.PopulationSize, nameof(GaOptions.EliteCount));
+        if (Options.MutationRate is float mutationRate) ThrowIfNotProbability(mutationRate, nameof(GaOptions.MutationRate));
+        ThrowIfNotProbability(Options.CrossoverRate, nameof(GaOptions.CrossoverRate));
 
         _problem = problem;
         _minimize = problem.Goal == Goal.Minimize;
         Layout = TGenome.Layout;
         _seed = Options.Seed ?? (ulong)Random.Shared.NextInt64();
         _mutationRate = Options.MutationRate ?? 1f / Math.Max(1, Layout.GeneCount);
-        _elite = new int[Math.Min(Options.EliteCount, Options.PopulationSize)];
+        _elite = new int[Options.EliteCount];
 
         int n = Options.PopulationSize;
         _current = new PopulationStorage(Layout, n);
         _next = new PopulationStorage(Layout, n);
-        _scores = new float[n];
-        _nextScores = new float[n];
+        _scores = new double[n];
+        _nextScores = new double[n];
         _initRange = InitRange;
         _breedRange = BreedRange;
 
@@ -114,7 +126,7 @@ public class GeneticAlgorithm<TGenome>
     public int BestIndex => _bestIndex;
 
     /// <summary>Fitness of the best individual, as returned by the [Fitness] method.</summary>
-    public float BestFitness => GetFitness(_bestIndex);
+    public double BestFitness => GetFitness(_bestIndex);
 
     /// <summary>
     /// View of the current best individual. It points into the population buffers, so it is
@@ -126,10 +138,10 @@ public class GeneticAlgorithm<TGenome>
     public TGenome this[int index] => _current.View<TGenome>(index);
 
     /// <summary>Fitness of individual <paramref name="index"/>, as returned by the [Fitness] method.</summary>
-    public float GetFitness(int index) => _minimize ? -_scores[index] : _scores[index];
+    public double GetFitness(int index) => _minimize ? -_scores[index] : _scores[index];
 
     /// <summary>Canonical scores (higher is better) of the current population.</summary>
-    public ReadOnlySpan<float> Scores => _scores;
+    public ReadOnlySpan<double> Scores => _scores;
 
     /// <summary>Runs <see cref="GaOptions.MaxGenerations"/> generations.</summary>
     public void Run() => Run(Options.MaxGenerations);
@@ -139,12 +151,15 @@ public class GeneticAlgorithm<TGenome>
 
     public void Run(int generations)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(generations);
         for (int i = 0; i < generations; i++) Step();
     }
 
     /// <summary>Runs until <paramref name="stop"/> returns true or <paramref name="maxGenerations"/> is reached.</summary>
     public void Run(int maxGenerations, Func<GeneticAlgorithm<TGenome>, bool> stop)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(maxGenerations);
+        ArgumentNullException.ThrowIfNull(stop);
         for (int i = 0; i < maxGenerations && !stop(this); i++) Step();
     }
 
@@ -164,6 +179,12 @@ public class GeneticAlgorithm<TGenome>
         (_scores, _nextScores) = (_nextScores, _scores);
         Generation++;
         UpdateBest();
+    }
+
+    private static void ThrowIfNotProbability(float value, string paramName)
+    {
+        if (!(value >= 0f && value <= 1f)) // also rejects NaN
+            throw new ArgumentOutOfRangeException(paramName, value, "Must be a probability in [0, 1].");
     }
 
     private void InitRange(int start, int end)
@@ -222,7 +243,7 @@ public class GeneticAlgorithm<TGenome>
         int filled = 0;
         for (int i = 0; i < _scores.Length; i++)
         {
-            float s = _scores[i];
+            double s = _scores[i];
             if (filled == k && s <= _scores[_elite[k - 1]]) continue;
             int pos = filled < k ? filled++ : k - 1;
             while (pos > 0 && _scores[_elite[pos - 1]] < s)

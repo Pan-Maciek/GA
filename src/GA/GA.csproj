@@ -4,10 +4,24 @@
     <RootNamespace>GA</RootNamespace>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);_PackGenerator</TargetsForTfmSpecificContentInPackage>
   </PropertyGroup>
   <ItemGroup>
-    <!-- Ship the generator inside the GA package so consumers get it automatically. -->
-    <ProjectReference Include="..\GA.Generators\GA.Generators.csproj" ReferenceOutputAssembly="false" />
-    <None Include="..\GA.Generators\bin\$(Configuration)\netstandard2.0\GA.Generators.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+    <!--
+      Ship the generator inside the GA package so consumers get it automatically.
+      PrivateAssets="all" keeps GA.Generators out of the nuspec dependencies: it is bundled under
+      analyzers/dotnet/cs, not published as a package of its own.
+    -->
+    <ProjectReference Include="..\GA.Generators\GA.Generators.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" />
   </ItemGroup>
+
+  <!-- Ask the generator project where it put its assembly, so ArtifactsPath / BaseOutputPath overrides keep working. -->
+  <Target Name="_PackGenerator">
+    <MSBuild Projects="..\GA.Generators\GA.Generators.csproj" Targets="GetTargetPath" RemoveProperties="TargetFramework;RuntimeIdentifier">
+      <Output TaskParameter="TargetOutputs" ItemName="_GAGeneratorAssembly" />
+    </MSBuild>
+    <ItemGroup>
+      <TfmSpecificPackageFile Include="@(_GAGeneratorAssembly)" PackagePath="analyzers/dotnet/cs" />
+    </ItemGroup>
+  </Target>
 </Project>

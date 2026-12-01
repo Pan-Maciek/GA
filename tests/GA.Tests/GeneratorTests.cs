@@ -14,25 +14,34 @@ public class GeneratorTests
             .Append(MetadataReference.CreateFromFile(typeof(GenomeAttribute).Assembly.Location))
             .ToArray();
 
-    private sealed record Result(
+    internal sealed record Result(
         ImmutableArray<Diagnostic> GeneratorDiagnostics,
         ImmutableArray<Diagnostic> CompilationErrors,
+        ImmutableArray<Diagnostic> CompilationWarnings,
         string[] Sources);
 
-    private static Result Run(string source)
+    /// <summary>Runs the generator on <paramref name="sources"/> (one syntax tree each) and compiles the result.</summary>
+    /// <remarks>Fails the test if the generator threw (reported by Roslyn as CS8785).</remarks>
+    internal static Result Run(params string[] sources)
     {
         var parseOptions = new CSharpParseOptions(LanguageVersion.Preview);
         var compilation = CSharpCompilation.Create(
             "Test",
-            [CSharpSyntaxTree.ParseText("using System; using GA;\n" + source, parseOptions)],
+            sources.Select((s, i) => CSharpSyntaxTree.ParseText("using System; using GA;\n" + s, parseOptions, path: $"Source{i}.cs")),
             References,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 
         var driver = CSharpGeneratorDriver.Create([new GenomeGenerator().AsSourceGenerator()], parseOptions: parseOptions)
             .RunGeneratorsAndUpdateCompilation(compilation, out var output, out var generatorDiagnostics);
-        var errors = output.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToImmutableArray();
-        var sources = driver.GetRunResult().GeneratedTrees.Select(t => t.ToString()).ToArray();
-        return new Result(generatorDiagnostics, errors, sources);
+        var runResult = driver.GetRunResult();
+        Assert.All(runResult.Results, r => Assert.Null(r.Exception));
+        Assert.DoesNotContain(generatorDiagnostics, d => d.Id == "CS8785");
+
+        var diagnostics = output.GetDiagnostics();
+        var errors = diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).ToImmutableArray();
+        var warnings = diagnostics.Where(d => d.Severity == DiagnosticSeverity.Warning).ToImmutableArray();
+        var generated = runResult.GeneratedTrees.Select(t => t.ToString()).ToArray();
+        return new Result(generatorDiagnostics, errors, warnings, generated);
     }
 
     private const string ValidSource = """
@@ -42,9 +51,9 @@ public class GeneratorTests
         [Genome]
         public readonly ref partial struct G
         {
-            [Gene(-10, 10, Length = 4)] public partial Span<P> Points { get; }
-            [Gene(0, 9)] public partial ref int N { get; }
-            [BinaryGene(0, 1)] public partial float R { get; set; }
+            [Gene(Length = 4), Domain(-10, 10)] public partial Span<P> Points { get; }
+            [Gene, Domain(0, 9)] public partial ref int N { get; }
+            [BinaryGene, Domain(0, 1)] public partial float R { get; set; }
         }
 
         public static class Outer2 { }
@@ -94,7 +103,7 @@ public class GeneratorTests
         { "GA007", "[Genome] public ref partial struct G { [Gene] public partial ref decimal X { get; } }" },
         { "GA007", "public record struct Mixed(float A, int B); [Genome] public ref partial struct G { [Gene] public partial ref Mixed X { get; } }" },
         { "GA008", "[Genome] public ref partial struct G { [BinaryGene(Length = 3)] public partial Span<float> X { get; } }" },
-        { "GA009", "[Genome] public ref partial struct G { [Gene(5, -5)] public partial ref float X { get; } }" },
+        { "GA009", "[Genome] public ref partial struct G { [Gene, Domain(5, -5)] public partial ref float X { get; } }" },
         { "GA011", "[Genome] public ref partial struct G { [Gene, GaussianMutation, RandomResetMutation] public partial ref float X { get; } }" },
         { "GA012", "[Genome] public ref partial struct G { [Gene, CreepMutation] public partial ref float X { get; } }" },
         { "GA012", "[Genome] public ref partial struct G { [BinaryGene, BlendCrossover] public partial float X { get; set; } }" },
@@ -114,6 +123,13 @@ public class GeneratorTests
         { "GA026", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } } [Genome] public readonly ref partial struct H { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { [Fitness] public float F(G g) => 0; [Options(typeof(H))] public GaOptions O() => new(); }" },
         { "GA027", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } [Options] public static GaOptions O(GaOptions d) => d; }" },
         { "GA023", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } [Fitness] public float F(int data) => 0; }" },
+        { "GA028", "[Genome] public ref partial struct G { [Gene, Domain(-3e9, 3e9)] public partial ref int X { get; } }" },
+        { "GA029", "[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Explicit)] public struct E { [System.Runtime.InteropServices.FieldOffset(0)] public float A; [System.Runtime.InteropServices.FieldOffset(0)] public float B; } [Genome] public ref partial struct G { [Gene] public partial ref E X { get; } }" },
+        { "GA030", "public interface IOp : IMutation<float> { } [Genome] public ref partial struct G { [Gene, Mutation<IOp>] public partial ref float X { get; } }" },
+        { "GA031", "[Genome] internal readonly ref partial struct G { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { [Fitness] internal float F(G g) => 0; }" },
+        { "GA032", "[Genome] public ref partial struct G { [Gene] public partial ref float X { get; } [Domain(0, 1)] public float Y { get; set; } }" },
+        { "GA033", "[Genome] public ref partial struct G { [Gene] public partial ref int X { get; } }" },
+        { "GA033", "[Genome] public ref partial struct G { [BinaryGene(Bits = 4)] public partial int X { get; set; } }" },
     };
 
     [Theory]
@@ -126,7 +142,7 @@ public class GeneratorTests
 
     [Theory]
     [InlineData("[Genome] public ref partial struct G { [Gene] public partial ref float Ok { get; } [Gene] public partial Span<float> Bad { get; } }")]
-    [InlineData("[Genome] public ref partial struct G { [Gene] public partial ref decimal Bad { get; } [BinaryGene(9, 1)] public partial int Worse { get; set; } }")]
+    [InlineData("[Genome] public ref partial struct G { [Gene] public partial ref decimal Bad { get; } [BinaryGene, Domain(9, 1)] public partial int Worse { get; set; } }")]
     public void Invalid_genes_do_not_cause_cascading_compiler_errors(string source)
     {
         var result = Run(source);

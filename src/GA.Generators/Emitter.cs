@@ -69,8 +69,10 @@ internal static class Emitter
             w.Open();
         }
 
-        bool complete = !model.HasErrors;
-        string genomeInterface = model.Fitness is null ? "IGenome" : "ISelfEvaluatingGenome";
+        // Invalid genes are emitted as throwing stubs, so the generated members (and the interface) stay
+        // valid; they are only left out when they would clash with user members (GA018).
+        bool complete = model.ImplementsInterface;
+        string genomeInterface = model.SelfEvaluating ? "ISelfEvaluatingGenome" : "IGenome";
         EmitLayoutComment(w, model, placed, offsets, geneCount);
         w.Line(GeneratedCode);
         w.Line(complete
@@ -100,8 +102,10 @@ internal static class Emitter
         {
             w.Line();
             w.Line("/// <remarks>This gene is invalid (see the GA diagnostics); the accessor throws.</remarks>");
-            string setter = stub.HasSetter ? " set => throw null!;" : "";
-            w.Line($"{stub.Accessibility} partial {stub.RefKind}{stub.PropertyType} {stub.Name} {{ get => throw null!;{setter} }}");
+            var a = stub.Accessors;
+            string getter = a.GetModifiers is null ? "" : $" {Accessor(a.GetModifiers, "get", "throw null!")}";
+            string setter = a.HasSetter ? $" {Accessor(a.SetModifiers, a.SetKeyword!, "throw null!")}" : "";
+            w.Line($"{a.Modifiers} {stub.RefKind}{stub.PropertyType} {stub.Name} {{{getter}{setter} }}");
         }
 
         if (complete)
@@ -111,7 +115,32 @@ internal static class Emitter
             w.Line();
             w.Line("/// <summary>Number of scalars of each storage lane one genome occupies.</summary>");
             w.Line($"/// <remarks>{offsets[Lane.Single]} float, {offsets[Lane.Double]} double, {offsets[Lane.Int32]} int, {offsets[Lane.Bits]} bits.</remarks>");
-            w.Line($"public static global::GA.GenomeLayout Layout => new({offsets[Lane.Single]}, {offsets[Lane.Double]}, {offsets[Lane.Int32]}, {offsets[Lane.Bits]});");
+            string layout = $"new({offsets[Lane.Single]}, {offsets[Lane.Double]}, {offsets[Lane.Int32]}, {offsets[Lane.Bits]})";
+            var structGenes = placed.Where(p => !p.Gene.ElementIsScalar && !p.IsBinary)
+                .GroupBy(p => p.Gene.ElementType).Select(g => g.First()).ToList();
+            if (structGenes.Count == 0)
+            {
+                w.Line($"public static global::GA.GenomeLayout Layout => {layout};");
+            }
+            else
+            {
+                // Source structs with a non-default layout are rejected (GA029), but the layout of structs from
+                // referenced assemblies is not visible to the generator. The JIT folds these checks to constants.
+                w.Line("public static global::GA.GenomeLayout Layout");
+                w.Open();
+                w.Line("get");
+                w.Open();
+                w.Line("// Gene items are reinterpreted as runs of scalars: their size must be exactly that of their fields.");
+                foreach (var p in structGenes)
+                {
+                    int perItem = p.Gene.Count / Math.Max(1, p.Gene.Length);
+                    w.Line($"if (global::System.Runtime.CompilerServices.Unsafe.SizeOf<{p.Gene.ElementType}>() != {perItem} * sizeof({p.Lane.Type}))");
+                    w.Line($"    throw new global::System.InvalidOperationException(\"{TypeName(p.Gene.ElementType)} must be {perItem} contiguous {p.Lane.Type} values to be used as a gene item; it has a non-default struct layout.\");");
+                }
+                w.Line($"return {layout};");
+                w.Close();
+                w.Close();
+            }
 
             EmitRecommendedOptions(w, OptionsHeuristic.Compute(model.Genes));
 
@@ -175,6 +204,14 @@ internal static class Emitter
                 EmitProblemMembers(w, model.Name, fitness, receiver: null, signature, expr, doc);
                 w.Close();
             }
+            else if (model.SelfEvaluating)
+            {
+                w.Line();
+                w.Line("/// <remarks>The genome's <c>[Fitness]</c> method is invalid (see the GA diagnostics); this property throws.</remarks>");
+                w.Line($"public static global::GA.IProblem<{model.Name}> DefaultProblem => throw null!;");
+            }
+
+            EmitOperatorTrampolines(w, placed);
 
             if (!model.HasToString) EmitToString(w, model.Name, placed);
         }
@@ -248,11 +285,10 @@ internal static class Emitter
         string evaluateName = explicitInterface ? $"{iface}.Evaluate" : "Evaluate";
         string modifier = explicitInterface ? "" : "public ";
 
-        string view = $"population.View<{genomeType}>(i)";
+        string view = $"{f.ArgumentPrefix}genome"; // a local, so 'in' and 'ref readonly' parameters get a variable (CS9193)
         string call = receiver is null
             ? $"{view}.{f.MethodName}()"
-            : $"{receiver}.{f.MethodName}({view})"; // no explicit 'in': the view is an rvalue, the compiler passes a temporary
-        if (f.ReturnsDouble) call = $"(float){call}";
+            : $"{receiver}.{f.MethodName}({view})";
         if (f.Minimize) call = $"-{call}";
 
         w.Line($"/// <summary>Taken from the <c>[Fitness]</c> attribute of <c>{Xml(signature)}</c>.</summary>");
@@ -269,13 +305,14 @@ internal static class Emitter
             : "/// Scores are canonical (higher is better): the goal is Maximize, so the result is used as is.");
         w.Line("/// NaN is mapped to negative infinity so a broken individual never wins a tournament.");
         w.Line("/// </remarks>");
-        w.Line($"{modifier}void {evaluateName}(global::GA.PopulationStorage population, global::System.Span<float> scores, int start, int end)");
+        w.Line($"{modifier}void {evaluateName}(global::GA.PopulationStorage population, global::System.Span<double> scores, int start, int end)");
         w.Open();
         w.Line("for (int i = start; i < end; i++)");
         w.Open();
+        w.Line($"var genome = population.View<{genomeType}>(i);");
         w.Line("// The genome is a view over the population storage: nothing is copied.");
-        w.Line($"float score = {call};");
-        w.Line("scores[i] = float.IsNaN(score) ? float.NegativeInfinity : score;");
+        w.Line($"double score = {call};");
+        w.Line("scores[i] = double.IsNaN(score) ? double.NegativeInfinity : score;");
         w.Close();
         w.Close();
     }
@@ -459,48 +496,86 @@ internal static class Emitter
 
     // ---- code -----------------------------------------------------------------------------
 
-    private static void EmitAccessor(CodeWriter w, Placed p)
+    /// <summary>Expression for the whole gene as a span (Span genes) or a single item (other shapes).</summary>
+    private static string SpanExpression(Placed p)
     {
         var g = p.Gene;
         string slice = p.SliceOf("this");
-        string cast = g.ElementIsScalar ? slice : $"{MemoryMarshal}.Cast<{p.Lane.Type}, {g.ElementType}>({slice})";
-        string item = g.ElementIsScalar ? $"this.{p.Lane.Field}[{p.Offset}]" : $"{cast}[0]";
+        return g.ElementIsScalar ? slice : $"{MemoryMarshal}.Cast<{p.Lane.Type}, {g.ElementType}>({slice})";
+    }
 
-        switch (g.Shape)
+    /// <summary>Variable expression for the single item of a non-Span, non-binary gene.</summary>
+    private static string ItemExpression(Placed p) =>
+        p.Gene.ElementIsScalar ? $"this.{p.Lane.Field}[{p.Offset}]" : $"{SpanExpression(p)}[0]";
+
+    private static string BitArgs(Placed p)
+    {
+        var g = p.Gene;
+        return g.ElementType == "int"
+            ? $"this.__bits, {p.Offset}, {g.Count}, {Long(g.Min)}, {Long(g.Max)}, {Bool(g.Gray)}"
+            : $"this.__bits, {p.Offset}, {g.Count}, {Literal(g.Min, g.ElementType)}, {Literal(g.Max, g.ElementType)}, {Bool(g.Gray)}";
+    }
+
+    /// <summary>Reads a non-Span gene's value straight from storage (usable from readonly members).</summary>
+    private static string ValueExpression(Placed p)
+    {
+        var g = p.Gene;
+        if (g.Lane != Lane.Bits) return ItemExpression(p);
+        // Bounds are validated to fit int (GA028), so the decoded long always fits.
+        return g.ElementType == "int"
+            ? $"(int)global::GA.BitCodec.DecodeInteger({BitArgs(p)})"
+            : $"global::GA.BitCodec.DecodeReal<{g.ElementType}>({BitArgs(p)})";
+    }
+
+    private static string Accessor(string? modifiers, string keyword, string body) =>
+        $"{(string.IsNullOrEmpty(modifiers) ? "" : modifiers + " ")}{keyword} => {body};";
+
+    private static void EmitAccessor(CodeWriter w, Placed p)
+    {
+        var g = p.Gene;
+        var a = g.Accessors;
+
+        // The implementation mirrors the declaration: modifiers (incl. readonly), get/set/init and accessor accessibility.
+        (string type, string? get, string? set) = g.Shape switch
         {
-            case GeneShape.Span:
-                w.Line($"{g.Accessibility} partial {g.PropertyType} {g.Name} {{ get => {cast}; }}");
-                break;
-            case GeneShape.Ref:
-                w.Line($"{g.Accessibility} partial ref {g.ElementType} {g.Name} {{ get => ref {item}; }}");
-                break;
-            case GeneShape.RefReadOnly:
-                w.Line($"{g.Accessibility} partial ref readonly {g.ElementType} {g.Name} {{ get => ref {item}; }}");
-                break;
-            case GeneShape.Value when g.Lane == Lane.Bits:
-                bool isInt = g.ElementType == "int";
-                string args = isInt
-                    ? $"this.__bits, {p.Offset}, {g.Count}, {Long(g.Min)}, {Long(g.Max)}, {Bool(g.Gray)}"
-                    : $"this.__bits, {p.Offset}, {g.Count}, {Literal(g.Min, g.ElementType)}, {Literal(g.Max, g.ElementType)}, {Bool(g.Gray)}";
-                string get = isInt
-                    ? $"(int)global::GA.BitCodec.DecodeInteger({args})"
-                    : $"global::GA.BitCodec.DecodeReal<{g.ElementType}>({args})";
-                string set = isInt
-                    ? $"global::GA.BitCodec.EncodeInteger({args}, value)"
-                    : $"global::GA.BitCodec.EncodeReal<{g.ElementType}>({args}, value)";
-                w.Line($"{g.Accessibility} partial {g.ElementType} {g.Name}");
-                w.Open();
-                w.Line($"get => {get};");
-                if (g.HasSetter) w.Line($"set => {set};");
-                w.Close();
-                break;
-            default:
-                w.Line($"{g.Accessibility} partial {g.ElementType} {g.Name}");
-                w.Open();
-                w.Line($"get => {item};");
-                if (g.HasSetter) w.Line($"set => {item} = value;");
-                w.Close();
-                break;
+            GeneShape.Span => (g.PropertyType, SpanExpression(p), null),
+            GeneShape.Ref => ($"ref {g.ElementType}", $"ref {ItemExpression(p)}", null),
+            GeneShape.RefReadOnly => ($"ref readonly {g.ElementType}", $"ref {ItemExpression(p)}", null),
+            _ when g.Lane == Lane.Bits => (g.ElementType, ValueExpression(p), g.ElementType == "int"
+                ? $"global::GA.BitCodec.EncodeInteger({BitArgs(p)}, value)"
+                : $"global::GA.BitCodec.EncodeReal<{g.ElementType}>({BitArgs(p)}, value)"),
+            _ => (g.ElementType, ItemExpression(p), $"{ItemExpression(p)} = value"),
+        };
+
+        w.Line($"{a.Modifiers} {type} {g.Name}");
+        w.Open();
+        if (a.GetModifiers is not null) w.Line(Accessor(a.GetModifiers, "get", get));
+        if (a.HasSetter && set is not null) w.Line(Accessor(a.SetModifiers, a.SetKeyword!, set));
+        w.Close();
+    }
+
+    /// <summary>Generic trampolines: static abstract operators may be implemented explicitly, so they are called through a constrained type parameter.</summary>
+    private static void EmitOperatorTrampolines(CodeWriter w, List<Placed> placed)
+    {
+        if (placed.Any(p => p.Gene.Mutation.Kind == OpKind.CustomMutation))
+        {
+            w.Line();
+            w.Line("/// <summary>Calls a custom <see cref=\"global::GA.IMutation{T}\"/>, also when it is implemented explicitly.</summary>");
+            w.Line("[global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]");
+            w.Line("private static void __Mutate<TOp, T>(global::System.Span<T> genes, T min, T max, float rate, ref global::GA.Rng rng)");
+            w.Line("    where TOp : global::GA.IMutation<T>");
+            w.Line("    where T : unmanaged");
+            w.Line("    => TOp.Mutate(genes, min, max, rate, ref rng);");
+        }
+        if (placed.Any(p => p.Gene.Crossover.Kind == OpKind.CustomCrossover))
+        {
+            w.Line();
+            w.Line("/// <summary>Calls a custom <see cref=\"global::GA.ICrossover{T}\"/>, also when it is implemented explicitly.</summary>");
+            w.Line("[global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]");
+            w.Line("private static void __Crossover<TOp, T>(global::System.ReadOnlySpan<T> a, global::System.ReadOnlySpan<T> b, global::System.Span<T> child, T min, T max, ref global::GA.Rng rng)");
+            w.Line("    where TOp : global::GA.ICrossover<T>");
+            w.Line("    where T : unmanaged");
+            w.Line("    => TOp.Crossover(a, b, child, min, max, ref rng);");
         }
     }
 
@@ -529,7 +604,7 @@ internal static class Emitter
             OpKind.Gaussian => $"global::GA.RealOperators.Gaussian<{t}>({span}, {Min(p)}, {Max(p)}, {Literal(op.Parameter, t)}, rate, ref rng);",
             OpKind.RandomReset => $"global::GA.{family}.RandomReset<{t}>({span}, {Min(p)}, {Max(p)}, rate, ref rng);",
             OpKind.Creep => $"global::GA.IntegerOperators.Creep<int>({span}, {Min(p)}, {Max(p)}, {Long(op.Parameter)}, rate, ref rng);",
-            OpKind.CustomMutation => $"{op.CustomType}.Mutate({span}, {Min(p)}, {Max(p)}, rate, ref rng);",
+            OpKind.CustomMutation => $"__Mutate<{op.CustomType}, {t}>({span}, {Min(p)}, {Max(p)}, rate, ref rng);",
             _ => $"// unsupported mutation {op.Kind}",
         };
     }
@@ -551,7 +626,7 @@ internal static class Emitter
             OpKind.Arithmetic => $"global::GA.{family}.Arithmetic<{t}>({spans}, ref rng);",
             OpKind.Blend => $"global::GA.RealOperators.Blend<{t}>({spans}, {Min(p)}, {Max(p)}, {Literal(op.Parameter, t)}, ref rng);",
             OpKind.Sbx => $"global::GA.RealOperators.Sbx<{t}>({spans}, {Min(p)}, {Max(p)}, {Literal(op.Parameter, t)}, ref rng);",
-            OpKind.CustomCrossover => $"{op.CustomType}.Crossover({spans}, {Min(p)}, {Max(p)}, ref rng);",
+            OpKind.CustomCrossover => $"__Crossover<{op.CustomType}, {t}>({spans}, {Min(p)}, {Max(p)}, ref rng);",
             _ => $"// unsupported crossover {op.Kind}",
         };
     }
@@ -559,22 +634,41 @@ internal static class Emitter
     private static void EmitToString(CodeWriter w, string name, List<Placed> placed)
     {
         w.Line();
-        w.Line("/// <summary>Formats every gene, e.g. for logging the best individual.</summary>");
-        w.Line("public override string ToString()");
+        w.Line("/// <summary>Formats every gene with the invariant culture, e.g. for logging the best individual.</summary>");
+        w.Line("/// <remarks>Reads storage directly, so it is <c>readonly</c> without defensive copies whatever the declared accessors.</remarks>");
+        w.Line("public override readonly string ToString()");
         w.Open();
         w.Line("var sb = new global::System.Text.StringBuilder();");
         w.Line($"sb.Append(\"{name} {{ \");");
         for (int i = 0; i < placed.Count; i++)
         {
-            var g = placed[i].Gene;
+            var p = placed[i];
             string sep = i == 0 ? "" : ", ";
-            w.Line(g.Shape == GeneShape.Span
-                ? $"sb.Append(\"{sep}{g.Name} = [\").Append(string.Join(\", \", this.{g.Name}.ToArray())).Append(']');"
-                : $"sb.Append(\"{sep}{g.Name} = \").Append(this.{g.Name});");
+            w.Line(p.Gene.Shape == GeneShape.Span
+                ? $"sb.Append(\"{sep}{p.Gene.Name} = [\"); __AppendJoin(sb, {SpanExpression(p)}); sb.Append(']');"
+                : $"sb.Append(\"{sep}{p.Gene.Name} = \").Append(__Format({ValueExpression(p)}));");
         }
         w.Line("sb.Append(\" }\");");
         w.Line("return sb.ToString();");
         w.Close();
+
+        w.Line();
+        w.Line("private static string __Format<T>(T value) where T : struct =>");
+        w.Line("    value is global::System.IFormattable formattable");
+        w.Line("        ? formattable.ToString(null, global::System.Globalization.CultureInfo.InvariantCulture)");
+        w.Line("        : value.ToString() ?? \"\";");
+        if (placed.Any(p => p.Gene.Shape == GeneShape.Span))
+        {
+            w.Line();
+            w.Line("private static void __AppendJoin<T>(global::System.Text.StringBuilder sb, global::System.Span<T> items) where T : struct");
+            w.Open();
+            w.Line("for (int i = 0; i < items.Length; i++)");
+            w.Open();
+            w.Line("if (i > 0) sb.Append(\", \");");
+            w.Line("sb.Append(__Format(items[i]));");
+            w.Close();
+            w.Close();
+        }
     }
 
     // ---- literals -------------------------------------------------------------------------
@@ -582,14 +676,36 @@ internal static class Emitter
     private static string Min(Placed p) => Literal(p.Gene.Min, p.Lane.Type);
     private static string Max(Placed p) => Literal(p.Gene.Max, p.Lane.Type);
 
-    private static string Literal(double value, string type) => type switch
+    /// <summary>
+    /// A C# literal of the given scalar type. The parser guarantees finite values that fit the type
+    /// (GA009/GA028); non-finite values still produce compilable code instead of "Infinityf".
+    /// </summary>
+    private static string Literal(double value, string type)
     {
-        "float" => ((float)value).ToString("R", CultureInfo.InvariantCulture) + "f",
-        "double" => value.ToString("R", CultureInfo.InvariantCulture) + "d",
-        _ => Long(value),
-    };
+        switch (type)
+        {
+            case "float":
+                float f = (float)value;
+                if (float.IsNaN(f)) return "float.NaN";
+                if (float.IsInfinity(f)) return f > 0 ? "float.PositiveInfinity" : "float.NegativeInfinity";
+                string single = f.ToString("R", CultureInfo.InvariantCulture);
+                if (float.Parse(single, NumberStyles.Float, CultureInfo.InvariantCulture) != f)
+                    single = f.ToString("G9", CultureInfo.InvariantCulture);
+                return single + "f";
+            case "double":
+                if (double.IsNaN(value)) return "double.NaN";
+                if (double.IsInfinity(value)) return value > 0 ? "double.PositiveInfinity" : "double.NegativeInfinity";
+                string d = value.ToString("R", CultureInfo.InvariantCulture);
+                if (double.Parse(d, NumberStyles.Float, CultureInfo.InvariantCulture) != value)
+                    d = value.ToString("G17", CultureInfo.InvariantCulture);
+                return d + "d";
+            default:
+                return Long(value);
+        }
+    }
 
-    private static string Long(double value) => ((long)value).ToString(CultureInfo.InvariantCulture);
+    private static string Long(double value) =>
+        double.IsNaN(value) ? "0" : ((long)Math.Max(long.MinValue, Math.Min(long.MaxValue, value))).ToString(CultureInfo.InvariantCulture);
 
     private static string Bool(bool value) => value ? "true" : "false";
 

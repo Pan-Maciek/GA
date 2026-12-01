@@ -8,7 +8,7 @@ namespace GA.Samples;
 [Genome]
 public readonly ref partial struct SampleGenome
 {
-    [Gene(-10, 10, Length = 32)]
+    [Gene(Length = 32), Domain(-10, 10)]
     public partial Span<Point> Points { get; }
 
     [Fitness(Goal.Maximize)]

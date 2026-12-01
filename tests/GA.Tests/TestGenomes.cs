@@ -6,28 +6,28 @@ public record struct Vec3(double X, double Y, double Z);
 [Genome]
 public readonly ref partial struct MixedGenome
 {
-    [Gene(-2, 2, Length = 5)]
+    [Gene(Length = 5), Domain(-2, 2)]
     public partial Span<float> Weights { get; }
 
-    [Gene(-1, 1, Length = 2), SbxCrossover(10)]
+    [Gene(Length = 2), Domain(-1, 1), SbxCrossover(10)]
     public partial Span<Vec3> Positions { get; }
 
-    [Gene(-3, 3), GaussianMutation(0.2)]
+    [Gene, Domain(-3, 3), GaussianMutation(0.2)]
     public partial ref double Bias { get; }
 
-    [Gene(0, 50), CreepMutation(3), ArithmeticCrossover]
+    [Gene, Domain(0, 50), CreepMutation(3), ArithmeticCrossover]
     public partial ref int Count { get; }
 
-    [Gene(-10, 10)]
+    [Gene, Domain(-10, 10)]
     public partial int Level { get; set; }
 
-    [BinaryGene(0, 1, Bits = 12)]
+    [BinaryGene(Bits = 12), Domain(0, 1)]
     public partial float Ratio { get; set; }
 
-    [BinaryGene(-7, 200), TwoPointCrossover]
+    [BinaryGene, Domain(-7, 200), TwoPointCrossover]
     public partial int Code { get; set; }
 
-    [BinaryGene(-1, 1, Bits = 40, Gray = false)]
+    [BinaryGene(Bits = 40, Gray = false), Domain(-1, 1)]
     public partial double Fine { get; set; }
 }
 
@@ -68,7 +68,7 @@ public sealed partial class SumProblem
 [Genome]
 public readonly ref partial struct Sphere
 {
-    [Gene(-5, 5, Length = 8)]
+    [Gene(Length = 8), Domain(-5, 5)]
     public partial Span<float> X { get; }
 
     [Fitness(Goal.Minimize)]
@@ -95,9 +95,56 @@ public struct TakeB : ICrossover<float>
 [Genome]
 public readonly ref partial struct CustomOps
 {
-    [Gene(0, 1, Length = 4), Mutation<ToMax>, Crossover<TakeB>]
+    [Gene(Length = 4), Domain(0, 1), Mutation<ToMax>, Crossover<TakeB>]
     public partial Span<float> X { get; }
 
     [Fitness]
     public float Value() => X[0];
+}
+
+/// <summary>Custom operators implemented explicitly: only callable through a constrained type parameter.</summary>
+public struct ExplicitToMin : IMutation<float>
+{
+    static void IMutation<float>.Mutate(Span<float> genes, float min, float max, float rate, ref Rng rng) => genes.Fill(min);
+}
+
+public sealed class ExplicitTakeA : ICrossover<float>
+{
+    static void ICrossover<float>.Crossover(ReadOnlySpan<float> a, ReadOnlySpan<float> b, Span<float> child, float min, float max, ref Rng rng)
+        => a.CopyTo(child);
+}
+
+/// <summary>
+/// Not a readonly struct: exercises the accessor forms the generated implementation must mirror
+/// (init, private set, readonly get), explicitly implemented custom operators, and a problem taking
+/// the genome by 'ref readonly'.
+/// </summary>
+[Genome]
+public ref partial struct AccessorForms
+{
+    [Gene, Domain(-1, 1)]
+    public partial float Init { get; init; }
+
+    [Gene, Domain(0, 10)]
+    public partial int Private { get; private set; }
+
+    [Gene, Domain(-1, 1)]
+    public partial double ReadOnlyGet { readonly get; set; }
+
+    [BinaryGene(Bits = 8), Domain(0, 1)]
+    public partial float Bin { readonly get; private set; }
+
+    [Gene(Length = 3), Domain(0, 1), Mutation<ExplicitToMin>, Crossover<ExplicitTakeA>]
+    public readonly partial Span<float> Ops { get; }
+
+    public void SetPrivate(int value) => Private = value;
+
+    public void SetBin(float value) => Bin = value;
+}
+
+[Problem]
+public sealed partial class RefReadOnlyProblem
+{
+    [Fitness]
+    public float Score(ref readonly AccessorForms genome) => genome.Ops[0] + genome.Private;
 }

@@ -6,7 +6,7 @@ namespace GA.Samples;
 [Genome]
 public readonly ref partial struct Rastrigin
 {
-    [Gene(-5.12, 5.12, Length = 20), GaussianMutation(0.05), SbxCrossover(15)]
+    [Gene(Length = 20), Domain(-5.12, 5.12), GaussianMutation(0.05), SbxCrossover(15)]
     public partial Span<double> X { get; }
 
     [Fitness(Goal.Minimize)]

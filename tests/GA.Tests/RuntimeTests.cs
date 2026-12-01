@@ -73,7 +73,7 @@ public class EngineTests
     public void Elitism_never_loses_the_best()
     {
         var ga = GeneticAlgorithm.Create<Sphere>(new GaOptions { PopulationSize = 100, Seed = 7 });
-        float previous = ga.BestFitness;
+        double previous = ga.BestFitness;
         for (int i = 0; i < 100; i++)
         {
             ga.Step();
@@ -88,7 +88,7 @@ public class EngineTests
     {
         var problem = new SumProblem();
         var ga = new GeneticAlgorithm<MixedGenome>(problem, new GaOptions { PopulationSize = 200, Seed = 1 });
-        float initial = ga.BestFitness;
+        double initial = ga.BestFitness;
         ga.Run(200);
 
         Assert.True(ga.BestFitness > initial);
@@ -140,10 +140,10 @@ public class EngineTests
     {
         var storage = new PopulationStorage(Sphere.Layout, 2);
         storage.Singles(0)[0] = float.NaN;
-        var scores = new float[2];
+        var scores = new double[2];
         Sphere.DefaultProblem.Evaluate(storage, scores, 0, 2);
-        Assert.Equal(float.NegativeInfinity, scores[0]);
-        Assert.Equal(0f, scores[1]);
+        Assert.Equal(double.NegativeInfinity, scores[0]);
+        Assert.Equal(0.0, scores[1]);
     }
 }
 
@@ -211,7 +211,7 @@ public class OptionsTests
     private sealed class ManualProblem : IProblem<Sphere>
     {
         public Goal Goal => Goal.Minimize;
-        public void Evaluate(PopulationStorage population, Span<float> scores, int start, int end) { }
+        public void Evaluate(PopulationStorage population, Span<double> scores, int start, int end) { }
     }
 }
 

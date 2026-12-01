@@ -16,33 +16,41 @@ public sealed class GenomeAttribute : Attribute;
 /// </list>
 /// <c>T</c> is <c>float</c>, <c>double</c>, <c>int</c>, or a struct whose fields are all of one of those types
 /// (for example <c>record struct Point(float X, float Y)</c>).
+/// The values each scalar may take are set with <see cref="DomainAttribute"/>.
 /// </summary>
 [AttributeUsage(AttributeTargets.Property, Inherited = false)]
 public sealed class GeneAttribute : Attribute
 {
-    public GeneAttribute() { }
-    public GeneAttribute(double min, double max) { Min = min; Max = max; }
-
-    /// <summary>Lower bound of every scalar in this gene. Defaults to -1 for reals and -100 for integers.</summary>
-    public double Min { get; set; }
-    /// <summary>Upper bound of every scalar in this gene. Defaults to 1 for reals and 100 for integers.</summary>
-    public double Max { get; set; }
     /// <summary>Number of items for <c>Span&lt;T&gt;</c> genes.</summary>
     public int Length { get; set; }
 }
 
 /// <summary>
+/// The domain of a <see cref="GeneAttribute"/> or <see cref="BinaryGeneAttribute"/>: every scalar of the
+/// gene stays in [<see cref="Min"/>, <see cref="Max"/>] (both inclusive), e.g.
+/// <c>[Gene(Length = 20), Domain(-5.12, 5.12)]</c>.
+/// </summary>
+/// <remarks>
+/// Optional for <c>float</c> and <c>double</c> genes, which default to [-1, 1].
+/// Required for <c>int</c> genes: there is no sensible default range for counts, indices or choices.
+/// </remarks>
+[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+public sealed class DomainAttribute(double min, double max) : Attribute
+{
+    /// <summary>Lower bound of every scalar in the gene.</summary>
+    public double Min { get; } = min;
+    /// <summary>Upper bound of every scalar in the gene.</summary>
+    public double Max { get; } = max;
+}
+
+/// <summary>
 /// A scalar gene stored as a fixed-point bit string. Mutated by bit flips and crossed over at
 /// bit granularity. Property shape: <c>partial T Name { get; set; }</c> where T is float, double or int.
+/// The encoded range is set with <see cref="DomainAttribute"/>.
 /// </summary>
 [AttributeUsage(AttributeTargets.Property, Inherited = false)]
 public sealed class BinaryGeneAttribute : Attribute
 {
-    public BinaryGeneAttribute() { }
-    public BinaryGeneAttribute(double min, double max) { Min = min; Max = max; }
-
-    public double Min { get; set; }
-    public double Max { get; set; }
     /// <summary>Number of bits (1-52). Defaults to 16 for reals and the minimum needed for integers.</summary>
     public int Bits { get; set; }
     /// <summary>Use Gray coding, so neighbouring values differ by a single bit. Default true.</summary>

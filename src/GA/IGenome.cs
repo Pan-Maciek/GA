@@ -71,7 +71,7 @@ public interface IProblem<TGenome>
     /// Writes canonical scores (higher is better, NaN mapped to -∞) of individuals
     /// [<paramref name="start"/>, <paramref name="end"/>) into <paramref name="scores"/>.
     /// </summary>
-    void Evaluate(PopulationStorage population, Span<float> scores, int start, int end);
+    void Evaluate(PopulationStorage population, Span<double> scores, int start, int end);
 }
 
 /// <summary>Number of scalars per genome in each storage lane.</summary>
