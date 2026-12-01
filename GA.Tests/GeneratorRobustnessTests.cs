@@ -295,7 +295,7 @@ public class GeneratorRobustnessTests
     {
         WithCulture(new CultureInfo("pl-PL"), () =>
         {
-            var storage = new PopulationStorage(MixedGenome.Layout, 1);
+            var storage = PopulationStorage.For<MixedGenome>(1);
             var g = storage.View<MixedGenome>(0);
             g.Weights[0] = 1.5f;
             g.Bias = -2.25;
@@ -307,8 +307,8 @@ public class GeneratorRobustnessTests
             Assert.Contains("Bias = -2.25", text);
             Assert.Contains("Level = -3", text);
 
-            var sphere = new PopulationStorage(Sphere.Layout, 1);
-            sphere.Singles(0)[0] = 1.5f;
+            var sphere = PopulationStorage.For<Sphere>(1);
+            sphere.View<Sphere>(0).X[0] = 1.5f;
             Assert.StartsWith("Sphere { X = [1.5, 0,", sphere.View<Sphere>(0).ToString());
             return 0;
         });
@@ -319,7 +319,7 @@ public class GeneratorRobustnessTests
     [Fact]
     public void Accessor_forms_and_explicit_operators_work_at_run_time()
     {
-        var storage = new PopulationStorage(AccessorForms.Layout, 3);
+        var storage = PopulationStorage.For<AccessorForms>(3);
         var a = storage.View<AccessorForms>(0);
         var b = storage.View<AccessorForms>(1);
         var child = storage.View<AccessorForms>(2);

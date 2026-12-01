@@ -1,21 +1,23 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace GA.Tests;
 
 public class LayoutAndAccessorTests
 {
     [Fact]
-    public void Layout_counts_every_lane()
+    public void Record_holds_every_lane()
     {
-        // floats: 5 weights; doubles: 2 * Vec3 + bias = 7; ints: count + level = 2;
-        // bits: ratio 12 + code 8 (range 207 needs 8 bits) + fine 40 = 60.
-        Assert.Equal(new GenomeLayout(5, 7, 2, 60), MixedGenome.Layout);
+        // doubles: 2 * Vec3 + bias = 7 (56 B); bits: ratio 12 + code 8 (range 207 needs 8 bits) + fine 40 = 60 (1 word, 8 B);
+        // floats: 5 weights (20 B); ints: count + level = 2 (8 B). 92 B padded to 96.
+        Assert.Equal(96, MixedGenome.RecordSize);
+        Assert.Equal(7 + 60 + 5 + 2, MixedGenome.GeneCount);
     }
 
     [Fact]
     public void Accessors_write_through_to_population_storage()
     {
-        var storage = new PopulationStorage(MixedGenome.Layout, 3);
+        var storage = PopulationStorage.For<MixedGenome>(3);
         var g = storage.View<MixedGenome>(1);
 
         g.Weights[4] = 1.5f;
@@ -24,41 +26,40 @@ public class LayoutAndAccessorTests
         g.Count = 42;
         g.Level = -7;
 
-        Assert.Equal(1.5f, storage.Singles(1)[4]);
-        Assert.Equal([0.1, 0.2, 0.3], storage.Doubles(1)[3..6].ToArray());
-        Assert.Equal(-2.5, storage.Doubles(1)[6]);
-        Assert.Equal([42, -7], storage.Ints(1).ToArray());
-        Assert.All(storage.Singles(0).ToArray(), v => Assert.Equal(0f, v)); // neighbours untouched
-        Assert.All(storage.Singles(2).ToArray(), v => Assert.Equal(0f, v));
+        // Record of MixedGenome: doubles at 0, bit word at 56, floats at 64, ints at 84.
+        var record = storage.RecordBytes(1);
+        Assert.Equal(1.5f, MemoryMarshal.Cast<byte, float>(record[64..84])[4]);
+        Assert.Equal([0.1, 0.2, 0.3, -2.5], MemoryMarshal.Cast<byte, double>(record[..56])[3..7].ToArray());
+        Assert.Equal([42, -7], MemoryMarshal.Cast<byte, int>(record[84..92]).ToArray());
+        Assert.All(storage.RecordBytes(0).ToArray(), b => Assert.Equal(0, b)); // neighbours untouched
+        Assert.All(storage.RecordBytes(2).ToArray(), b => Assert.Equal(0, b));
     }
 
     [Fact]
-    public unsafe void Each_individual_is_one_aligned_record_with_lanes_ordered_by_alignment()
+    public unsafe void Each_individual_is_one_aligned_record()
     {
-        var layout = MixedGenome.Layout; // 5 float, 7 double, 2 int, 60 bits (1 word)
-        Assert.Equal((0, 56, 64, 84), (layout.DoublesOffset, layout.BitsOffset, layout.SinglesOffset, layout.IntsOffset));
-        Assert.Equal(96, layout.Stride); // 92 rounded up to 8
-
-        var storage = new PopulationStorage(layout, 3);
+        var storage = PopulationStorage.For<MixedGenome>(3);
         Assert.Equal(0, (nint)Unsafe.AsPointer(ref storage.Record(0)) % 64);
-        Assert.Equal(layout.Stride, (int)Unsafe.ByteOffset(ref storage.Record(0), ref storage.Record(1)));
+        Assert.Equal(MixedGenome.RecordSize, (int)Unsafe.ByteOffset(ref storage.Record(0), ref storage.Record(1)));
 
-        // The generator's constant offsets must agree with GenomeLayout's, including the bit lane.
+        // Binary genes land in the bit word at byte 56, after the doubles.
         var g = storage.View<MixedGenome>(1);
         g.Code = 123;
-        Assert.NotEqual(0ul, storage.Bits(1)[0]);
-        Assert.Equal(0ul, storage.Bits(0)[0]);
+        Assert.NotEqual(0ul, MemoryMarshal.Read<ulong>(storage.RecordBytes(1)[56..]));
+        Assert.Equal(0ul, MemoryMarshal.Read<ulong>(storage.RecordBytes(0)[56..]));
 
         storage.CopyTo(1, storage, 2);
         Assert.True(storage.RecordBytes(1).SequenceEqual(storage.RecordBytes(2)));
         Assert.Equal(123, storage.View<MixedGenome>(2).Code);
         Assert.Throws<ArgumentOutOfRangeException>(() => storage.Record(3));
+        Assert.Throws<ArgumentException>(() => storage.View<Sphere>(0)); // storage made for another genome
+        Assert.Throws<ArgumentOutOfRangeException>(() => new PopulationStorage(12, 1)); // not a multiple of 8
     }
 
     [Fact]
     public void Binary_genes_round_trip_within_resolution()
     {
-        var storage = new PopulationStorage(MixedGenome.Layout, 1);
+        var storage = PopulationStorage.For<MixedGenome>(1);
         var g = storage.View<MixedGenome>(0);
 
         g.Ratio = 0.3f;
@@ -76,8 +77,8 @@ public class LayoutAndAccessorTests
     [Fact]
     public void ToString_lists_genes()
     {
-        var storage = new PopulationStorage(Sphere.Layout, 1);
-        storage.Singles(0)[0] = 1.5f;
+        var storage = PopulationStorage.For<Sphere>(1);
+        storage.View<Sphere>(0).X[0] = 1.5f;
         Assert.StartsWith("Sphere { X = [1.5, 0,", storage.View<Sphere>(0).ToString());
     }
 }
@@ -163,8 +164,8 @@ public class EngineTests
     [Fact]
     public void NaN_fitness_is_ranked_last()
     {
-        var storage = new PopulationStorage(Sphere.Layout, 2);
-        storage.Singles(0)[0] = float.NaN;
+        var storage = PopulationStorage.For<Sphere>(2);
+        storage.View<Sphere>(0).X[0] = float.NaN;
         var scores = new double[2];
         Sphere.DefaultProblem.Evaluate(storage, scores, 0, 2);
         Assert.Equal(double.NegativeInfinity, scores[0]);

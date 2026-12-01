@@ -104,14 +104,13 @@ public class GeneticAlgorithm<TGenome>
         _problem = problem;
         _minimize = problem.Goal == Goal.Minimize;
         _constrained = problem.HasConstraints;
-        Layout = TGenome.Layout;
         _seed = Options.Seed ?? (ulong)Random.Shared.NextInt64();
-        _mutationRate = Options.MutationRate ?? 1f / Math.Max(1, Layout.GeneCount);
+        _mutationRate = Options.MutationRate ?? 1f / Math.Max(1, TGenome.GeneCount);
         _elite = new int[Options.EliteCount];
 
         int n = Options.PopulationSize;
-        _current = new PopulationStorage(Layout, n);
-        _next = new PopulationStorage(Layout, n);
+        _current = PopulationStorage.For<TGenome>(n);
+        _next = PopulationStorage.For<TGenome>(n);
         _scores = new double[n];
         _nextScores = new double[n];
         _violations = new double[n];
@@ -124,7 +123,6 @@ public class GeneticAlgorithm<TGenome>
     }
 
     public GaOptions Options { get; }
-    public GenomeLayout Layout { get; }
     public IProblem<TGenome> Problem => _problem;
     public int PopulationSize => _scores.Length;
     public int Generation { get; private set; }

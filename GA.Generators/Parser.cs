@@ -32,7 +32,7 @@ internal static class Parser
 
     private static readonly HashSet<string> ReservedNames =
     [
-        "Layout", "Create", "Randomize", "Mutate", "Crossover", "DefaultProblem", "DefaultProblemImpl", "RecommendedOptions",
+        "RecordSize", "GeneCount", "Create", "Randomize", "Mutate", "Crossover", "DefaultProblem", "DefaultProblemImpl", "RecommendedOptions",
         "__data", "__singles", "__doubles", "__ints", "__bits", "__Format", "__AppendJoin", "__Mutate", "__Crossover",
     ];
 
@@ -995,7 +995,7 @@ internal static class Parser
     /// <summary>
     /// Layout attributes that break the "contiguous run of scalars" assumption. Pack is allowed: with
     /// fields of a single scalar type there is never padding to remove. Layout of types from referenced
-    /// assemblies is not visible to the generator; the generated <c>Layout</c> verifies it at run time.
+    /// assemblies is not visible to the generator; the generated <c>RecordSize</c> verifies it at run time.
     /// </summary>
     private static string? LayoutProblem(ITypeSymbol type)
     {

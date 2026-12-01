@@ -11,8 +11,14 @@ namespace GA;
 public interface IGenome<TSelf>
     where TSelf : IGenome<TSelf>, allows ref struct
 {
-    /// <summary>How many scalars of each storage lane one genome occupies.</summary>
-    static abstract GenomeLayout Layout { get; }
+    /// <summary>
+    /// Size in bytes of one individual's record, a multiple of 8. Only the generated code knows what is inside
+    /// a record (which gene sits at which offset); to the engine it is just this many bytes.
+    /// </summary>
+    static abstract int RecordSize { get; }
+
+    /// <summary>Number of independently mutable units: real and integer scalars, bits of binary genes, and one per enum gene.</summary>
+    static abstract int GeneCount { get; }
 
     /// <summary>
     /// GA parameters the generator derived from this genome's complexity (number of decision
@@ -21,7 +27,7 @@ public interface IGenome<TSelf>
     static abstract GaOptions RecommendedOptions { get; }
 
     /// <summary>
-    /// Creates a view over one genome's record: <see cref="GenomeLayout.Stride"/> bytes starting at <paramref name="record"/>,
+    /// Creates a view over one genome's record: <see cref="RecordSize"/> bytes starting at <paramref name="record"/>,
     /// 8-byte aligned. The view reads the genes at fixed offsets without bounds checks, so the record must be that large.
     /// </summary>
     [EditorBrowsable(EditorBrowsableState.Never)]
@@ -93,36 +99,6 @@ public interface IProblem<TGenome>
     /// between threads. Generated problems call their <see cref="RepairAttribute"/> method.
     /// </summary>
     void Repair(PopulationStorage population, int start, int end, ulong seed, ulong stream) { }
-}
-
-/// <summary>Number of scalars per genome in each storage lane, and where each lane sits in the genome's record.</summary>
-/// <remarks>
-/// One individual is a single contiguous record of <see cref="Stride"/> bytes. Lanes are ordered by alignment
-/// (doubles, bit words, floats, ints) so no padding is needed between them; the stride is rounded up to 8 bytes
-/// so every record keeps 8-byte alignment. The source generator bakes the same offsets into each genome as
-/// constants, so the two must agree.
-/// </remarks>
-public readonly record struct GenomeLayout(int Singles, int Doubles, int Ints, int Bits)
-{
-    public int BitWords => (Bits + 63) >> 6;
-
-    /// <summary>Byte offset of the double lane inside a record.</summary>
-    public int DoublesOffset => 0;
-
-    /// <summary>Byte offset of the bit lane (ulong words) inside a record.</summary>
-    public int BitsOffset => Doubles * sizeof(double);
-
-    /// <summary>Byte offset of the float lane inside a record.</summary>
-    public int SinglesOffset => BitsOffset + BitWords * sizeof(ulong);
-
-    /// <summary>Byte offset of the int lane inside a record.</summary>
-    public int IntsOffset => SinglesOffset + Singles * sizeof(float);
-
-    /// <summary>Size in bytes of one individual's record, a multiple of 8.</summary>
-    public int Stride => (IntsOffset + Ints * sizeof(int) + 7) & ~7;
-
-    /// <summary>Total number of independently mutable units (scalars plus bits).</summary>
-    public int GeneCount => Singles + Doubles + Ints + Bits;
 }
 
 /// <summary>Custom mutation operator, used with <see cref="MutationAttribute{TOperator}"/>.</summary>

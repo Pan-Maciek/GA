@@ -31,10 +31,10 @@ public class ConstraintTests
     {
         var problem = (IProblem<Counts>)new CappedSum();
         Assert.True(problem.HasConstraints);
-        var storage = new PopulationStorage(Counts.Layout, 2);
+        var storage = PopulationStorage.For<Counts>(2);
         int[] a = [1, 5, 5, 5], b = [3, 0, 0, 0];
-        a.CopyTo(storage.Ints(0));
-        b.CopyTo(storage.Ints(1));
+        a.CopyTo(storage.View<Counts>(0).X);
+        b.CopyTo(storage.View<Counts>(1).X);
         var violations = new double[2];
         problem.EvaluateConstraints(storage, violations, 0, 2);
         Assert.Equal([(16 - 10) + (3 - 1), 0], violations); // b: -7 and 0 are both satisfied
@@ -44,9 +44,9 @@ public class ConstraintTests
     public void Infeasible_problems_minimise_violation_and_nan_counts_as_infinite()
     {
         var problem = (IProblem<Counts>)new Impossible();
-        var storage = new PopulationStorage(Counts.Layout, 1);
+        var storage = PopulationStorage.For<Counts>(1);
         int[] nan = [0, 7, 0, 0];
-        nan.CopyTo(storage.Ints(0));
+        nan.CopyTo(storage.View<Counts>(0).X);
         var violations = new double[1];
         problem.EvaluateConstraints(storage, violations, 0, 1);
         Assert.Equal(double.PositiveInfinity, violations[0]);

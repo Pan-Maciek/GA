@@ -72,15 +72,16 @@ cache-line-aligned buffer holding a fixed-size *record* per individual, and each
 into *lanes* ordered by alignment:
 
 ```
-individual i at byte i * stride:
+individual i at byte i * RecordSize:
 ┌──────────────┬──────────────┬─────────────┬───────────┬─────────┐
-│ double lane  │ bit lane     │ float lane  │ int lane  │ padding │  stride = multiple of 8
+│ double lane  │ bit lane     │ float lane  │ int lane  │ padding │  RecordSize = multiple of 8
 │              │ (ulong words)│             │           │         │
 └──────────────┴──────────────┴─────────────┴───────────┴─────────┘
 ```
 
 All of an individual's genes are therefore adjacent in memory, and copying an individual is one
-block copy. The view holds a single `ref byte` to its record; the generator bakes every lane's byte
+block copy. To the engine a record is just `RecordSize` bytes; only the generated genome knows what
+is inside. The view holds a single `ref byte` to its record, and the generator bakes every lane's byte
 offset in as a constant, so a gene access is a fixed offset from that reference with no bounds
 checks. Each gene gets a contiguous range in its lane, so an operator runs one tight loop over a span.
 Scores and constraint violations are kept in separate dense `double[]` arrays, not in the records,

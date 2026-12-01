@@ -6,13 +6,15 @@ public class EnumGeneTests
     public void Enum_genes_use_the_fewest_bits_that_fit_their_values()
     {
         // Direction: 4 values -> 2 bits; Sparse: 3 distinct values (Alias = B) -> 2 bits; Single: 1 bit.
-        Assert.Equal(new GenomeLayout(0, 0, 1, 5), EnumGenome.Layout);
+        // 5 bits (one word, 8 B) + 1 int (4 B) = 12 B, padded to 16; each enum gene is one mutable unit.
+        Assert.Equal(16, EnumGenome.RecordSize);
+        Assert.Equal(3 + 1, EnumGenome.GeneCount);
     }
 
     [Fact]
     public void Enum_genes_round_trip_every_declared_value()
     {
-        var storage = new PopulationStorage(EnumGenome.Layout, 1);
+        var storage = PopulationStorage.For<EnumGenome>(1);
         var g = storage.View<EnumGenome>(0);
         foreach (var d in Enum.GetValues<Direction>())
         {
@@ -32,7 +34,7 @@ public class EnumGeneTests
     public void Operators_only_produce_declared_values()
     {
         const int n = 200;
-        var storage = new PopulationStorage(EnumGenome.Layout, n);
+        var storage = PopulationStorage.For<EnumGenome>(n);
         var headings = new HashSet<Direction>();
         var kinds = new HashSet<Sparse>();
         for (int i = 0; i < n; i++)
@@ -55,7 +57,7 @@ public class EnumGeneTests
     [Fact]
     public void Mutation_always_changes_the_value()
     {
-        var storage = new PopulationStorage(EnumGenome.Layout, 1);
+        var storage = PopulationStorage.For<EnumGenome>(1);
         var g = storage.View<EnumGenome>(0);
         var rng = new Rng(1);
         for (int i = 0; i < 100; i++)
@@ -69,7 +71,7 @@ public class EnumGeneTests
     [Fact]
     public void Crossover_takes_whole_values_from_the_parents()
     {
-        var storage = new PopulationStorage(EnumGenome.Layout, 3);
+        var storage = PopulationStorage.For<EnumGenome>(3);
         var a = storage.View<EnumGenome>(0);
         var b = storage.View<EnumGenome>(1);
         var child = storage.View<EnumGenome>(2);

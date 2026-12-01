@@ -507,9 +507,9 @@ public class DoubleFitnessTests
     [Fact]
     public void Double_fitness_keeps_full_precision()
     {
-        var storage = new PopulationStorage(PreciseGenome.Layout, 2);
-        storage.Doubles(0)[0] = 0;
-        storage.Doubles(1)[0] = 1;
+        var storage = PopulationStorage.For<PreciseGenome>(2);
+        storage.View<PreciseGenome>(0).X = 0;
+        storage.View<PreciseGenome>(1).X = 1;
         var scores = new double[2];
         ((IProblem<PreciseGenome>)new PreciseProblem()).Evaluate(storage, scores, 0, 2);
         Assert.Equal(1000.0, scores[0]);

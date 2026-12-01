@@ -22,11 +22,11 @@ public class OperatorBenchmarks
     [GlobalSetup]
     public void Setup()
     {
-        _a = new PopulationStorage(Mixed.Layout, PopulationSize);
-        _b = new PopulationStorage(Mixed.Layout, PopulationSize);
+        _a = PopulationStorage.For<Mixed>(PopulationSize);
+        _b = PopulationStorage.For<Mixed>(PopulationSize);
         _scores = new double[PopulationSize];
         _problem = Mixed.DefaultProblem;
-        _rate = 1f / Mixed.Layout.GeneCount;
+        _rate = 1f / Mixed.GeneCount;
         var rng = new Rng(1);
         for (int i = 0; i < PopulationSize; i++)
         {

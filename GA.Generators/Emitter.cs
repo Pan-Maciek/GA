@@ -83,8 +83,9 @@ internal static class Emitter
         w.Open();
 
         // ---- storage ----------------------------------------------------------------------
-        // Must match GA.GenomeLayout: lanes ordered by alignment (double, bit words, float, int).
+        // The record layout lives only here: lanes ordered by alignment (double, bit words, float, int).
         var byteOffsets = RecordOffsets(offsets);
+        int recordSize = RecordSize(offsets);
         w.Line("// This individual's record in the population buffer: every lane lives at a fixed byte offset from here.");
         w.Line("private readonly ref byte __data;");
         w.Line();
@@ -121,21 +122,21 @@ internal static class Emitter
         if (complete)
         {
             w.Line();
-            w.Line("/// <summary>Number of scalars of each storage lane one genome occupies.</summary>");
-            w.Line($"/// <remarks>{offsets[Lane.Single]} float, {offsets[Lane.Double]} double, {offsets[Lane.Int32]} int, {offsets[Lane.Bits]} bits.</remarks>");
-            string layout = $"new({offsets[Lane.Single]}, {offsets[Lane.Double]}, {offsets[Lane.Int32]}, {offsets[Lane.Bits]})";
+            w.Line("/// <summary>Size in bytes of one individual's record in the population buffer.</summary>");
+            w.Line($"/// <remarks>{RecordSummary(offsets, byteOffsets, recordSize)}</remarks>");
             var structGenes = placed.Where(p => !p.Gene.ElementIsScalar && !p.IsBinary)
                 .GroupBy(p => p.Gene.ElementType).Select(g => g.First()).ToList();
             if (structGenes.Count == 0)
             {
-                w.Line($"public static global::GA.GenomeLayout Layout => {layout};");
+                w.Line($"public static int RecordSize => {recordSize};");
             }
             else
             {
                 // Source structs with a non-default layout are rejected (GA029), but the layout of structs from
                 // referenced assemblies is not visible to the generator. The JIT folds these checks to constants.
-                w.Line("public static global::GA.GenomeLayout Layout");
+                w.Line("public static int RecordSize");
                 w.Open();
+                w.Line("[global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]");
                 w.Line("get");
                 w.Open();
                 w.Line("// Gene items are reinterpreted as runs of scalars: their size must be exactly that of their fields.");
@@ -145,10 +146,14 @@ internal static class Emitter
                     w.Line($"if (global::System.Runtime.CompilerServices.Unsafe.SizeOf<{p.Gene.ElementType}>() != {perItem} * sizeof({p.Lane.Type}))");
                     w.Line($"    throw new global::System.InvalidOperationException(\"{TypeName(p.Gene.ElementType)} must be {perItem} contiguous {p.Lane.Type} values to be used as a gene item; it has a non-default struct layout.\");");
                 }
-                w.Line($"return {layout};");
+                w.Line($"return {recordSize};");
                 w.Close();
                 w.Close();
             }
+
+            w.Line();
+            w.Line("/// <summary>Independently mutable units: scalars, bits of binary genes, and one per enum gene.</summary>");
+            w.Line($"public static int GeneCount => {geneCount};");
 
             EmitRecommendedOptions(w, OptionsHeuristic.Compute(model.Genes));
 
@@ -442,13 +447,30 @@ internal static class Emitter
 
     private static int LaneSize(Lane lane) => lane is Lane.Double or Lane.Bits ? 8 : 4;
 
-    /// <summary>Byte offset of each lane inside a record; mirrors <c>GA.GenomeLayout</c>.</summary>
+    /// <summary>Byte offset of each lane inside a record. Lanes are ordered by alignment, so none needs padding.</summary>
     private static Dictionary<Lane, int> RecordOffsets(Dictionary<Lane, int> counts)
     {
         int bits = counts[Lane.Double] * 8;
         int singles = bits + (counts[Lane.Bits] + 63) / 64 * 8;
         int ints = singles + counts[Lane.Single] * 4;
         return new Dictionary<Lane, int> { [Lane.Double] = 0, [Lane.Bits] = bits, [Lane.Single] = singles, [Lane.Int32] = ints };
+    }
+
+    /// <summary>Record size in bytes: the end of the int lane rounded up to 8, so every record stays 8-byte aligned.</summary>
+    private static int RecordSize(Dictionary<Lane, int> counts)
+        => (RecordOffsets(counts)[Lane.Int32] + counts[Lane.Int32] * 4 + 7) & ~7;
+
+    private static string RecordSummary(Dictionary<Lane, int> counts, Dictionary<Lane, int> byteOffsets, int recordSize)
+    {
+        var parts = new List<string>();
+        foreach (var lane in new[] { Lane.Double, Lane.Bits, Lane.Single, Lane.Int32 })
+        {
+            int n = lane == Lane.Bits ? (counts[lane] + 63) / 64 : counts[lane];
+            if (n == 0) continue;
+            string what = lane == Lane.Bits ? $"{counts[lane]} bits in {n} ulong{(n == 1 ? "" : "s")}" : $"{n} {Lanes[lane].Type}";
+            parts.Add($"{what} at byte {byteOffsets[lane]}");
+        }
+        return parts.Count == 0 ? "Empty record." : $"{string.Join(", ", parts)}; {recordSize} bytes in all (padded to a multiple of 8).";
     }
 
     // ---- documentation --------------------------------------------------------------------
