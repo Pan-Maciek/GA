@@ -34,9 +34,31 @@ Run("Backpack, 40 kg (maximize value; optimum is 164)", () =>
 {
     var ga = new GeneticAlgorithm<BackpackGenome>(new BackpackProblem(), o => o with { Seed = 4 });
     Describe(ga.Options);
-    ga.Run(stop: g => g.BestFitness >= 164);
+    ga.Run(stop: g => g.BestIsFeasible && g.BestFitness >= 164);
     Console.WriteLine($"  best value = {ga.BestFitness} after {ga.Generation} generations");
     Console.WriteLine(BackpackProblem.Describe(ga.Best));
+});
+
+// [Constraint] only: two constraints in different units, each scaled to a fraction of its limit.
+Run("Tin can, 1 L on an 8 cm shelf (minimize area; optimum ≈ 567.07 cm²)", () =>
+{
+    var ga = new GeneticAlgorithm<TinCan>(new TinCanProblem(), o => o with { Seed = 5 });
+    Describe(ga.Options);
+    ga.Run();
+    var can = ga.Best;
+    Console.WriteLine($"  area = {ga.BestFitness:F2} cm² after {ga.Generation} generations, feasible: {ga.BestIsFeasible}");
+    Console.WriteLine($"  r = {can.Radius:F3} cm, h = {can.Height:F3} cm, volume = {can.Volume:F1} cm³");
+});
+
+// [Repair] only: an equality constraint (exactly 10 per team) enforced by construction.
+Run("Team split, 2 × 10 players (minimize skill gap; optimum is 1)", () =>
+{
+    var problem = new TeamSplitProblem();
+    var ga = new GeneticAlgorithm<TeamSplit>(problem, o => o with { Seed = 3 });
+    Describe(ga.Options);
+    ga.Run(stop: g => g.BestFitness <= 1);
+    Console.WriteLine($"  gap = {ga.BestFitness} after {ga.Generation} generations");
+    Console.WriteLine(problem.Describe(ga.Best));
 });
 
 static void Describe(GaOptions o) => Console.WriteLine(

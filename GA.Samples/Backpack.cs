@@ -7,9 +7,6 @@ public sealed partial class BackpackProblem
 {
     public const int Capacity = 40;
 
-    /// <summary>Score lost per kg over capacity: more than any item's value per kg, so overweight never pays.</summary>
-    private const int PenaltyPerKg = 10;
-
     public static List<Item> Items =
     [
         new Item("Tent", 11, 30, 1),
@@ -24,15 +21,12 @@ public sealed partial class BackpackProblem
         new Item("Camera", 2, 9, 1),
     ];
 
-    /// <summary>How many of item <paramref name="i"/> are packed: the gene, capped at the item's max count.</summary>
-    public static int Count(BackpackGenome genome, int i) => Math.Min(genome.Items[i], Items[i].MaxCount);
-
     public static (int Weight, int Value) Totals(BackpackGenome genome)
     {
         int weight = 0, value = 0;
         for (int i = 0; i < Items.Count; i++)
         {
-            int count = Count(genome, i);
+            int count = genome.Items[i];
             weight += count * Items[i].Weight;
             value += count * Items[i].Value;
         }
@@ -40,11 +34,18 @@ public sealed partial class BackpackProblem
     }
 
     [Fitness]
-    public float Score(BackpackGenome genome)
+    public float Value(BackpackGenome genome) => Totals(genome).Value;
+
+    /// <summary>Kilograms over capacity; &lt;= 0 means the pack fits. No penalty weight needed.</summary>
+    [Constraint]
+    public float Weight(BackpackGenome genome) => Totals(genome).Weight - Capacity;
+
+    /// <summary>Caps every count at its item's max count, so each genome is a packing that respects the limits.</summary>
+    [Repair]
+    public void CapCounts(BackpackGenome genome)
     {
-        var (weight, value) = Totals(genome);
-        int overweight = Math.Max(0, weight - Capacity);
-        return value - PenaltyPerKg * overweight;
+        for (int i = 0; i < Items.Count; i++)
+            genome.Items[i] = Math.Min(genome.Items[i], Items[i].MaxCount);
     }
 
     [Options]
@@ -55,7 +56,7 @@ public sealed partial class BackpackProblem
         var sb = new StringBuilder();
         for (int i = 0; i < Items.Count; i++)
         {
-            int count = Count(genome, i);
+            int count = genome.Items[i];
             if (count > 0) sb.AppendLine($"    {count} × {Items[i].Name}");
         }
         var (weight, value) = Totals(genome);
@@ -67,8 +68,8 @@ public sealed partial class BackpackProblem
 [Genome]
 public readonly ref partial struct BackpackGenome
 {
-    // One count per item. The domain is the largest MaxCount (6); counts above an item's own max are capped
-    // in BackpackProblem.Count, so every genome decodes to a packing that respects the max counts.
+    // One count per item. The domain is the largest MaxCount (6); BackpackProblem.CapCounts repairs
+    // counts above an item's own max, so every genome is a packing that respects the max counts.
     [Gene(Length = 10)]
     [Domain(min: 0, max: 6)]
     public partial Span<int> Items { get; }
