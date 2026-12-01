@@ -30,6 +30,15 @@ Run("Curve fit with a [Problem] class (minimize MSE)", () =>
     Console.WriteLine($"  {ga.Best.ToString()}");
 });
 
+Run("Backpack, 40 kg (maximize value; optimum is 164)", () =>
+{
+    var ga = new GeneticAlgorithm<BackpackGenome>(new BackpackProblem(), o => o with { Seed = 4 });
+    Describe(ga.Options);
+    ga.Run(stop: g => g.BestFitness >= 164);
+    Console.WriteLine($"  best value = {ga.BestFitness} after {ga.Generation} generations");
+    Console.WriteLine(BackpackProblem.Describe(ga.Best));
+});
+
 static void Describe(GaOptions o) => Console.WriteLine(
     $"  options: population {o.PopulationSize}, max {o.MaxGenerations} generations, mutation {o.MutationRate:G3}, " +
     $"elite {o.EliteCount}, tournament {o.TournamentSize}");
