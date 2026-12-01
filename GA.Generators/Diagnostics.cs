@@ -38,7 +38,7 @@ internal static class Diagnostics
 
     public static readonly DiagnosticDescriptor UnsupportedGeneType = Error(
         "GA007", "Unsupported gene type",
-        "Gene '{0}' has unsupported type '{1}'; use float, double, int, or a struct whose fields are all one of those types");
+        "Gene '{0}' has unsupported type '{1}'; use float, double, int, an enum, or a struct whose fields are all float, double or int");
 
     public static readonly DiagnosticDescriptor InvalidBinaryGene = Error(
         "GA008", "Invalid binary gene",
@@ -139,4 +139,8 @@ internal static class Diagnostics
     public static readonly DiagnosticDescriptor IntegerGeneRequiresDomain = Error(
         "GA033", "Integer gene requires a domain",
         "Integer gene '{0}' must declare its range with [Domain(min, max)]; there is no default domain for integers");
+
+    public static readonly DiagnosticDescriptor InvalidEnumGene = Error(
+        "GA034", "Invalid enum gene",
+        "Enum gene '{0}': {1}");
 }

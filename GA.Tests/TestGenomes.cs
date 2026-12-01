@@ -148,3 +148,26 @@ public sealed partial class RefReadOnlyProblem
     [Fitness]
     public float Score(ref readonly AccessorForms genome) => genome.Ops[0] + genome.Private;
 }
+
+public enum Direction { North, East, South, West }
+
+/// <summary>Non-contiguous values, an alias and a keyword member: genes must only ever hold declared values.</summary>
+public enum Sparse : long { A = -5, B = 3, Alias = 3, @class = 1_000_000_000_000 }
+
+public enum Single { Only }
+
+/// <summary>Enum genes; the fitness rewards West and @class, so the GA has something to find.</summary>
+[Genome]
+public readonly ref partial struct EnumGenome
+{
+    [Gene] public partial Direction Heading { get; set; }
+
+    [Gene] public partial Sparse Kind { get; set; }
+
+    [Gene] public partial Single One { get; set; }
+
+    [Gene, Domain(0, 3)] public partial ref int Other { get; }
+
+    [Fitness]
+    public float Score() => (Heading == Direction.West ? 1 : 0) + (Kind == Sparse.@class ? 1 : 0) + Other;
+}

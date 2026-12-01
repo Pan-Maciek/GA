@@ -17,6 +17,11 @@ public sealed class GenomeAttribute : Attribute;
 /// <c>T</c> is <c>float</c>, <c>double</c>, <c>int</c>, or a struct whose fields are all of one of those types
 /// (for example <c>record struct Point(float X, float Y)</c>).
 /// The values each scalar may take are set with <see cref="DomainAttribute"/>.
+/// <para>
+/// <c>T</c> may also be an enum, declared as <c>partial TEnum Name { get; set; }</c> without a domain: the gene
+/// stores the index of one of the enum's declared members in the fewest bits that fit them, and its
+/// operators (random reset to another member, uniform crossover of whole values) only ever produce declared values.
+/// </para>
 /// </summary>
 [AttributeUsage(AttributeTargets.Property, Inherited = false)]
 public sealed class GeneAttribute : Attribute

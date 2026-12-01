@@ -78,6 +78,7 @@ Each gene gets a contiguous range in its lane, so an operator runs one tight loo
 | `ref T` | `[Gene, Domain(0, 100)] public partial ref int Count { get; }` |
 | `T { get; set; }` | `[Gene, Domain(-1, 1)] public partial double Bias { get; set; }` |
 | Binary scalar | `[BinaryGene(Bits = 12), Domain(0, 1)] public partial float Ratio { get; set; }` |
+| Enum | `[Gene] public partial Direction Heading { get; set; }` |
 
 `T` can be `float`, `double`, `int`, or any struct whose fields all share one of those types, for
 example `record struct Point(float X, float Y)`. Nested structs are fine too. A `Span<Point>` is just
@@ -86,6 +87,13 @@ example `record struct Point(float X, float Y)`. Nested structs are fine too. A 
 The values a gene may take are set with `[Domain(min, max)]` (both inclusive), separately from the
 `[Gene]` / `[BinaryGene]` attribute that picks the representation. Real genes without `[Domain]` use
 [-1, 1]; integer genes must declare one (GA033).
+
+An enum gene's values are the enum's declared members, so it takes no `[Domain]`. It stores the
+*index* of a member in the bit lane, using the fewest bits that fit them (4 members → 2 bits, 5 → 3).
+Members that share a value count once, and `[Flags]` combinations that aren't declared are never
+produced. Its operators only ever write a whole valid index, so the gene always holds a declared
+value. Setting an undeclared value such as `(Direction)42` throws. Enum genes are scalar
+`{ get; set; }` properties only; for several, declare several properties.
 
 ### Problem: data and objective
 A `sealed partial class` holds the data and one `[Fitness]` method per genome type it can evaluate.
@@ -100,9 +108,9 @@ Chunks run in parallel, so **fitness methods must be safe to call concurrently**
 The generator gives every genome a `static GaOptions RecommendedOptions`, derived at compile time
 from its complexity:
 
-- **D**: decision variables. Every real or integer scalar counts once, and each binary gene counts
-  once regardless of its bit count.
-- **U**: mutable units, meaning scalars plus bits.
+- **D**: decision variables. Every real or integer scalar counts once, and each binary or enum gene
+  counts once regardless of its bit count.
+- **U**: mutable units, meaning scalars, enum genes and the bits of binary genes.
 
 | Option | Recommended value |
 |---|---|
@@ -130,12 +138,12 @@ For the genome-level `[Fitness]` shortcut, use a `static` `[Options]` method on 
 ### Operators
 Operators are chosen per gene with attributes. Their parameters are compile-time constants baked
 into the generated calls. Mutation rate is a runtime option (`GaOptions.MutationRate`, default
-1 / number of genes) and applies per scalar or per bit.
+1 / number of genes) and applies per scalar, per enum gene or per bit.
 
-| | Real | Integer | Binary |
-|---|---|---|---|
-| Mutation | **`[GaussianMutation(σ)]`**, `[RandomResetMutation]`, `[Mutation<T>]` | **`[RandomResetMutation]`**, `[CreepMutation(step)]`, `[Mutation<T>]` | **bit flip** |
-| Crossover | **`[BlendCrossover(α)]`**, `[SbxCrossover(η)]`, `[ArithmeticCrossover]`, `[UniformCrossover]`, `[SinglePointCrossover]`, `[TwoPointCrossover]`, `[Crossover<T>]` | **`[UniformCrossover]`**, `[ArithmeticCrossover]`, `[SinglePointCrossover]`, `[TwoPointCrossover]`, `[Crossover<T>]` | **`[UniformCrossover]`**, `[SinglePointCrossover]`, `[TwoPointCrossover]` |
+| | Real | Integer | Binary | Enum |
+|---|---|---|---|---|
+| Mutation | **`[GaussianMutation(σ)]`**, `[RandomResetMutation]`, `[Mutation<T>]` | **`[RandomResetMutation]`**, `[CreepMutation(step)]`, `[Mutation<T>]` | **bit flip** | **`[RandomResetMutation]`** (always to a different member) |
+| Crossover | **`[BlendCrossover(α)]`**, `[SbxCrossover(η)]`, `[ArithmeticCrossover]`, `[UniformCrossover]`, `[SinglePointCrossover]`, `[TwoPointCrossover]`, `[Crossover<T>]` | **`[UniformCrossover]`**, `[ArithmeticCrossover]`, `[SinglePointCrossover]`, `[TwoPointCrossover]`, `[Crossover<T>]` | **`[UniformCrossover]`**, `[SinglePointCrossover]`, `[TwoPointCrossover]` | **`[UniformCrossover]`** (whole value from one parent) |
 
 Defaults are in bold. Gaussian σ is relative to the domain width. Custom operators implement
 `IMutation<T>` / `ICrossover<T>` with static methods, so they inline like the built-in ones.
@@ -181,6 +189,7 @@ identical whether it runs in parallel or sequentially.
 | GA030 | Custom operator type is an interface or abstract class |
 | GA031 | `[Fitness]` genome is less accessible than its `[Problem]` class (the generated `IProblem<T>` would not compile) |
 | GA032 / GA033 | `[Domain]` on a property without `[Gene]` / `[BinaryGene]`; integer gene without `[Domain]` |
+| GA034 | Invalid enum gene: `[BinaryGene]`, `Span` / `ref` shape, `[Domain]`, or an enum with no members |
 
 Invalid genes still get a throwing stub (and an invalid genome `[Fitness]` a throwing `DefaultProblem`),
 so the genome keeps implementing `IGenome<T>` and you see the GA diagnostic rather than a pile of

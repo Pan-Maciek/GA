@@ -51,7 +51,11 @@ internal sealed record GeneModel(
     double Max,
     bool Gray,
     OpModel Mutation,
-    OpModel Crossover);
+    OpModel Crossover,
+    EquatableArray<string> EnumMembers = default) // enum genes: the declared values (fully qualified, distinct), in index order
+{
+    public bool IsEnum => EnumMembers.Length > 0;
+}
 
 /// <summary>An invalid gene: implemented as a throwing stub so its diagnostic is not buried in cascading errors.</summary>
 internal sealed record StubModel(string Name, AccessorsModel Accessors, string RefKind, string PropertyType);

@@ -113,7 +113,7 @@ internal static class Parser
         }
 
         if (genes.Count == 0 && !diagnostics.Any(d => d.Descriptor.Id is "GA004" or "GA005" or "GA006" or "GA007" or "GA008"
-                or "GA009" or "GA011" or "GA012" or "GA013" or "GA028" or "GA029" or "GA030"))
+                or "GA009" or "GA011" or "GA012" or "GA013" or "GA028" or "GA029" or "GA030" or "GA034"))
             Report(diagnostics, Diagnostics.EmptyGenome, genomeLocation, symbol.Name);
 
         // [Fitness] on the genome is optional: the shortcut for problems that need no data.
@@ -357,6 +357,9 @@ internal static class Parser
             length = 1;
         }
 
+        if (element.TypeKind == TypeKind.Enum)
+            return ParseEnumGene(property, (INamedTypeSymbol)element, shape, isBinary, domainAttr is not null, location, compilation, diagnostics, errorsBefore, ct);
+
         // ---- element type -> lane -------------------------------------------------------
         Lane lane;
         Lane valueLane; // the scalar type the bounds are expressed in
@@ -441,6 +444,58 @@ internal static class Parser
             crossover);
     }
 
+    /// <summary>
+    /// An enum gene: <c>[Gene] partial TEnum Name { get; set; }</c>. It stores the index of one of the enum's
+    /// distinct declared values in the fewest bits that fit them; its operators only ever write whole,
+    /// valid indices, so the gene always holds a declared value.
+    /// </summary>
+    private static GeneModel? ParseEnumGene(
+        IPropertySymbol property, INamedTypeSymbol enumType, GeneShape shape, bool isBinary, bool hasDomain,
+        LocationInfo? location, Compilation compilation, List<DiagnosticInfo> diagnostics, int errorsBefore, CancellationToken ct)
+    {
+        string name = property.Name;
+        if (isBinary)
+            Report(diagnostics, Diagnostics.InvalidEnumGene, location, name, "use [Gene]; enum genes are always stored in the fewest bits that fit their values");
+        if (shape != GeneShape.Value)
+            Report(diagnostics, Diagnostics.InvalidEnumGene, location, name, "must be declared as 'partial TEnum Name { get; set; }'");
+        if (hasDomain)
+            Report(diagnostics, Diagnostics.InvalidEnumGene, location, name, "[Domain] does not apply; the values are the enum's declared members");
+
+        // Distinct values in declaration order; aliases (members sharing a value) are one value.
+        var members = new List<string>();
+        var seen = new HashSet<object>();
+        foreach (var field in enumType.GetMembers().OfType<IFieldSymbol>())
+        {
+            if (!field.HasConstantValue || field.ConstantValue is null || !seen.Add(field.ConstantValue)) continue;
+            string member = SyntaxFacts.GetKeywordKind(field.Name) != SyntaxKind.None ? "@" + field.Name : field.Name;
+            members.Add(enumType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + "." + member);
+        }
+        if (members.Count == 0)
+            Report(diagnostics, Diagnostics.InvalidEnumGene, location, name, $"enum '{enumType.ToDisplayString()}' declares no members");
+
+        var mutation = ParseOperator(property, true, isBinary: false, Lane.Bits, "enum", compilation, location, diagnostics, isEnum: true);
+        var crossover = ParseOperator(property, false, isBinary: false, Lane.Bits, "enum", compilation, location, diagnostics, isEnum: true);
+
+        if (CountErrors(diagnostics) > errorsBefore) return null;
+
+        return new GeneModel(
+            name,
+            Accessors(property, ct),
+            shape,
+            property.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+            enumType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+            ElementIsScalar: false,
+            Lane.Bits,
+            Length: 1,
+            Count: BitsFor((ulong)(members.Count - 1)),
+            Min: 0,
+            Max: members.Count - 1,
+            Gray: false,
+            mutation,
+            crossover,
+            members);
+    }
+
     /// <summary>Why a finite, ordered domain cannot be used for the given scalar type, or null when it can.</summary>
     private static string? DomainProblem(Lane lane, double min, double max)
     {
@@ -465,7 +520,7 @@ internal static class Parser
 
     private static OpModel ParseOperator(
         IPropertySymbol property, bool mutation, bool isBinary, Lane lane, string laneKind,
-        Compilation compilation, LocationInfo? location, List<DiagnosticInfo> diagnostics)
+        Compilation compilation, LocationInfo? location, List<DiagnosticInfo> diagnostics, bool isEnum = false)
     {
         OpModel? result = null;
         foreach (var attr in property.GetAttributes())
@@ -478,7 +533,7 @@ internal static class Parser
                 continue;
             }
 
-            if (!IsApplicable(op.Kind, isBinary, lane))
+            if (isEnum ? op.Kind is not (OpKind.RandomReset or OpKind.Uniform) : !IsApplicable(op.Kind, isBinary, lane))
             {
                 Report(diagnostics, Diagnostics.OperatorNotApplicable, location, attr.AttributeClass!.Name, laneKind, property.Name);
                 continue;
@@ -537,6 +592,7 @@ internal static class Parser
         if (result is not null) return result;
 
         // defaults
+        if (isEnum) return mutation ? new OpModel(OpKind.RandomReset, 0, null, true) : new OpModel(OpKind.Uniform, 0, null, true);
         if (isBinary) return mutation ? new OpModel(OpKind.BitFlip, 0, null, true) : new OpModel(OpKind.Uniform, 0, null, true);
         if (lane == Lane.Int32) return mutation ? new OpModel(OpKind.RandomReset, 0, null, true) : new OpModel(OpKind.Uniform, 0, null, true);
         return mutation ? new OpModel(OpKind.Gaussian, 0.1, null, true) : new OpModel(OpKind.Blend, 0.5, null, true);

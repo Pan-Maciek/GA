@@ -11,24 +11,25 @@ namespace GA.Generators;
 /// </summary>
 /// <remarks>
 /// D = decision variables: every real/integer scalar counts once (a <c>Point(X, Y)</c> is 2), and a
-/// binary gene counts once however many bits encode it.
-/// U = mutable units: scalars plus individual bits, i.e. what the mutation rate applies to.
+/// binary or enum gene counts once however many bits encode it.
+/// U = mutable units: scalars, enum genes and the bits of binary genes, i.e. what the mutation rate applies to.
 /// </remarks>
 internal sealed record OptionsHeuristic(
-    int RealScalars, int IntegerScalars, int BinaryGenes, int Bits,
+    int RealScalars, int IntegerScalars, int EnumGenes, int BinaryGenes, int Bits,
     int PopulationSize, int EliteCount, int TournamentSize, double MutationRate, double CrossoverRate, int MaxGenerations)
 {
     public const int MinPopulation = 50, MaxPopulation = 1000;
     public const int MinGenerations = 200, MaxGenerations_ = 5000;
 
-    public int Variables => RealScalars + IntegerScalars + BinaryGenes;
-    public int Units => RealScalars + IntegerScalars + Bits;
+    public int Variables => RealScalars + IntegerScalars + EnumGenes + BinaryGenes;
+    public int Units => RealScalars + IntegerScalars + EnumGenes + Bits;
 
     public static OptionsHeuristic Compute(IEnumerable<GeneModel> genes)
     {
-        int real = 0, integer = 0, binary = 0, bits = 0;
+        int real = 0, integer = 0, enums = 0, binary = 0, bits = 0;
         foreach (var g in genes)
         {
+            if (g.IsEnum) { enums++; continue; } // one decision variable and one mutable unit, whatever its bit count
             switch (g.Lane)
             {
                 case Lane.Bits: binary++; bits += g.Count; break;
@@ -37,8 +38,8 @@ internal sealed record OptionsHeuristic(
             }
         }
 
-        int d = Math.Max(1, real + integer + binary);
-        int u = Math.Max(1, real + integer + bits);
+        int d = Math.Max(1, real + integer + enums + binary);
+        int u = Math.Max(1, real + integer + enums + bits);
 
         // Population grows linearly with dimensionality (the "10 x D" rule of thumb from DE/real-coded GAs).
         int population = Clamp(RoundUp(10 * d, 10), MinPopulation, MaxPopulation);
@@ -51,14 +52,14 @@ internal sealed record OptionsHeuristic(
         // Budget grows with dimensionality as well.
         int generations = Clamp(RoundUp(50 * d, 100), MinGenerations, MaxGenerations_);
 
-        return new OptionsHeuristic(real, integer, binary, bits, population, elite, tournament, mutation, 0.9, generations);
+        return new OptionsHeuristic(real, integer, enums, binary, bits, population, elite, tournament, mutation, 0.9, generations);
     }
 
     /// <summary>Lines for the generated <c>&lt;code&gt;</c> block explaining every value.</summary>
     public IEnumerable<(string Key, string Value)> Explain()
     {
-        yield return ("Complexity", $"D = {Variables} decision variables ({RealScalars} real, {IntegerScalars} integer, {BinaryGenes} binary)");
-        yield return ("", $"U = {Units} mutable units ({RealScalars + IntegerScalars} scalars + {Bits} bits)");
+        yield return ("Complexity", $"D = {Variables} decision variables ({RealScalars} real, {IntegerScalars} integer, {EnumGenes} enum, {BinaryGenes} binary)");
+        yield return ("", $"U = {Units} mutable units ({RealScalars + IntegerScalars} scalars + {EnumGenes} enums + {Bits} bits)");
         yield return ("PopulationSize", $"{PopulationSize} = 10 × D = {10 * Variables}, rounded up to a multiple of 10, clamped to [{MinPopulation}, {MaxPopulation}]");
         yield return ("EliteCount", $"{EliteCount} = 1% of the population, at least 1");
         yield return ("TournamentSize", $"{TournamentSize} = 2 below 200 individuals (keeps diversity), 3 from 200 up");
