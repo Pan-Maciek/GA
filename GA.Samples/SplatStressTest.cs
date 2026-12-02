@@ -199,16 +199,16 @@ public sealed partial class SplatProblem
     public const int MaxAllowedActiveSplats = 28;
     public const float MaxTotalInkBudget = 18.0f;
 
-    private readonly float[] _xs;
-    private readonly float[] _ys;
+    private readonly float[] _xs; // pixel-centre x of each column
+    private readonly float[] _ys; // pixel-centre y of each row
     private readonly float[] _target;
 
     public ReadOnlySpan<float> Target => _target;
 
     public SplatProblem()
     {
-        _xs = new float[Pixels];
-        _ys = new float[Pixels];
+        _xs = new float[Width];
+        _ys = new float[Height];
         _target = new float[Pixels];
 
         for (int py = 0; py < Height; py++)
@@ -218,8 +218,8 @@ public sealed partial class SplatProblem
             {
                 float x = -1f + 2f * (px + 0.5f) / Width;
                 int idx = py * Width + px;
-                _xs[idx] = x;
-                _ys[idx] = y;
+                _xs[px] = x;
+                _ys[py] = y;
                 _target[idx] = SampleTarget(x, y);
             }
         }
@@ -311,11 +311,20 @@ public sealed partial class SplatProblem
         return (ink - MaxTotalInkBudget) / MaxTotalInkBudget;
     }
 
+    private const int CanvasPadding = 16;
+
+    /// <summary>Cache-line aligned canvas inside <paramref name="raw"/>: stackalloc only aligns to 16 bytes, so every other 32-byte vector would straddle two lines.</summary>
+    private static unsafe Span<float> AlignCanvas(Span<float> raw)
+    {
+        nuint address = (nuint)Unsafe.AsPointer(ref MemoryMarshal.GetReference(raw));
+        return raw.Slice((int)((0 - address) & 63) / sizeof(float), Pixels);
+    }
+
     [Fitness(Goal.Minimize)]
     [SkipLocalsInit]
     public float MeanSquaredError(SplatScene g)
     {
-        Span<float> canvas = stackalloc float[Pixels];
+        Span<float> canvas = AlignCanvas(stackalloc float[Pixels + CanvasPadding]);
         Render(g, canvas);
         return ComputeMseSimd(canvas, _target);
     }
@@ -324,7 +333,7 @@ public sealed partial class SplatProblem
     [SkipLocalsInit]
     public float MeanSquaredErrorCompact(CompactSplatScene g)
     {
-        Span<float> canvas = stackalloc float[Pixels];
+        Span<float> canvas = AlignCanvas(stackalloc float[Pixels + CanvasPadding]);
         canvas.Fill(0.15f + g.Bias * 0.3f);
         var splats = g.Splats;
         for (int i = 0; i < splats.Length; i++)
@@ -353,7 +362,21 @@ public sealed partial class SplatProblem
                 float y = -1f + 2f * (py + 0.5f) / Height;
                 float rowPhase = wy * y + phase;
                 int rowOffset = py * Width;
-                for (int px = 0; px < Width; px++)
+                int px = 0;
+                if (Vector256.IsHardwareAccelerated)
+                {
+                    ref float xRef = ref MemoryMarshal.GetArrayDataReference(_xs);
+                    ref float rowRef = ref MemoryMarshal.GetReference(canvas.Slice(rowOffset, Width));
+                    for (; px < Width; px += 8)
+                    {
+                        // Same operations as the scalar loop below, so the result is bit-identical.
+                        var theta = Vector256.LoadUnsafe(ref xRef, (nuint)px) * wx + Vector256.Create(rowPhase);
+                        theta -= Vector256.Round(theta * (1f / (2f * MathF.PI))) * (2f * MathF.PI);
+                        var s = theta * (Vector256.Create(1.27323954f) - Vector256.Abs(theta) * 0.405284735f);
+                        (Vector256.Create(baseBias) + s * amp).StoreUnsafe(ref rowRef, (nuint)px);
+                    }
+                }
+                for (; px < Width; px++)
                 {
                     float x = -1f + 2f * (px + 0.5f) / Width;
                     // Fast polynomial sine approximation on [-pi, pi] to keep background fast & branchless.
@@ -438,39 +461,47 @@ public sealed partial class SplatProblem
             var vOne = Vector256<float>.One;
             var vZero = Vector256<float>.Zero;
 
-            for (nint i = 0; i < Pixels; i += 8)
+            // y is constant along a row, so only the canvas (16 KB) streams through L1, not per-pixel x/y tables too.
+            for (nint row = 0; row < Height; row++)
             {
-                var dx = Vector256.LoadUnsafe(ref xRef, (nuint)i) - vCx;
-                var dy = Vector256.LoadUnsafe(ref yRef, (nuint)i) - vCy;
+                var dy = Vector256.Create(Unsafe.Add(ref yRef, row)) - vCy;
+                var dyA01 = dy * vA01;
+                var dyA11 = dy * vA11;
+                ref float dstRow = ref Unsafe.Add(ref dstRef, row * Width);
 
-                Vector256<float> u, v, r2, t;
-                if (Fma.IsSupported)
+                for (nint i = 0; i < Width; i += 8)
                 {
-                    u = Fma.MultiplyAdd(dx, vA00, dy * vA01);
-                    v = Fma.MultiplyAdd(dx, vA10, dy * vA11);
-                    r2 = Fma.MultiplyAdd(u, u, v * v);
-                    t = Vector256.Max(vZero, Fma.MultiplyAdd(r2, vNegSharp, vOne));
-                }
-                else
-                {
-                    u = dx * vA00 + dy * vA01;
-                    v = dx * vA10 + dy * vA11;
-                    r2 = u * u + v * v;
-                    t = Vector256.Max(vZero, vOne + r2 * vNegSharp);
-                }
+                    var dx = Vector256.LoadUnsafe(ref xRef, (nuint)i) - vCx;
 
-                var t2 = t * t;
-                var k = t2 * t2;
-                var cur = Vector256.LoadUnsafe(ref dstRef, (nuint)i);
-                var next = Fma.IsSupported ? Fma.MultiplyAdd(k, vWeight, cur) : cur + k * vWeight;
-                next.StoreUnsafe(ref dstRef, (nuint)i);
+                    Vector256<float> u, v, r2, t;
+                    if (Fma.IsSupported)
+                    {
+                        u = Fma.MultiplyAdd(dx, vA00, dyA01);
+                        v = Fma.MultiplyAdd(dx, vA10, dyA11);
+                        r2 = Fma.MultiplyAdd(u, u, v * v);
+                        t = Vector256.MaxNative(vZero, Fma.MultiplyAdd(r2, vNegSharp, vOne));
+                    }
+                    else
+                    {
+                        u = dx * vA00 + dyA01;
+                        v = dx * vA10 + dyA11;
+                        r2 = u * u + v * v;
+                        t = Vector256.MaxNative(vZero, vOne + r2 * vNegSharp);
+                    }
+
+                    var t2 = t * t;
+                    var k = t2 * t2;
+                    var cur = Vector256.LoadUnsafe(ref dstRow, (nuint)i);
+                    var next = Fma.IsSupported ? Fma.MultiplyAdd(k, vWeight, cur) : cur + k * vWeight;
+                    next.StoreUnsafe(ref dstRow, (nuint)i);
+                }
             }
             return;
         }
 
         for (int i = 0; i < Pixels; i++)
         {
-            float dx = xs[i] - cx, dy = ys[i] - cy;
+            float dx = xs[i % Width] - cx, dy = ys[i / Width] - cy;
             float u = dx * a00 + dy * a01;
             float v = dx * a10 + dy * a11;
             float t = MathF.Max(0f, 1f - sharpness * (u * u + v * v));
@@ -506,11 +537,11 @@ public sealed partial class SplatProblem
                     BlendKind.SoftClip => x / (vOne + Vector256.Abs(x - vHalf)),
                     BlendKind.Harmonic => x * (vOne + Vector256.Create(0.15f) * x),
                     BlendKind.Sigmoid => vHalf + (x - vHalf) / (vOne + Vector256.Abs(x - vHalf) * Vector256.Create(1.5f)),
-                    BlendKind.Quadratic => Vector256.Max(vZero, x) * (Vector256.Create(1.15f) - Vector256.Create(0.15f) * x),
+                    BlendKind.Quadratic => Vector256.MaxNative(vZero, x) * (Vector256.Create(1.15f) - Vector256.Create(0.15f) * x),
                     _ => x,
                 };
 
-                x = Vector256.Min(vOne, Vector256.Max(vZero, x));
+                x = Vector256.MinNative(vOne, Vector256.MaxNative(vZero, x));
                 x = Vector256.Round(x * vQ) * vInvQ;
                 x.StoreUnsafe(ref cRef, (nuint)i);
             }
@@ -536,7 +567,7 @@ public sealed partial class SplatProblem
             for (nint i = 0; i < Pixels; i += 8)
             {
                 var v = Vector256.LoadUnsafe(ref cRef, (nuint)i);
-                Vector256.Min(vOne, Vector256.Max(vZero, v)).StoreUnsafe(ref cRef, (nuint)i);
+                Vector256.MinNative(vOne, Vector256.MaxNative(vZero, v)).StoreUnsafe(ref cRef, (nuint)i);
             }
             return;
         }
