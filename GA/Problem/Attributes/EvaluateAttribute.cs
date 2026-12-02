@@ -1,0 +1,19 @@
+namespace GA;
+
+/// <summary>
+/// Marks a method of a <see cref="ProblemAttribute"/> class that computes fitness and constraints in one go, instead of
+/// separate <see cref="FitnessAttribute"/> and <see cref="ConstraintAttribute"/> methods. It takes the genome (optionally
+/// followed by workspaces, see <see cref="WorkspaceAttribute"/>) and returns a struct, e.g.
+/// <code>
+/// public readonly record struct Walk([Fitness(Goal.Maximize)] double Distance, [Constraint] double Sliding);
+/// [Evaluate] public Walk Evaluate(Creature g) { ... }
+/// </code>
+/// </summary>
+/// <remarks>
+/// The struct has exactly one <c>[Fitness]</c> and any number of <c>[Constraint]</c> fields, properties or record
+/// parameters of type <c>float</c>, <c>double</c> or <c>int</c>. Each constraint follows the rules of
+/// <see cref="ConstraintAttribute"/> on its own: &lt;= 0 is satisfied. Other members are ignored. Separate
+/// <c>[Constraint]</c> methods for the same genome still count. Runs in parallel.
+/// </remarks>
+[AttributeUsage(AttributeTargets.Method, Inherited = false)]
+public sealed class EvaluateAttribute : Attribute;

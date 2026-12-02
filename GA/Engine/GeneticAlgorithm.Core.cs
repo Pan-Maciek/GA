@@ -1,0 +1,233 @@
+
+namespace GA;
+
+/// <summary>
+/// Generational GA with configurable parent selection (<see cref="ISelection"/>) and elitism. Parents and children live in two
+/// flat <see cref="PopulationStorage"/> buffers that are swapped every generation.
+/// </summary>
+/// <remarks>
+/// The engine is generic only over the genome (a value type, so the JIT specialises everything
+/// that touches genes). The problem is called through <see cref="IProblem{TGenome}"/> once per chunk.
+/// </remarks>
+public partial class GeneticAlgorithm<TGenome>
+    where TGenome : IGenome<TGenome>, allows ref struct
+{
+
+    private readonly IProblem<TGenome> _problem;
+    private readonly bool _minimize;
+    private readonly bool _constrained;
+    private readonly ulong _seed;
+    private readonly IRate _rate;
+    private float _mutationRate;
+    private readonly IParentSelector _selector;
+    private GeometricSkip _mutationSkip;
+    private readonly int[] _elite;
+    private readonly Action<int, int> _initRange;
+    private readonly Action<int, int> _breedRange;
+    private readonly ParallelChunkRunner? _runner;
+
+    private PopulationStorage _current;
+    private PopulationStorage _next;
+    private double[] _scores;
+    private double[] _nextScores;
+    private double[] _violations;      // total constraint violation, 0 = feasible (all zero when unconstrained)
+    private double[] _nextViolations;
+    private readonly int[] _parentA, _parentB; // of each child being bred; empty unless unchanged children are skipped
+    private int _bestIndex;
+    private readonly PopulationStorage _bestStore;  // one record: the best individual ever seen
+    private double _bestScore;                      // canonical score and violation of _bestStore's record
+    private double _bestViolation;
+    private bool _hasBest;
+    private int _bestGeneration;                    // the generation _bestStore's record comes from
+    private long _elapsedTicks;
+    private double _ticksPerIndividual;             // thread time per individual in the last generation; only steers the chunk size
+
+    // Only used with MutateDuplicates, which breeds and evaluates in separate passes.
+    private const int DuplicateRounds = 3;          // how often the new generation is searched for duplicates
+    private const int MutationsPerRound = 16;       // a mutation may change nothing, so it is repeated up to this often
+    private readonly Action<int, int> _evaluateRange, _mutateDuplicatesRange;
+    private readonly ulong[] _hashes;               // of each record in _next; empty when duplicates are allowed
+    private readonly int[] _duplicateOf;            // an earlier individual with the same genes, or -1
+    private readonly int[] _hashTable;              // open addressing: index + 1, 0 = free
+    private int _duplicateRound;
+    private double _breedTicks, _duplicateTicks;    // like _ticksPerIndividual, for the other two passes
+
+    /// <summary>Adjusts the problem's default options, e.g. <c>o =&gt; o with { Seed = 1 }</c>.</summary>
+    public GeneticAlgorithm(IProblem<TGenome> problem, Func<GaOptions, GaOptions> configure)
+        : this(problem, Configure(problem, configure))
+    {
+    }
+
+    internal static GaOptions Configure(IProblem<TGenome> problem, Func<GaOptions, GaOptions> configure)
+    {
+        ArgumentNullException.ThrowIfNull(problem);
+        ArgumentNullException.ThrowIfNull(configure);
+        return configure(problem.CreateOptions())
+            ?? throw new ArgumentException("The configure delegate returned null.", nameof(configure));
+    }
+
+    /// <param name="problem">Scores the genomes.</param>
+    /// <param name="options">GA parameters; when null, <see cref="IProblem{TGenome}.CreateOptions"/> supplies them.</param>
+    public GeneticAlgorithm(IProblem<TGenome> problem, GaOptions? options = null)
+        : this(problem, options, checkpoint: null)
+    {
+    }
+
+    /// <summary>Continues from <paramref name="checkpoint"/> when there is one, otherwise creates an initial population.</summary>
+    internal GeneticAlgorithm(IProblem<TGenome> problem, GaOptions? options, CheckpointReader? checkpoint)
+    {
+        ArgumentNullException.ThrowIfNull(problem);
+        Options = options ?? problem.CreateOptions();
+        ArgumentOutOfRangeException.ThrowIfNegative(Options.MaxGenerations, nameof(GaOptions.MaxGenerations));
+        ArgumentOutOfRangeException.ThrowIfLessThan(Options.PopulationSize, 1, nameof(GaOptions.PopulationSize));
+        ArgumentOutOfRangeException.ThrowIfNegative(Options.EliteCount, nameof(GaOptions.EliteCount));
+        // At least one slot must be bred, otherwise the population can never change.
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(Options.EliteCount, Options.PopulationSize, nameof(GaOptions.EliteCount));
+        ArgumentNullException.ThrowIfNull(Options.Selection, nameof(GaOptions.Selection));
+        if (Options.MaxDuration is TimeSpan maxDuration)
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(maxDuration, TimeSpan.Zero, nameof(GaOptions.MaxDuration));
+        ThrowIfNotProbability(Options.CrossoverRate, nameof(GaOptions.CrossoverRate));
+        if (Options.MaxDegreeOfParallelism is int maxDegree)
+            ArgumentOutOfRangeException.ThrowIfLessThan(maxDegree, 1, nameof(GaOptions.MaxDegreeOfParallelism));
+
+        _problem = problem;
+        _minimize = problem.Goal == Goal.Minimize;
+        _constrained = problem.HasConstraints;
+        if (checkpoint is not null) CheckCompatible(checkpoint.Info);
+        _seed = Options.Seed ?? checkpoint?.Info.Seed ?? (ulong)Random.Shared.NextInt64();
+        _rate = Options.MutationRate ?? TGenome.RecommendedOptions.MutationRate ?? Rate.Fixed(1f / Math.Max(1, TGenome.GeneCount));
+        _mutationRate = float.NaN; // differs from every valid rate
+        UpdateMutationRate();
+        _elite = new int[Options.EliteCount];
+
+        int n = Options.PopulationSize;
+        _current = PopulationStorage.For<TGenome>(n);
+        _next = PopulationStorage.For<TGenome>(n);
+        _scores = new double[n];
+        _nextScores = new double[n];
+        _violations = new double[n];
+        _nextViolations = new double[n];
+        _parentA = Options.SkipUnchangedChildren ? new int[n] : [];
+        _parentB = Options.SkipUnchangedChildren ? new int[n] : [];
+        _bestStore = PopulationStorage.For<TGenome>(1);
+        _selector = Options.Selection.CreateSelector(n, _elite.Length)
+            ?? throw new ArgumentException("CreateSelector returned null.", nameof(GaOptions.Selection));
+        _initRange = InitRange;
+        _breedRange = BreedRange;
+        _evaluateRange = EvaluateChildren;
+        _mutateDuplicatesRange = MutateDuplicatesRange;
+        _hashes = Options.MutateDuplicates ? new ulong[n] : [];
+        _duplicateOf = Options.MutateDuplicates ? new int[n] : [];
+        _hashTable = Options.MutateDuplicates ? new int[BitOperations.RoundUpToPowerOf2((uint)n * 2)] : [];
+        int effectiveDegree = Options.Parallel
+            ? Math.Min(Options.MaxDegreeOfParallelism ?? Environment.ProcessorCount, Environment.ProcessorCount)
+            : 1;
+        if (effectiveDegree > 1)
+            _runner = new ParallelChunkRunner(effectiveDegree - 1);
+
+        if (checkpoint is not null)
+        {
+            Restore(checkpoint);
+            return;
+        }
+        long start = Stopwatch.GetTimestamp();
+        ForRange(0, n, _initRange, ref _ticksPerIndividual);
+        UpdateBest();
+        _elapsedTicks = Stopwatch.GetElapsedTime(start).Ticks;
+    }
+
+    public GaOptions Options { get; }
+    public IProblem<TGenome> Problem => _problem;
+    public int PopulationSize => _scores.Length;
+    public int Generation { get; private set; }
+
+    /// <summary>
+    /// Time spent so far on the initial population (in the constructor) and inside <see cref="Step"/>, which includes
+    /// the generations of every <c>Run</c>, <see cref="Inject"/> and <see cref="Replace"/>. It does not count time between calls. Compared with
+    /// <see cref="GaOptions.MaxDuration"/> by the <c>Run</c> overloads.
+    /// </summary>
+    public TimeSpan Elapsed => TimeSpan.FromTicks(_elapsedTicks);
+
+    /// <summary>
+    /// Generations since <see cref="Best"/> last improved; 0 right after an improvement. Any strict improvement counts,
+    /// however small. For stop conditions, e.g. <c>ga.Run(stop: g =&gt; g.StagnantGenerations &gt;= 200)</c>.
+    /// </summary>
+    public int StagnantGenerations => Generation - _bestGeneration;
+
+    /// <summary>
+    /// Index in the current population of this generation's best individual (see <see cref="Scores"/>, <see cref="this[int]"/>).
+    /// This is not the best ever seen: that is <see cref="Best"/>, and it can be better than every current individual
+    /// when <see cref="GaOptions.EliteCount"/> is 0.
+    /// </summary>
+    public int BestIndex => _bestIndex;
+
+    /// <summary>The mutation rate the current generation was bred with (before the first <see cref="Step"/>: the one it will use).</summary>
+    public float MutationRate => _mutationRate;
+
+    /// <summary>Fitness of the best individual ever seen (including the initial population), as returned by the [Fitness] method.</summary>
+    /// <remarks>
+    /// With constraints, "best" follows the feasibility rules: this is the fittest feasible individual when there
+    /// is one, otherwise the least violating one. Check <see cref="BestIsFeasible"/> before trusting it. It never
+    /// regresses, even with <see cref="GaOptions.EliteCount"/> 0.
+    /// </remarks>
+    public double BestFitness => _minimize ? -_bestScore : _bestScore;
+
+    /// <summary>Total constraint violation of <see cref="Best"/>; 0 when it is feasible (or there are no constraints).</summary>
+    public double BestViolation => _bestViolation;
+
+    /// <summary>Whether <see cref="Best"/> satisfies every constraint.</summary>
+    public bool BestIsFeasible => _bestViolation == 0;
+
+    /// <summary>
+    /// The best individual ever seen, kept in a buffer of its own. The view stays valid for as long as the engine lives
+    /// and is not affected by later <see cref="Step"/>s or by changes to the population, but it is live: it shows the
+    /// new best after an improvement. Use <see cref="SnapshotBest"/> for a copy that never changes.
+    /// </summary>
+    public TGenome Best => _bestStore.View<TGenome>(0);
+
+    /// <summary>
+    /// Raised at the end of every <see cref="Step"/> (so for each generation of a <c>Run</c>), on the thread that called it,
+    /// after <see cref="BestImproved"/>. The population is complete and nothing else touches it, so the handler may read
+    /// everything, but the engine waits for it: copy what a visualization needs and draw it elsewhere.
+    /// </summary>
+    /// <remarks>
+    /// Time spent in handlers does not count towards <see cref="Elapsed"/>. An exception leaves <see cref="Step"/>; the
+    /// generation is finished by then, so the run can be continued. Handlers must not call <see cref="Step"/> or <c>Run</c>.
+    /// To stop from a handler, cancel the token given to <c>Run</c>.
+    /// </remarks>
+    public event Action<GeneticAlgorithm<TGenome>>? GenerationCompleted;
+
+    /// <summary>
+    /// Raised like <see cref="GenerationCompleted"/>, but only after generations that improved <see cref="Best"/>. Not raised
+    /// for the initial population: it is evaluated in the constructor, so read <see cref="Best"/> when subscribing.
+    /// </summary>
+    public event Action<GeneticAlgorithm<TGenome>>? BestImproved;
+
+    /// <summary>Copies <see cref="Best"/> into a <see cref="Solution{TGenome}"/> that never changes afterwards. Allocates.</summary>
+    public Solution<TGenome> SnapshotBest()
+    {
+        var storage = PopulationStorage.For<TGenome>(1);
+        _bestStore.CopyTo(0, storage, 0);
+        return new Solution<TGenome>(storage, BestFitness, _bestViolation);
+    }
+
+    /// <summary>
+    /// View of individual <paramref name="index"/>; valid until the next <see cref="Step"/>. Genes written through a view
+    /// between steps are not re-scored: <see cref="GetFitness"/>, <see cref="Scores"/> and the best-ever record keep the
+    /// stored values, which go stale for that individual (and for its unchanged children, see
+    /// <see cref="GaOptions.SkipUnchangedChildren"/>). Use <see cref="Replace"/> to put a whole genome there with its right fitness.
+    /// </summary>
+    public TGenome this[int index] => _current.View<TGenome>(index);
+
+    /// <summary>Fitness of individual <paramref name="index"/>, as returned by the [Fitness] method.</summary>
+    public double GetFitness(int index) => _minimize ? -_scores[index] : _scores[index];
+
+    /// <summary>Total constraint violation of individual <paramref name="index"/>; 0 when feasible.</summary>
+    public double GetViolation(int index) => _violations[index];
+
+    /// <summary>Canonical scores (higher is better) of the current population.</summary>
+    public ReadOnlySpan<double> Scores => _scores;
+
+    /// <summary>Total constraint violations (0 = feasible) of the current population.</summary>
+    public ReadOnlySpan<double> Violations => _violations;
+}

@@ -1,0 +1,64 @@
+namespace GA;
+
+/// <summary>
+/// Scores genomes. Implemented by the source generator for every <see cref="ProblemAttribute"/> class,
+/// once per genome type it has a <see cref="FitnessAttribute"/> or <see cref="EvaluateAttribute"/> method for.
+/// </summary>
+/// <remarks>
+/// <see cref="Evaluate(PopulationStorage, Span{double}, Span{double}, int, int)"/> is called once per chunk of individuals (not once per individual), so the
+/// interface dispatch is amortised and the generated loop calls the fitness method directly.
+/// It runs on several threads at once: implementations must be safe for concurrent reads.
+/// </remarks>
+public interface IProblem<TGenome>
+    where TGenome : IGenome<TGenome>, allows ref struct
+{
+    Goal Goal { get; }
+
+    /// <summary>
+    /// GA parameters used when none are passed to the engine. Generated problems route this through
+    /// their <see cref="OptionsAttribute"/> method; by default it is the genome's recommendation.
+    /// </summary>
+    GaOptions CreateOptions() => TGenome.RecommendedOptions;
+
+    /// <summary>
+    /// Writes canonical scores (higher is better, NaN mapped to -∞) of individuals
+    /// [<paramref name="start"/>, <paramref name="end"/>) into <paramref name="scores"/>.
+    /// </summary>
+    void Evaluate(PopulationStorage population, Span<double> scores, int start, int end);
+
+    /// <summary>Whether <see cref="EvaluateConstraints"/> can report violations; false skips constraint handling.</summary>
+    bool HasConstraints => false;
+
+    /// <summary>
+    /// Writes the total constraint violation (0 = feasible, positive = violated by that much, NaN mapped to +∞)
+    /// of individuals [<paramref name="start"/>, <paramref name="end"/>) into <paramref name="violations"/>.
+    /// Generated problems sum their <see cref="ConstraintAttribute"/> methods.
+    /// </summary>
+    void EvaluateConstraints(PopulationStorage population, Span<double> violations, int start, int end)
+        => violations[start..end].Clear();
+
+    /// <summary>
+    /// What the engine calls: scores and, when <see cref="HasConstraints"/>, violations of individuals [<paramref name="start"/>,
+    /// <paramref name="end"/>). By default one pass for each; override it when one computation gives both. Generated problems
+    /// do that for their <see cref="EvaluateAttribute"/> method. Without constraints, <paramref name="violations"/> is left alone.
+    /// </summary>
+    void Evaluate(PopulationStorage population, Span<double> scores, Span<double> violations, int start, int end)
+    {
+        Evaluate(population, scores, start, end);
+        if (HasConstraints) EvaluateConstraints(population, violations, start, end);
+    }
+
+    /// <summary>
+    /// Repairs individuals [<paramref name="start"/>, <paramref name="end"/>) in place before they are evaluated.
+    /// Individual <c>i</c> uses <c>new Rng(seed, stream, i)</c>, so results do not depend on how work is split
+    /// between threads. Generated problems call their <see cref="RepairAttribute"/> method.
+    /// </summary>
+    void Repair(PopulationStorage population, int start, int end, ulong seed, ulong stream) { }
+
+    /// <summary>
+    /// Seeds individuals [<paramref name="start"/>, <paramref name="end"/>) of the initial population after they were
+    /// randomized and before they are repaired. Individual <c>i</c> uses <c>new Rng(seed, stream, i)</c>.
+    /// Generated problems call their <see cref="InitializeAttribute"/> method.
+    /// </summary>
+    void Initialize(PopulationStorage population, int start, int end, ulong seed, ulong stream) { }
+}

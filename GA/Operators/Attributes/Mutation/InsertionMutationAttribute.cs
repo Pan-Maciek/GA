@@ -1,0 +1,8 @@
+namespace GA;
+
+/// <summary>
+/// Removes the item at a random position and inserts it at another, shifting the items between. Allowed on permutation
+/// genes and on <c>[Gene(Length = n)] Span&lt;T&gt;</c> genes of real and integer kind; see <see cref="InversionMutationAttribute"/>.
+/// </summary>
+[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+public sealed class InsertionMutationAttribute : Attribute;
