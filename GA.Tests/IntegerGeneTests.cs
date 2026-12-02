@@ -52,6 +52,50 @@ public class IntegerGeneTests
         Assert.Equal(255, g.U8); // the neighbours are untouched
     }
 
+    [Theory]
+    [InlineData(2, 0, 2)]
+    [InlineData(3, 0, 5)]
+    [InlineData(10, 0, 1000)]
+    [InlineData(12, 64, 4096)]
+    [InlineData(16, -1, 2)]
+    [InlineData(8, -128, 127)]
+    public void Binary_integer_codes_are_spread_evenly(int count, int min, int max)
+    {
+        var bits = new ulong[1];
+        var codes = new int[max - min + 1];
+        for (ulong raw = 0; raw < 1UL << count; raw++)
+        {
+            bits[0] = raw;
+            codes[BitCodec.DecodeInteger(bits, 0, count, min, max, gray: true) - min]++;
+        }
+        Assert.True(codes.Min() >= 1);
+        Assert.True(codes.Max() - codes.Min() <= 1);
+    }
+
+    [Fact]
+    public void Too_few_bits_warn_and_stay_in_the_domain()
+    {
+        var result = GeneratorTests.Run("[Genome] public ref partial struct G { [BinaryGene(Bits = 4), Domain(0, 100)] public partial int X { get; set; } }");
+        Assert.Equal("GA054", Assert.Single(result.GeneratorDiagnostics).Id);
+        Assert.Empty(result.CompilationErrors);
+        result = GeneratorTests.Run("[Genome] public ref partial struct G { [BinaryGene(Bits = 7), Domain(0, 100)] public partial int X { get; set; } }");
+        Assert.Empty(result.GeneratorDiagnostics);
+
+        var bits = new ulong[1];
+        for (int v = 0; v <= 100; v++)
+        {
+            BitCodec.EncodeInteger(bits, 0, 4, 0, 100, false, v);
+            Assert.InRange(BitCodec.DecodeInteger(bits, 0, 4, 0, 100, false), Math.Max(0, v - 7), Math.Min(100, v + 7));
+        }
+    }
+
+    [Fact]
+    public void Integer_bounds_are_reported_with_all_digits()
+    {
+        var result = GeneratorTests.Run("[Genome] public ref partial struct G { [Gene, Domain(long.MaxValue, long.MaxValue - 1)] public partial long X { get; set; } }");
+        Assert.Contains("[9223372036854775807, 9223372036854775806]", Assert.Single(result.GeneratorDiagnostics).GetMessage());
+    }
+
     [Fact]
     public void Record_is_packed_by_size()
     {

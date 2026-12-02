@@ -19,6 +19,10 @@ internal static class Diagnostics
         "GA047", "Integer gene fits a smaller type",
         "The domain of gene '{0}' fits {1}: Span<{1}> would save {2} bytes per individual");
 
+    public static readonly DiagnosticDescriptor TooFewBits = Warning(
+        "GA054", "Binary gene has too few bits for its domain",
+        "Binary gene '{0}' has {1} bits, but its domain needs {2}: some values, including the maximum, can never occur");
+
     public static readonly DiagnosticDescriptor GeneCanBeReadOnlySpan = Info(
         "GA051", "Gene can be a ReadOnlySpan",
         "Gene '{0}' is never written through: its type can be ReadOnly{1}", WellKnownDiagnosticTags.CompilationEnd);

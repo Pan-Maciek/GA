@@ -60,20 +60,32 @@ public static class BitCodec
         Write(bits, offset, count, gray ? ToGray(raw) : raw);
     }
 
+    /// <summary>
+    /// Splits the 2^count codes into one run of consecutive codes per value of [min, max], with lengths that differ by at
+    /// most one, so random bits give every value (almost) the same chance. With fewer codes than values, some values
+    /// (always including max) are unreachable.
+    /// </summary>
     public static T DecodeInteger<T>(ReadOnlySpan<ulong> bits, int offset, int count, T min, T max, bool gray)
         where T : unmanaged, IBinaryInteger<T>
     {
         ulong raw = Read(bits, offset, count);
         if (gray) raw = FromGray(raw);
         if (max <= min) return min;
-        ulong step = Scale(raw, Distance(min, max), MaxValue(count));
+        ulong step = (ulong)(((UInt128)raw * Distance(min, max) + raw) >> count); // raw * values / 2^count
         return T.CreateTruncating(unchecked(ulong.CreateTruncating(min) + step));
     }
 
+    /// <summary>Writes the first code of the value's run; see <see cref="DecodeInteger"/>.</summary>
     public static void EncodeInteger<T>(Span<ulong> bits, int offset, int count, T min, T max, bool gray, T value)
         where T : unmanaged, IBinaryInteger<T>
     {
-        ulong raw = max > min ? Scale(Distance(min, T.Clamp(value, min, max)), MaxValue(count), Distance(min, max)) : 0;
+        ulong raw = 0;
+        if (max > min)
+        {
+            UInt128 width = Distance(min, max), step = Distance(min, T.Clamp(value, min, max));
+            UInt128 first = ((step << count) + width) / (width + 1); // step * 2^count / values, rounded up
+            raw = (ulong)UInt128.Min(first, MaxValue(count)); // only exceeded with fewer codes than values
+        }
         Write(bits, offset, count, gray ? ToGray(raw) : raw);
     }
 
@@ -81,10 +93,6 @@ public static class BitCodec
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ulong Distance<T>(T from, T to) where T : unmanaged, IBinaryInteger<T>
         => unchecked(ulong.CreateTruncating(to) - ulong.CreateTruncating(from));
-
-    /// <summary>value * numerator / denominator, rounded to nearest; value &lt;= denominator, so the result fits.</summary>
-    private static ulong Scale(ulong value, ulong numerator, ulong denominator) =>
-        numerator == denominator ? value : (ulong)(((UInt128)value * numerator + denominator / 2) / denominator);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ulong MaxValue(int count) => ulong.MaxValue >> (64 - count);

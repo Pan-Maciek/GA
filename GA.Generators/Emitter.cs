@@ -262,7 +262,7 @@ internal static class Emitter
         {
             w.Line(p.Gene.Kind == GeneKind.Permutation
                 ? $"// {p.Gene.Name}: {p.Where}, random permutation of 0..{p.Gene.Length - 1} (Fisher-Yates)."
-                : $"// {p.Gene.Name}: {p.Where}, uniform in {Domain(p)}.");
+                : $"// {p.Gene.Name}: {p.Where}, {(p.Gene.Kind == GeneKind.Binary ? "uniform random bits, decoded to" : "uniform in")} {Domain(p)}.");
             w.Line(RandomizeCall(p));
         }
         foreach (var n in nested)
@@ -635,7 +635,9 @@ internal static class Emitter
             g.Length.ToString(CultureInfo.InvariantCulture), g.Count.ToString(CultureInfo.InvariantCulture),
             BitConverter.DoubleToInt64Bits(g.Domain.Min).ToString(CultureInfo.InvariantCulture), BitConverter.DoubleToInt64Bits(g.Domain.Max).ToString(CultureInfo.InvariantCulture),
             g.Domain.IntegerMin.ToString(CultureInfo.InvariantCulture), g.Domain.IntegerMax.ToString(CultureInfo.InvariantCulture),
-            g.Gray, string.Join(",", g.EnumMembers))).Append('\n');
+            g.Gray, string.Join(",", g.EnumMembers)))
+            .Append(g.Kind == GeneKind.Binary && g.IsInteger ? "|runs" : "") // how BitCodec maps codes to integers; change it with the mapping
+            .Append('\n');
     }
 
     private static void EmitRecommendedOptions(CodeWriter w, OptionsHeuristic o, List<PlacedNested> nested)
@@ -747,15 +749,13 @@ internal static class Emitter
         {
             if (g.Kind == GeneKind.Binary)
             {
-                double steps = Math.Pow(2, g.Count) - 1;
-                string resolution = g.IsInteger
-                    ? Number(Math.Max(1, (g.Domain.Max - g.Domain.Min) / steps))
-                    : Number((g.Domain.Max - g.Domain.Min) / steps);
+                double codes = Math.Pow(2, g.Count), range = g.Domain.Max - g.Domain.Min;
+                string resolution = Number(g.IsInteger ? Math.Max(1, (range + 1) / codes) : range / (codes - 1));
                 lines.Add(("Encoding", $"{g.Count}-bit fixed point{(g.Gray ? ", Gray-coded" : "")}; step ≈ {resolution}"));
             }
             if (g.Kind == GeneKind.Bool) lines.Add(("Encoding", "1 bit per flag"));
             lines.Add(("Domain", g.Kind == GeneKind.Binary || g.Count == 1 ? Domain(p) : $"{Domain(p)} for every scalar"));
-            lines.Add(("Initial", "uniform random in the domain"));
+            lines.Add(("Initial", g.Kind == GeneKind.Binary ? "uniform random bits" : "uniform random in the domain"));
             if (g.IsSequenceMutated)
                 lines.Add(("Complexity", $"{g.Count} decision variables, 1 mutable unit (the gene is mutated as a whole)"));
         }

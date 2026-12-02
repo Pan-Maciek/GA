@@ -823,10 +823,14 @@ internal static class Parser
         if (isBinary)
         {
             // Explicit Bits (even 0) is validated; only an absent Bits argument means "choose for me".
-            int resolvedBits = bits ?? (isInteger && parsedDomain is not null ? BitsFor((ulong)(domain.IntegerMax - domain.IntegerMin)) : 16);
+            int? neededBits = isInteger && parsedDomain is not null ? BitsFor((ulong)(domain.IntegerMax - domain.IntegerMin)) : null;
+            int resolvedBits = bits ?? neededBits ?? 16;
             int maxBits = valueStorage is Storage.Int64 or Storage.UInt64 ? 64 : 52;
             if (resolvedBits < 1 || resolvedBits > maxBits)
                 Report(diagnostics, Diagnostics.InvalidBinaryGene, location, name, $"Bits must be between 1 and {maxBits}");
+            else if (resolvedBits < neededBits)
+                Report(diagnostics, Diagnostics.TooFewBits, location, name,
+                    resolvedBits.ToString(CultureInfo.InvariantCulture), neededBits.Value.ToString(CultureInfo.InvariantCulture));
             bits = resolvedBits;
         }
 

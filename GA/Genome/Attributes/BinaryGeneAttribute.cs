@@ -9,6 +9,11 @@ namespace GA;
 public sealed class BinaryGeneAttribute : Attribute
 {
     /// <summary>Number of bits (1-52, or 1-64 for long and ulong). Defaults to 16 for reals and the minimum needed for integers.</summary>
+    /// <remarks>
+    /// Integers: random bits give every value the same chance when the number of values is a power of two; otherwise some
+    /// values have one code more than others, which more bits make negligible. Fewer bits than needed leave values
+    /// unreachable (GA054).
+    /// </remarks>
     public int Bits { get; set; }
     /// <summary>Use Gray coding, so neighbouring values differ by a single bit. Default true.</summary>
     public bool Gray { get; set; } = true;
