@@ -96,7 +96,7 @@ if (cts.IsCancellationRequested) return;
 SplatStressTest.RunAll(stressSeconds);
 
 static void Describe(GaOptions o) => Console.WriteLine(
-    $"  options: population {o.PopulationSize}, max {o.MaxGenerations} generations, mutation {o.MutationRate:G3}, " +
+    $"  options: population {o.PopulationSize}, max {o.MaxGenerations} generations, mutation {o.MutationRate}, " +
     $"elite {o.EliteCount}, {o.Selection}");
 
 void Run(string title, Action body)

@@ -8,8 +8,11 @@ public sealed record GaOptions
 {
     public int PopulationSize { get; init; } = 200;
 
-    /// <summary>Per-scalar (or per-bit) mutation probability in [0, 1]. Defaults to 1 / gene count.</summary>
-    public float? MutationRate { get; init; }
+    /// <summary>
+    /// Per-scalar (or per-bit) mutation probability in [0, 1]. A number is a fixed rate; <see cref="Rate.Decay"/>,
+    /// <see cref="Rate.Stagnation"/> or your own <see cref="Rate"/> change it during the run. Defaults to 1 / gene count.
+    /// </summary>
+    public Rate? MutationRate { get; init; }
 
     /// <summary>Probability in [0, 1] that a child is produced by crossover instead of copying a parent.</summary>
     public float CrossoverRate { get; init; } = 0.9f;
@@ -79,9 +82,10 @@ public class GeneticAlgorithm<TGenome>
     private readonly bool _minimize;
     private readonly bool _constrained;
     private readonly ulong _seed;
-    private readonly float _mutationRate;
+    private readonly Rate _rate;
+    private float _mutationRate;
     private readonly IParentSelector _selector;
-    private readonly GeometricSkip _mutationSkip;
+    private GeometricSkip _mutationSkip;
     private readonly int[] _elite;
     private readonly Action<int, int> _initRange;
     private readonly Action<int, int> _breedRange;
@@ -130,7 +134,6 @@ public class GeneticAlgorithm<TGenome>
         ArgumentNullException.ThrowIfNull(Options.Selection, nameof(GaOptions.Selection));
         if (Options.MaxDuration is TimeSpan maxDuration)
             ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(maxDuration, TimeSpan.Zero, nameof(GaOptions.MaxDuration));
-        if (Options.MutationRate is float mutationRate) ThrowIfNotProbability(mutationRate, nameof(GaOptions.MutationRate));
         ThrowIfNotProbability(Options.CrossoverRate, nameof(GaOptions.CrossoverRate));
         if (Options.MaxDegreeOfParallelism is int maxDegree)
             ArgumentOutOfRangeException.ThrowIfLessThan(maxDegree, 1, nameof(GaOptions.MaxDegreeOfParallelism));
@@ -139,8 +142,9 @@ public class GeneticAlgorithm<TGenome>
         _minimize = problem.Goal == Goal.Minimize;
         _constrained = problem.HasConstraints;
         _seed = Options.Seed ?? (ulong)Random.Shared.NextInt64();
-        _mutationRate = Options.MutationRate ?? 1f / Math.Max(1, TGenome.GeneCount);
-        _mutationSkip = new GeometricSkip(_mutationRate);
+        _rate = Options.MutationRate ?? 1f / Math.Max(1, TGenome.GeneCount);
+        _mutationRate = float.NaN; // differs from every valid rate
+        UpdateMutationRate();
         _elite = new int[Options.EliteCount];
 
         int n = Options.PopulationSize;
@@ -191,6 +195,9 @@ public class GeneticAlgorithm<TGenome>
     /// when <see cref="GaOptions.EliteCount"/> is 0.
     /// </summary>
     public int BestIndex => _bestIndex;
+
+    /// <summary>The mutation rate the current generation was bred with (before the first <see cref="Step"/>: the one it will use).</summary>
+    public float MutationRate => _mutationRate;
 
     /// <summary>Fitness of the best individual ever seen (including the initial population), as returned by the [Fitness] method.</summary>
     /// <remarks>
@@ -295,6 +302,7 @@ public class GeneticAlgorithm<TGenome>
     public void Step()
     {
         long start = Stopwatch.GetTimestamp();
+        UpdateMutationRate();
         int elite = _elite.Length;
         SelectElite();
         for (int k = 0; k < elite; k++)
@@ -315,6 +323,16 @@ public class GeneticAlgorithm<TGenome>
         Generation++;
         UpdateBest();
         _elapsedTicks += Stopwatch.GetElapsedTime(start).Ticks;
+    }
+
+    /// <summary>Asks for the rate of the generation about to be bred; the skip sampler is only rebuilt when it changes.</summary>
+    private void UpdateMutationRate()
+    {
+        float rate = _rate.Get(new RateContext(Generation, Options.MaxGenerations, StagnantGenerations, TGenome.GeneCount));
+        ThrowIfNotProbability(rate, nameof(GaOptions.MutationRate));
+        if (rate == _mutationRate) return;
+        _mutationRate = rate;
+        _mutationSkip = new GeometricSkip(rate);
     }
 
     private static void ThrowIfNotProbability(float value, string paramName)
