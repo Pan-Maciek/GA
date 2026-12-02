@@ -517,15 +517,15 @@ public class EngineValidationTests
     [InlineData(float.PositiveInfinity)]
     public void Rates_must_be_probabilities(float rate)
     {
-        Assert.Throws<ArgumentOutOfRangeException>("MutationRate", () => GeneticAlgorithm.Create<Sphere>(Valid with { MutationRate = rate }));
+        Assert.Throws<ArgumentOutOfRangeException>("value", () => GeneticAlgorithm.Create<Sphere>(Valid with { MutationRate = Rate.Fixed(rate) }));
         Assert.Throws<ArgumentOutOfRangeException>("CrossoverRate", () => GeneticAlgorithm.Create<Sphere>(Valid with { CrossoverRate = rate }));
     }
 
     [Fact]
     public void Boundary_rates_are_accepted()
     {
-        GeneticAlgorithm.Create<Sphere>(Valid with { MutationRate = 0f, CrossoverRate = 1f });
-        GeneticAlgorithm.Create<Sphere>(Valid with { MutationRate = 1f, CrossoverRate = 0f });
+        GeneticAlgorithm.Create<Sphere>(Valid with { MutationRate = Rate.Fixed(0f), CrossoverRate = 1f });
+        GeneticAlgorithm.Create<Sphere>(Valid with { MutationRate = Rate.Fixed(1f), CrossoverRate = 0f });
     }
 
     [Theory]

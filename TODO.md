@@ -61,9 +61,7 @@ Status: items 2 (docs), 3, 4, 5, 6, 7, 9, 12 and 16 are implemented in the workt
 - [ ] **6b. Other stop conditions.** Implemented: `StagnantGenerations`, a `CancellationToken` on every `Run`, and a
   returned `StopReason`. Cancellation takes effect after the current generation.
 - **10. Pluggable replacement.** Postponed until NSGA-II needs it.
-- [ ] **11. Rates that change during a run.** Implemented: `Rate.Decay`, `Rate.Stagnation`, a plain float, or a custom
-  record derived from `Rate`. It is a base record and not an interface because C# has no implicit conversion from
-  `float` to an interface.
+- [ ] **11. Rates that change during a run.** Implemented: `Rate.Fixed`, `Rate.Decay`, `Rate.Stagnation` or a custom `IRate`.
 - [ ] **13. Nested genomes.** A `[Genome]` property inside another genome, flattened into the parent's record.
 - [ ] **17. Skip unchanged children.** Saves about 4% of evaluations at the default rates.
 - [ ] **19. Uniform crossover bias, tournaments without replacement.**

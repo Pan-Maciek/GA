@@ -43,7 +43,7 @@ public class SelectionTests
         {
             var ga = new GeneticAlgorithm<Sphere>(new TableProblem(scores, violations), options with
             {
-                PopulationSize = scores.Length, MutationRate = 0f, CrossoverRate = 0f, Seed = (ulong)(firstSeed + run), Parallel = false,
+                PopulationSize = scores.Length, MutationRate = Rate.Fixed(0f), CrossoverRate = 0f, Seed = (ulong)(firstSeed + run), Parallel = false,
             });
             ga.Step();
             for (int i = options.EliteCount; i < scores.Length; i++) counts[(int)ga[i].X[0]]++;

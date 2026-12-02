@@ -4,7 +4,7 @@ public class BestAndDurationTests
 {
     private static GaOptions Wild => new()
     {
-        PopulationSize = 30, EliteCount = 0, Seed = 5, Parallel = false, Selection = Selection.Tournament(1), MutationRate = 1f,
+        PopulationSize = 30, EliteCount = 0, Seed = 5, Parallel = false, Selection = Selection.Tournament(1), MutationRate = Rate.Fixed(1f),
     };
 
     [Fact]

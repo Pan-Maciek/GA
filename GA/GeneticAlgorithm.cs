@@ -9,10 +9,10 @@ public sealed record GaOptions
     public int PopulationSize { get; init; } = 200;
 
     /// <summary>
-    /// Per-scalar (or per-bit) mutation probability in [0, 1]. A number is a fixed rate; <see cref="Rate.Decay"/>,
-    /// <see cref="Rate.Stagnation"/> or your own <see cref="Rate"/> change it during the run. Defaults to 1 / gene count.
+    /// Per-scalar (or per-bit) mutation probability in [0, 1]. One of the rates in <see cref="Rate"/>
+    /// (fixed or changing during the run) or a custom <see cref="IRate"/>. Defaults to 1 / gene count.
     /// </summary>
-    public Rate? MutationRate { get; init; }
+    public IRate? MutationRate { get; init; }
 
     /// <summary>Probability in [0, 1] that a child is produced by crossover instead of copying a parent.</summary>
     public float CrossoverRate { get; init; } = 0.9f;
@@ -82,7 +82,7 @@ public class GeneticAlgorithm<TGenome>
     private readonly bool _minimize;
     private readonly bool _constrained;
     private readonly ulong _seed;
-    private readonly Rate _rate;
+    private readonly IRate _rate;
     private float _mutationRate;
     private readonly IParentSelector _selector;
     private GeometricSkip _mutationSkip;
@@ -142,7 +142,7 @@ public class GeneticAlgorithm<TGenome>
         _minimize = problem.Goal == Goal.Minimize;
         _constrained = problem.HasConstraints;
         _seed = Options.Seed ?? (ulong)Random.Shared.NextInt64();
-        _rate = Options.MutationRate ?? 1f / Math.Max(1, TGenome.GeneCount);
+        _rate = Options.MutationRate ?? Rate.Fixed(1f / Math.Max(1, TGenome.GeneCount));
         _mutationRate = float.NaN; // differs from every valid rate
         UpdateMutationRate();
         _elite = new int[Options.EliteCount];

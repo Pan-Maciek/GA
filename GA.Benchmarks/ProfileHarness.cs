@@ -57,7 +57,7 @@ public static class ProfileHarness
             case "wide": Loop(() => GeneticAlgorithm.Create<Wide>(Configure), gens, seconds); break;
             case "sbx": Loop(() => GeneticAlgorithm.Create<SbxWide>(Configure), gens, seconds); break;
             case "mutations": // 10% per gene: the default 1/genes would mutate about one gene per child
-                Loop(() => GeneticAlgorithm.Create<Mutations>(o => Configure(o) with { MutationRate = 0.1f }), gens, seconds);
+                Loop(() => GeneticAlgorithm.Create<Mutations>(o => Configure(o) with { MutationRate = Rate.Fixed(0.1f) }), gens, seconds);
                 break;
             case "splat":
                 var problem = new SplatProblem();

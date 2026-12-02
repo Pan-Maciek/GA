@@ -705,7 +705,7 @@ public static class SplatStressTest
                 EliteCount = 6,
                 Selection = Selection.Tournament(4),
                 // Diversify mutation pressure across the ring (exploration vs exploitation islands)
-                MutationRate = 0.008f + 0.003f * (idx % 4),
+                MutationRate = Rate.Fixed(0.008f + 0.003f * (idx % 4)),
                 CrossoverRate = 0.90f,
                 Seed = 900_000UL + (ulong)idx * 1337UL,
                 Parallel = false, // Parallelism is across the 12 islands -> zero sync barrier per generation!

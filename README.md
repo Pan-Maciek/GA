@@ -275,21 +275,21 @@ crossover that creates values, or accept that the value set is fixed by the init
 `min(1, MutationRate × factor)`. With 0 the gene is never mutated, but crossover still applies. The default
 rate 1 / U counts such genes as if the factor were 1. A permutation gene takes `[PermutationGene(Length = n, MutationRateFactor = 0.5)]`.
 
-**Rates that change during a run.** `GaOptions.MutationRate` is a `Rate`. A plain number still means a fixed rate:
+**Rates that change during a run.** `GaOptions.MutationRate` is an `IRate`:
 
 | `MutationRate = …` | Rate |
 |---|---|
-| `0.02f` | fixed |
+| `Rate.Fixed(0.02f)` | the same in every generation |
 | `Rate.Decay(from: 0.10f, to: 0.01f)` | linear over `MaxGenerations` (or `generations: 500`), then constant |
 | `Rate.Stagnation(normal: 0.02f, stuck: 0.10f, after: 50)` | `stuck` while the best hasn't improved for 50 generations |
 
-For your own, derive a record. `Get` is called once per generation on one thread, and `ga.MutationRate` shows the current
+For your own, implement `IRate`. `Get` is called once per generation on one thread, and `ga.MutationRate` shows the current
 value. Let it depend only on its argument, so that seeded runs stay reproducible:
 
 ```csharp
-sealed record Pulse(float Low, float High) : Rate
+sealed record Pulse(float Low, float High) : IRate
 {
-    public override float Get(in RateContext run) => run.Generation % 100 < 10 ? High : Low;
+    public float Get(in RateContext run) => run.Generation % 100 < 10 ? High : Low;
 }
 ```
 

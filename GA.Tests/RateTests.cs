@@ -2,30 +2,30 @@ namespace GA.Tests;
 
 public class RateTests
 {
-    private static GaOptions With(Rate? rate) => new()
+    private static GaOptions With(IRate? rate) => new()
     {
         PopulationSize = 40, Seed = 3, Parallel = false, MaxGenerations = 100, MutationRate = rate,
     };
 
-    private sealed record Pulse(float Low, float High) : Rate
+    private sealed record Pulse(float Low, float High) : IRate
     {
-        public override float Get(in RateContext run) => run.Generation % 10 == 0 ? High : Low;
+        public float Get(in RateContext run) => run.Generation % 10 == 0 ? High : Low;
     }
 
-    private sealed record Broken(int From) : Rate
+    private sealed record Broken(int From) : IRate
     {
-        public override float Get(in RateContext run) => run.Generation >= From ? float.NaN : 0.1f;
+        public float Get(in RateContext run) => run.Generation >= From ? float.NaN : 0.1f;
     }
 
-    private sealed record Probe(List<RateContext> Seen) : Rate
+    private sealed record Probe(List<RateContext> Seen) : IRate
     {
-        public override float Get(in RateContext run) { Seen.Add(run); return 0.1f; }
+        public float Get(in RateContext run) { Seen.Add(run); return 0.1f; }
     }
 
     [Fact]
     public void Decay_is_linear_and_then_constant()
     {
-        static float At(Rate r, int generation) => r.Get(new RateContext(generation, 100, 0, 10));
+        static float At(IRate r, int generation) => r.Get(new RateContext(generation, 100, 0, 10));
         var rate = Rate.Decay(0.10f, 0.01f);
         Assert.Equal(0.10f, At(rate, 0));
         Assert.Equal(0.055f, At(rate, 50), 1e-6f);
@@ -73,15 +73,15 @@ public class RateTests
         Assert.All(ga.Scores.ToArray(), s => Assert.Contains(s, before));
     }
 
-    private sealed record Switch(int At) : Rate
+    private sealed record Switch(int At) : IRate
     {
-        public override float Get(in RateContext run) => run.Generation < At ? 1f : 0f;
+        public float Get(in RateContext run) => run.Generation < At ? 1f : 0f;
     }
 
     [Fact]
-    public void A_number_is_a_fixed_rate_and_null_means_one_unit_per_child()
+    public void Fixed_rates_compare_by_value_and_null_means_one_unit_per_child()
     {
-        GaOptions options = With(0.25f);
+        GaOptions options = With(Rate.Fixed(0.25f));
         Assert.Equal(new FixedRate(0.25f), options.MutationRate);
         Assert.Equal("0.25", options.MutationRate!.ToString());
         Assert.Equal(0.25f, GeneticAlgorithm.Create<Sphere>(options).MutationRate);
@@ -91,6 +91,7 @@ public class RateTests
     [Fact]
     public void Invalid_rates_are_rejected()
     {
+        Assert.Throws<ArgumentOutOfRangeException>("value", () => Rate.Fixed(1.5f));
         Assert.Throws<ArgumentOutOfRangeException>("from", () => Rate.Decay(-0.1f, 0.1f));
         Assert.Throws<ArgumentOutOfRangeException>("to", () => Rate.Decay(0.1f, float.NaN));
         Assert.Throws<ArgumentOutOfRangeException>("generations", () => Rate.Decay(0.1f, 0.1f, 0));
@@ -108,7 +109,7 @@ public class RateTests
     [Fact]
     public void Changing_rates_stay_deterministic_in_parallel_and_do_not_allocate()
     {
-        foreach (Rate rate in new[] { Rate.Decay(0.5f, 0.01f), Rate.Stagnation(0.02f, 0.5f, 3), new Pulse(0.02f, 0.5f) })
+        foreach (IRate rate in new IRate[] { Rate.Decay(0.5f, 0.01f), Rate.Stagnation(0.02f, 0.5f, 3), new Pulse(0.02f, 0.5f) })
         {
             var serial = GeneticAlgorithm.Create<Sphere>(With(rate) with { PopulationSize = 300 });
             var parallel = GeneticAlgorithm.Create<Sphere>(With(rate) with { PopulationSize = 300, Parallel = true });

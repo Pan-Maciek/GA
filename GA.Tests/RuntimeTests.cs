@@ -155,7 +155,7 @@ public class EngineTests
     [Fact]
     public void Custom_operators_are_called()
     {
-        var ga = GeneticAlgorithm.Create<CustomOps>(new GaOptions { PopulationSize = 50, Seed = 5, MutationRate = 1f, EliteCount = 0 });
+        var ga = GeneticAlgorithm.Create<CustomOps>(new GaOptions { PopulationSize = 50, Seed = 5, MutationRate = Rate.Fixed(1f), EliteCount = 0 });
         ga.Step();
         for (int i = 0; i < ga.PopulationSize; i++)
             Assert.All(ga[i].X.ToArray(), x => Assert.Equal(1f, x)); // ToMax fills with the domain maximum
