@@ -180,6 +180,11 @@ internal static class Emitter
             w.Line(Never);
             w.Line($"public static {model.Name} Create(ref byte record) => new {model.Name}(ref record);");
 
+            w.Line();
+            w.Line($"/// <summary>Copies every gene to <paramref name=\"destination\"/>{(nested.Count > 0 ? ", including those of nested genomes" : "")}.</summary>");
+            w.Line($"public readonly void CopyTo({model.Name} destination)");
+            w.Line($"    => {MemoryMarshal}.CreateReadOnlySpan(ref this.__data, RecordSize).CopyTo({MemoryMarshal}.CreateSpan(ref destination.__data, RecordSize));");
+
             EmitRandomize(w, model.Name, placed, nested);
             EmitMutate(w, model.Name, placed, nested);
             EmitCrossover(w, model.Name, placed, nested);

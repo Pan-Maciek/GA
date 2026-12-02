@@ -36,7 +36,7 @@ internal static class Parser
 
     private static readonly HashSet<string> ReservedNames =
     [
-        "RecordSize", "GeneCount", "Create", "Randomize", "Mutate", "Crossover", "DefaultProblem", "DefaultProblemImpl", "RecommendedOptions",
+        "RecordSize", "GeneCount", "Create", "CopyTo", "Randomize", "Mutate", "Crossover", "DefaultProblem", "DefaultProblemImpl", "RecommendedOptions",
         "__data", "__bits", "__Span", "__Ref", "__Format", "__AppendJoin", "__Mutate", "__Crossover",
     ];
 

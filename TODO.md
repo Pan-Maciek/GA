@@ -97,6 +97,7 @@ One implementing agent at a time: every item touches the parser, layout and emit
 - [x] **34. Checkpoints.** `SaveCheckpoint`, `GeneticAlgorithm.Resume` and `CheckpointInfo`. Adds an explicit `LayoutHash` to every
   genome, an exception to the "same generated code" rule.
 - [x] **35. `GaOptions.MutateDuplicates`**, off by default: better on permutations and bits, worse on real genes.
+- [x] **37. `CopyTo`.** Generated for every genome: one block copy of the record. `CopyTo` is now a reserved name (GA018).
 - [ ] **36. Subset genes** (k of n distinct items). Waiting for a decision.
 
 ## Later

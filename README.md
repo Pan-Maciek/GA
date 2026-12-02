@@ -158,6 +158,9 @@ or assignments. Writing duplicates or out-of-range values through the span break
 either throws (`IndexOutOfRangeException` or `InvalidOperationException`) or returns a child that is not a permutation
 either. It never writes out of bounds or hangs. A permutation gene has `MutationRateFactor` like the other genes.
 
+Every genome has a generated `CopyTo(destination)`, which copies all genes, nested ones included, as one block:
+`solution.Genome.CopyTo(g)`. Like other writes through a view, it doesn't update a stored fitness.
+
 ### Nested genomes
 A genome can contain other genomes, so a car is built from an engine and four wheels that each keep their own genes,
 domains and operators:

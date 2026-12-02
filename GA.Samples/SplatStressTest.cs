@@ -154,21 +154,6 @@ public readonly ref partial struct SplatScene
 
     [BinaryGene(Bits = 12, Gray = true), Domain(64, 4096)]
     public partial int QuantizationLevels { get; set; }
-
-    public void CopyFrom(SplatScene src)
-    {
-        src.Splats.CopyTo(Splats);
-        src.Tone.CopyTo(Tone);
-        src.Octave.CopyTo(Octave);
-        ActiveCount = src.ActiveCount;
-        Blend = src.Blend;
-        Symmetry = src.Symmetry;
-        WaveFreqX = src.WaveFreqX;
-        WaveFreqY = src.WaveFreqY;
-        WavePhase = src.WavePhase;
-        WaveAmp = src.WaveAmp;
-        QuantizationLevels = src.QuantizationLevels;
-    }
 }
 
 /// <summary>
@@ -735,7 +720,7 @@ public static class SplatStressTest
                 if (!donor.BestIsFeasible) continue;
                 var recipient = islands[(i + 1) % islandCount];
                 int slot = PickRecipientParentSlot(recipient);
-                recipient[slot].CopyFrom(donor.Best);
+                donor.Best.CopyTo(recipient[slot]);
             }
         });
 
