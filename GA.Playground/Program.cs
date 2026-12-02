@@ -36,13 +36,19 @@ public sealed class MainWindow : Window
         {
             ItemsSource = new[]
             {
-                new TabItem { Header = "Evolving images", Content = new ImagePage() },
-                new TabItem { Header = "Travelling salesman", Content = new TspPage() },
-                new TabItem { Header = "Smart rockets", Content = new RocketPage() },
-                new TabItem { Header = "Function landscape", Content = new LandscapePage() },
+                Tab("Evolving images", new ImagePage()),
+                Tab("Salesman", new TspPage()),
+                Tab("Creatures", new CreaturePage()),
+                Tab("Box cars", new BoxCarPage()),
+                Tab("Bridge", new BridgePage()),
+                Tab("Rockets", new RocketPage()),
+                Tab("Landscape", new LandscapePage()),
+                Tab("Selection race", new RacePage()),
             },
         };
     }
+
+    private static TabItem Tab(string header, Control page) => new() { Header = header, Content = page, FontSize = 17 };
 
     public TabControl Tabs { get; }
 }

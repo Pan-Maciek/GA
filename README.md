@@ -47,7 +47,7 @@ For problems with no data, put `[Fitness]` directly on the genome and use
 | `GA` | Runtime: attributes, `IGenome<T>` / `IProblem<T>`, operators, `Rng`, `GeneticAlgorithm<T>` |
 | `GA.Generators` | Incremental source generator (netstandard2.0), shipped inside the GA package |
 | `GA.Samples` | Point spreading, Rastrigin, curve fitting, plus constraint and repair samples: backpack (all three; a greedy starting pack via `[Initialize]`), tin can (`[Constraint]` only), team split (`[Repair]` with an `Rng`), a travelling salesman problem on a circle with a known optimum (`[PermutationGene]`), and a car made of an engine and four wheels with known targets (nested genomes). Generated code lands in `obj/.../generated` |
-| `GA.Playground` | Interactive desktop samples (Avalonia): evolving images, travelling salesman, smart rockets, function landscape |
+| `GA.Playground` | Interactive desktop samples (Avalonia): evolving images, travelling salesman, walking creatures and box cars (nested genomes), a truss bridge (constraints), smart rockets, function landscape, and a race between selection methods |
 | `GA.Tests` | Generator diagnostics, bit operators, engine determinism and correctness |
 | `GA.Benchmarks` | BenchmarkDotNet: a whole generation (`EngineBenchmarks`), and each operator, record copies and evaluation on their own (`OperatorBenchmarks`) |
 

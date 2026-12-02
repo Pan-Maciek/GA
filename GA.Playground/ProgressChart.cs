@@ -41,8 +41,8 @@ public sealed class ProgressChart : Control
         var line = new StreamGeometry();
         using (var path = line.Open())
         {
-            double y = Y(first), drawnX = 0;
-            path.BeginFigure(new Point(0, y), isFilled: false);
+            double y = Y(first), drawnX = X(_points[0].Generation); // later than 0 when nothing was feasible at first
+            path.BeginFigure(new Point(drawnX, y), isFilled: false);
             for (int i = 1; i < _points.Count; i++)
             {
                 double x = X(_points[i].Generation);

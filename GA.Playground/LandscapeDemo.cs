@@ -127,7 +127,9 @@ public sealed class LandscapePage : DemoPage<Spot, SpotsFrame>
 
     protected override IProblem<Spot> CreateProblem(bool warm) => new LandscapeProblem(_view.Landscape);
 
-    protected override SpotsFrame Capture(GeneticAlgorithm<Spot> ga)
+    protected override SpotsFrame Capture(GeneticAlgorithm<Spot> ga) => CaptureSpots(ga);
+
+    public static SpotsFrame CaptureSpots(GeneticAlgorithm<Spot> ga)
     {
         var spots = new Point[ga.PopulationSize];
         for (int i = 0; i < spots.Length; i++) spots[i] = new Point(ga[i].Position[0], ga[i].Position[1]);
