@@ -2,6 +2,9 @@ using System.Text;
 
 namespace GA.Samples;
 
+/// <param name="Overweight">Kilograms over capacity; &lt;= 0 means the pack fits. No penalty weight needed.</param>
+public readonly record struct PackResult([Fitness] int Value, [Constraint] int Overweight);
+
 [Problem]
 public sealed partial class BackpackProblem
 {
@@ -33,12 +36,12 @@ public sealed partial class BackpackProblem
         return (weight, value);
     }
 
-    [Fitness]
-    public float Value(BackpackGenome genome) => Totals(genome).Value;
-
-    /// <summary>Kilograms over capacity; &lt;= 0 means the pack fits. No penalty weight needed.</summary>
-    [Constraint]
-    public float Weight(BackpackGenome genome) => Totals(genome).Weight - Capacity;
+    [Evaluate]
+    public PackResult Evaluate(BackpackGenome genome)
+    {
+        var (weight, value) = Totals(genome);
+        return new(value, weight - Capacity);
+    }
 
     /// <summary>Caps every count at its item's max count, so each genome is a packing that respects the limits.</summary>
     [Repair]

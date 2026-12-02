@@ -719,8 +719,7 @@ public static class SplatStressTest
                 var donor = islands[i];
                 if (!donor.BestIsFeasible) continue;
                 var recipient = islands[(i + 1) % islandCount];
-                int slot = PickRecipientParentSlot(recipient);
-                donor.Best.CopyTo(recipient[slot]);
+                recipient.Inject(donor.Best);
             }
         });
 
@@ -809,26 +808,6 @@ public static class SplatStressTest
         Span<float> bestCanvas = stackalloc float[SplatProblem.Pixels];
         problem.Render(championGa.Best, bestCanvas);
         RenderSideBySide(problem.Target, bestCanvas, championGa.BestFitness);
-    }
-
-    private static int PickRecipientParentSlot<TGenome>(GeneticAlgorithm<TGenome> ga)
-        where TGenome : IGenome<TGenome>, allows ref struct
-    {
-        // Pick the 2nd-fittest feasible individual so tournament/elitism breeds from it right away
-        // and the current generation's best (ga.BestIndex) keeps its scored genes.
-        var scores = ga.Scores;
-        var violations = ga.Violations;
-        int best = ga.BestIndex;
-        int runnerUp = best == 0 ? 1 : 0;
-        for (int i = 0; i < scores.Length; i++)
-        {
-            if (i == best) continue;
-            bool better = violations[i] != violations[runnerUp]
-                ? violations[i] < violations[runnerUp]
-                : scores[i] > scores[runnerUp];
-            if (better) runnerUp = i;
-        }
-        return runnerUp;
     }
 
     private static void VerifyBitExactEquality(GeneticAlgorithm<SplatScene> a, GeneticAlgorithm<SplatScene> b)

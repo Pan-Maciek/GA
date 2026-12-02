@@ -1,5 +1,6 @@
 using System.Numerics;
 using Vector = System.Numerics.Vector;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
@@ -12,9 +13,18 @@ namespace GA.Playground;
 
 public record struct Corner(float X, float Y);
 
-/// <summary>A translucent polygon: 16 floats in [0, 1]. Only the first <see cref="PolygonProblem.Corners"/> corners are used.</summary>
-public record struct Polygon(float R, float G, float B, float A, Corner C0, Corner C1, Corner C2, Corner C3, Corner C4, Corner C5)
+[InlineArray(Polygon.MaxCorners)]
+public struct PolygonCorners
 {
+    private Corner _first;
+}
+
+/// <summary>A translucent polygon: 16 floats in [0, 1]. Only the first <see cref="PolygonProblem.Corners"/> corners are used.</summary>
+public struct Polygon
+{
+    public float R, G, B, A;
+    public PolygonCorners Corners;
+
     public const int Floats = 16, FirstCorner = 4, MaxCorners = 6;
 }
 
@@ -80,8 +90,6 @@ public readonly struct PolygonMutation : IMutation<float>
 [Problem]
 public sealed partial class PolygonProblem
 {
-    [ThreadStatic] private static float[]? _canvas;
-
     private readonly int _width, _height;
     private readonly float[] _target; // all red values, then green, then blue
     private readonly float[] _background = new float[3];
@@ -122,11 +130,13 @@ public sealed partial class PolygonProblem
         }
     }
 
+    [Workspace]
+    private float[] CreateCanvas() => new float[_target.Length];
+
     [Fitness]
-    public double Similarity(Painting g)
+    public double Similarity(Painting g, float[] buffer)
     {
-        if (_canvas?.Length != _target.Length) _canvas = new float[_target.Length];
-        var canvas = _canvas.AsSpan();
+        var canvas = buffer.AsSpan();
         int plane = _width * _height;
         for (int c = 0; c < 3; c++) canvas.Slice(c * plane, plane).Fill(_background[c]);
         var polygons = MemoryMarshal.Cast<Polygon, float>(g.Polygons[..Polygons]);
@@ -228,10 +238,9 @@ public sealed class PaintingView : Control
         if (_frame == null) return;
         using var clip = context.PushClip(area);
         context.FillRectangle(new SolidColorBrush(_frame.Background), area);
-        foreach (var polygon in _frame.Polygons)
+        foreach (ref readonly var polygon in _frame.Polygons.AsSpan())
         {
-            ReadOnlySpan<Corner> corners = [polygon.C0, polygon.C1, polygon.C2, polygon.C3, polygon.C4, polygon.C5];
-            corners = corners[.._frame.Corners];
+            ReadOnlySpan<Corner> corners = polygon.Corners[.._frame.Corners];
             var geometry = new StreamGeometry();
             using (var path = geometry.Open())
             {
@@ -277,7 +286,7 @@ public sealed class ImagePage : DemoPage<Painting, PaintingFrame>
         Build(pictures, "Paints the source image with translucent polygons. The fitness compares at the reference size; the mutation rate is per polygon.");
     }
 
-    protected override IProblem<Painting> CreateProblem(bool warm)
+    protected override IProblem<Painting> CreateProblem()
     {
         PolygonMutation.Change = (float)Read(_change);
         PolygonMutation.Corners = ReadInt(_corners);

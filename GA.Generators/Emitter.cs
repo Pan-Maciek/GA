@@ -184,6 +184,8 @@ internal static class Emitter
             w.Line($"/// <summary>Copies every gene to <paramref name=\"destination\"/>{(nested.Count > 0 ? ", including those of nested genomes" : "")}.</summary>");
             w.Line($"public readonly void CopyTo({model.Name} destination)");
             w.Line($"    => {MemoryMarshal}.CreateReadOnlySpan(ref this.__data, RecordSize).CopyTo({MemoryMarshal}.CreateSpan(ref destination.__data, RecordSize));");
+            w.Line();
+            w.Line($"static void global::GA.IGenome<{model.Name}>.Copy({model.Name} source, {model.Name} destination) => source.CopyTo(destination);");
 
             EmitRandomize(w, model.Name, placed, nested);
             EmitMutate(w, model.Name, placed, nested);
@@ -339,8 +341,9 @@ internal static class Emitter
         foreach (var f in model.Fitness)
         {
             string genome = ShortName(f.GenomeType!);
-            w.Line($"//   {genome,-24} with {f.MethodName}({f.ArgumentPrefix}{genome}), {(f.Minimize ? "minimized" : "maximized")}");
-            var constraints = model.Constraints.Where(c => c.GenomeType == f.GenomeType).Select(c => c.MethodName).ToList();
+            w.Line($"//   {genome,-24} with {f.MethodName}({f.ArgumentPrefix}{genome}){(f.FitnessMember is null ? "" : "." + f.FitnessMember)}, {(f.Minimize ? "minimized" : "maximized")}");
+            var constraints = f.ConstraintMembers.Select(c => $"{f.MethodName}.{c}")
+                .Concat(model.Constraints.Where(c => c.GenomeType == f.GenomeType).Select(c => c.MethodName)).ToList();
             if (constraints.Count > 0)
                 w.Line($"//   {"",-24}   subject to {string.Join(", ", constraints)} (Deb's feasibility rules)");
             if (model.Repairs.FirstOrDefault(r => r.GenomeType == f.GenomeType) is { } repair)
@@ -367,13 +370,14 @@ internal static class Emitter
                 ?? model.Options.FirstOrDefault(o => o.GenomeType is null);
             var (expr, doc) = OptionsCall(options, f.GenomeType!, receiver: "this");
             EmitProblemMembers(w, f.GenomeType!, f, receiver: "this", signature, expr, doc, explicitInterface: true);
-            EmitConstraintMembers(w, f.GenomeType!, model.Constraints.Where(c => c.GenomeType == f.GenomeType).ToList());
+            EmitConstraintMembers(w, f.GenomeType!, f, model.Constraints.Where(c => c.GenomeType == f.GenomeType).ToList());
             if (model.Repairs.FirstOrDefault(r => r.GenomeType == f.GenomeType) is { } repair)
                 EmitRepair(w, f.GenomeType!, repair);
             if (model.Initializers.FirstOrDefault(r => r.GenomeType == f.GenomeType) is { } initialize)
                 EmitInitialize(w, f.GenomeType!, initialize);
         }
-        if (model.Constraints.Length > 0)
+        foreach (var workspace in model.Workspaces) EmitWorkspace(w, workspace);
+        if (model.Constraints.Length > 0 || model.Fitness.Any(f => f.ConstraintMembers.Length > 0))
         {
             w.Line();
             w.Line("/// <summary>A constraint's value as a violation: &lt;= 0 is satisfied (0), NaN is infinitely violated.</summary>");
@@ -397,13 +401,7 @@ internal static class Emitter
         string evaluateName = explicitInterface ? $"{iface}.Evaluate" : "Evaluate";
         string modifier = explicitInterface ? "" : "public ";
 
-        string view = $"{f.ArgumentPrefix}genome"; // a local, so 'in' and 'ref readonly' parameters get a variable (CS9193)
-        string call = receiver is null
-            ? $"{view}.{f.MethodName}()"
-            : $"{receiver}.{f.MethodName}({view})";
-        if (f.Minimize) call = $"-{call}";
-
-        w.Line($"/// <summary>Taken from the <c>[Fitness]</c> attribute of <c>{Xml(signature)}</c>.</summary>");
+        w.Line($"/// <summary>Taken from the <c>[Fitness]</c> attribute {(f.FitnessMember is null ? "of" : $"on <c>{f.FitnessMember}</c>, returned by")} <c>{Xml(signature)}</c>.</summary>");
         w.Line($"{modifier}global::GA.Goal {goalName} => global::GA.Goal.{(f.Minimize ? "Minimize" : "Maximize")};");
         w.Line();
         w.Line("/// <summary>GA parameters used when none are passed to the engine.</summary>");
@@ -419,22 +417,61 @@ internal static class Emitter
         w.Line("/// </remarks>");
         w.Line($"{modifier}void {evaluateName}(global::GA.PopulationStorage population, global::System.Span<double> scores, int start, int end)");
         w.Open();
-        w.Line("for (int i = start; i < end; i++)");
-        w.Open();
-        w.Line($"var genome = population.View<{genomeType}>(i);");
+        OpenLoop(w, genomeType, f.Extra.Workspaces);
         w.Line("// The genome is a view over the population storage: nothing is copied.");
-        w.Line($"double score = {call};");
-        w.Line("scores[i] = double.IsNaN(score) ? double.NegativeInfinity : score;");
+        EmitScore(w, f, receiver);
         w.Close();
         w.Close();
     }
 
-    /// <summary>HasConstraints and the batched EvaluateConstraints loop, summing every [Constraint] method of the genome.</summary>
-    private static void EmitConstraintMembers(CodeWriter w, string genomeType, List<ConstraintModel> constraints)
+    /// <summary>Emits the loop over a chunk; the thread's workspaces are looked up once, before it.</summary>
+    private static void OpenLoop(CodeWriter w, string genomeType, IEnumerable<string> workspaces)
     {
-        if (constraints.Count == 0) return;
+        foreach (string workspace in workspaces.Distinct())
+            w.Line($"var {WorkspaceModel.Local(workspace)} = this.{WorkspaceModel.Property(workspace)};");
+        w.Line("for (int i = start; i < end; i++)");
+        w.Open();
+        w.Line($"var genome = population.View<{genomeType}>(i);");
+    }
+
+    /// <summary>Calls the [Fitness] or [Evaluate] method (whose <c>result</c> stays in scope) and stores the canonical score.</summary>
+    private static void EmitScore(CodeWriter w, FitnessModel f, string? receiver)
+    {
+        // The genome is a local, so 'in' and 'ref readonly' parameters get a variable (CS9193).
+        string call = receiver is null
+            ? $"{f.ArgumentPrefix}genome.{f.MethodName}()"
+            : $"{receiver}.{f.MethodName}({f.ArgumentPrefix}genome{f.Extra.Text})";
+        if (f.FitnessMember is not null)
+        {
+            w.Line($"var result = {call};");
+            call = $"(double)result.{f.FitnessMember}"; // before negating: an int has no -int.MinValue
+        }
+        w.Line($"double score = {(f.Minimize ? "-" : "")}{call};");
+        w.Line("scores[i] = double.IsNaN(score) ? double.NegativeInfinity : score;");
+    }
+
+    /// <summary>The thread's object of a [Workspace] method.</summary>
+    private static void EmitWorkspace(CodeWriter w, WorkspaceModel workspace)
+    {
+        string type = $"global::System.Threading.ThreadLocal<{workspace.Type}>";
+        string property = WorkspaceModel.Property(workspace.MethodName), field = property + "_threads";
+        w.Line();
+        w.Line($"private {type}? {field};");
+        w.Line();
+        w.Line($"/// <summary>The object that <c>{workspace.MethodName}()</c> created for this thread and problem; created when first needed.</summary>");
+        w.Line($"private {workspace.Type} {property}");
+        w.Line($"    => ({field} ?? global::System.Threading.Interlocked.CompareExchange(ref {field}, new {type}({workspace.MethodName}), null) ?? {field}).Value!;");
+    }
+
+    /// <summary>HasConstraints and the batched EvaluateConstraints loop, summing every [Constraint] method of the genome.</summary>
+    /// <remarks>With an [Evaluate] method that has constraints, also the loop that gets scores and violations from one call.</remarks>
+    private static void EmitConstraintMembers(CodeWriter w, string genomeType, FitnessModel f, List<ConstraintModel> constraints)
+    {
+        if (constraints.Count == 0 && f.ConstraintMembers.Length == 0) return;
         string iface = $"global::GA.IProblem<{genomeType}>";
-        string names = string.Join(", ", constraints.Select(c => $"<c>{c.MethodName}</c>"));
+        string names = string.Join(", ", f.ConstraintMembers.Select(c => $"<c>{f.MethodName}().{c}</c>").Concat(constraints.Select(c => $"<c>{c.MethodName}</c>")));
+        var workspaces = constraints.SelectMany(c => c.Extra.Workspaces).ToList();
+        if (f.ConstraintMembers.Length > 0) workspaces.InsertRange(0, f.Extra.Workspaces);
 
         w.Line();
         w.Line($"/// <summary>True: violations come from {names}.</summary>");
@@ -447,15 +484,32 @@ internal static class Emitter
         w.Line("/// </remarks>");
         w.Line($"void {iface}.EvaluateConstraints(global::GA.PopulationStorage population, global::System.Span<double> violations, int start, int end)");
         w.Open();
-        w.Line("for (int i = start; i < end; i++)");
+        OpenLoop(w, genomeType, workspaces);
+        if (f.ConstraintMembers.Length > 0) w.Line($"var result = this.{f.MethodName}({f.ArgumentPrefix}genome{f.Extra.Text});");
+        EmitViolation();
+        w.Close();
+        w.Close();
+
+        if (f.ConstraintMembers.Length == 0) return;
+        w.Line();
+        w.Line($"/// <summary>Scores and violations of individuals [<paramref name=\"start\"/>, <paramref name=\"end\"/>) with one call of <c>{f.MethodName}</c> each. This is what the engine calls.</summary>");
+        w.Line($"void {iface}.Evaluate(global::GA.PopulationStorage population, global::System.Span<double> scores, global::System.Span<double> violations, int start, int end)");
         w.Open();
-        w.Line($"var genome = population.View<{genomeType}>(i);");
-        w.Line("double total = 0;");
-        foreach (var c in constraints)
-            w.Line($"total += __Violation(this.{c.MethodName}({c.ArgumentPrefix}genome));");
-        w.Line("violations[i] = total;");
+        OpenLoop(w, genomeType, workspaces);
+        EmitScore(w, f, "this");
+        EmitViolation();
         w.Close();
         w.Close();
+
+        void EmitViolation()
+        {
+            w.Line("double total = 0;");
+            foreach (string member in f.ConstraintMembers)
+                w.Line($"total += __Violation(result.{member});");
+            foreach (var c in constraints)
+                w.Line($"total += __Violation(this.{c.MethodName}({c.ArgumentPrefix}genome{c.Extra.Text}));");
+            w.Line("violations[i] = total;");
+        }
     }
 
     private static void EmitRepair(CodeWriter w, string genomeType, RepairModel r)
@@ -465,19 +519,13 @@ internal static class Emitter
         w.Line($"/// <summary>Calls <c>{r.MethodName}</c> on individuals [<paramref name=\"start\"/>, <paramref name=\"end\"/>) before they are evaluated.</summary>");
         w.Line($"void {iface}.Repair(global::GA.PopulationStorage population, int start, int end, ulong seed, ulong stream)");
         w.Open();
-        w.Line("for (int i = start; i < end; i++)");
-        w.Open();
-        w.Line($"var genome = population.View<{genomeType}>(i);");
-        if (r.TakesRng)
+        OpenLoop(w, genomeType, r.Extra.Workspaces);
+        if (r.Extra.TakesRng)
         {
             w.Line("// One generator per individual: results don't depend on how chunks are split between threads.");
             w.Line("var rng = new global::GA.Rng(seed, stream, (ulong)i);");
-            w.Line($"this.{r.MethodName}({r.ArgumentPrefix}genome, ref rng);");
         }
-        else
-        {
-            w.Line($"this.{r.MethodName}({r.ArgumentPrefix}genome);");
-        }
+        w.Line($"this.{r.MethodName}({r.ArgumentPrefix}genome{r.Extra.Text});");
         w.Close();
         w.Close();
     }

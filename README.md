@@ -110,6 +110,14 @@ because tournament selection reads them at random indices.
 example `record struct Point(float X, float Y)`. Nested structs are fine too. A `Span<Point>` is just
 a view over contiguous floats.
 
+An `[InlineArray(N)]` struct counts as N fields, as the item itself or as a field of it (up to 1 MiB). Keep it out of
+`record struct`s that you compare: .NET doesn't support `Equals` on inline arrays, so `==` would throw.
+
+```csharp
+[InlineArray(6)] public struct Corners { private Point _first; }
+public struct Polygon { public float R, G, B, A; public Corners Corners; }   // 16 floats
+```
+
 A struct declared in the same project can also have **fields of different types**, with `[Domain]` and operators on the fields:
 
 ```csharp
@@ -208,7 +216,7 @@ genomes are views like any other: writes go straight to the parent's record.
 The generated layout table lists the nested members with their byte range and size, and each accessor has `<remarks>`.
 
 ### Problem: data and objective
-A `sealed partial class` holds the data and one `[Fitness]` method per genome type it can evaluate.
+A `sealed partial class` holds the data and one `[Fitness]` (or `[Evaluate]`, see below) method per genome type it can evaluate.
 The parameter type links the two. One problem can serve several encodings, each with its own `Goal`.
 The generator implements `IProblem<TGenome>` with a batched `Evaluate(population, scores, start, end)`
 loop that calls your method directly. The engine calls that loop once per chunk of 1 to 512 individuals,
@@ -239,6 +247,25 @@ public sealed partial class BackpackProblem
 ga.Run(stop: g => g.BestIsFeasible && g.BestFitness >= 164);
 ```
 
+Here `Totals` runs twice per genome. When fitness and constraints come out of the same computation, use one `[Evaluate]` method
+instead. It returns a struct whose members say what they are:
+
+```csharp
+public readonly record struct PackResult([Fitness(Goal.Maximize)] int Value, [Constraint] int Overweight);
+
+[Evaluate]
+public PackResult Evaluate(BackpackGenome g)
+{
+    var (weight, value) = Totals(g);
+    return new(value, weight - Capacity);
+}
+```
+
+The struct needs exactly one `[Fitness]` and any number of `[Constraint]` fields, properties or record parameters, of type
+`float`, `double` or `int`. Each constraint is clamped on its own, then they are summed. Other members are ignored, so the struct
+can carry values for your own display. The engine calls the method once per genome; nothing is allocated. `[Constraint]`
+methods for the same genome still count. A genome has either a `[Fitness]` or an `[Evaluate]` method per problem.
+
 Selection follows **Deb's feasibility rules**:
 
 1. A feasible genome beats an infeasible one.
@@ -249,6 +276,31 @@ These rules apply to tournaments, truncation, elitism and `Best`, so there is no
 `BestIsFeasible`, `BestViolation`, `GetViolation(i)` and `Violations` report feasibility. Use constraints
 for limits a genome can break and still be worth comparing, and repair when fixing a genome is cheap and
 always possible. Hand-written `IProblem<T>` implementations get no-op defaults for both.
+
+### Workspaces: reusable buffers
+An evaluation that needs a large buffer or a simulation object shouldn't allocate one per genome. A `[Workspace]` method creates
+it, and `[Fitness]`, `[Evaluate]`, `[Constraint]` and `[Repair]` methods take it as an extra parameter, matched by type:
+
+```csharp
+[Workspace] private float[] CreateCanvas() => new float[_width * _height];
+
+[Fitness] public double Similarity(Painting g, float[] canvas) { /* ... */ }
+```
+
+When several `[Workspace]` methods return the same type, the parameter names one; leaving that out is an error (GA053):
+
+```csharp
+[Workspace] private float[] CreateCanvas() => new float[_width * _height];
+[Workspace] private float[] CreateDepth()  => new float[_width * _height];
+
+[Fitness]
+public double Similarity(Painting g, [Workspace(nameof(CreateCanvas))] float[] canvas, [Workspace(nameof(CreateDepth))] float[] depth)
+```
+
+`[Workspace("name")]` on the method replaces the method name. The method takes no parameters and returns exactly the type of the
+parameter, which must be a reference type. It runs once per thread and problem instance, and the generated loop looks the object
+up once per chunk. The object keeps its content from the previous genome, so reset what you read; a result that depends on old content
+is not reproducible. Workspaces are not disposed. Methods of the same problem on the same thread share one object.
 
 ### Seeding the initial population
 To start from known solutions, add an `[Initialize]` method to the problem. It takes the genome plus the
@@ -438,6 +490,17 @@ evaluated in the constructor. To stop from a handler, cancel the token given to 
 Genes written through a view (`ga[i]`) between steps are not re-scored, so that individual's stored fitness
 goes stale. The best-ever copy is not affected by such writes.
 
+To put a known genome into a running population, with its right score, use one of these between steps:
+
+```csharp
+recipient.Inject(donor.Best);              // island migration: replaces the worst individual
+ga.Inject(previous.Genome, count: 5);      // warm start: previous is a Solution<TGenome> of an earlier run
+ga.Replace(index, genome);                 // replaces exactly this individual
+```
+
+The genome is repaired and evaluated by this engine's problem (once, however many copies), and `BestIndex` and `Best` are
+updated. Nothing is allocated, up to 64 copies. A hand-written genome must implement `IGenome<T>.Copy` for this.
+
 | `Selection = …` | Parents are drawn |
 |---|---|
 | `Selection.Tournament(size)` (default, size 3) | as the best of `size` random individuals |
@@ -515,22 +578,22 @@ interruption. Both methods also take a `Stream`, and genomes with their own `[Fi
 | GA006 / GA007 / GA008 | Invalid gene shape (e.g. `Span<T>` without `Length`) or operator parameter (e.g. non-finite σ), unsupported type, invalid binary gene (e.g. `Bits` outside 1-52, or 1-64 for `long` / `ulong`) |
 | GA009 | Invalid domain (Min > Max or not finite) |
 | GA011 / GA012 / GA013 | Duplicate operator, operator not applicable to the gene (e.g. Gaussian mutation or uniform crossover on a permutation gene; OX / PMX / CX on anything else; a sequence mutation on a `ref`, value, binary or enum gene; any operator on a nested genome), bad custom operator type |
-| GA014 / GA015 / GA016 | Problem without fitness, two fitness methods for one genome, bad fitness signature |
+| GA014 / GA015 / GA016 | Problem without fitness, two `[Fitness]` / `[Evaluate]` methods for one genome, bad fitness signature (or `[Fitness]` on a property or field of a genome or problem) |
 | GA017 (warning) | Genome fitness method should be `readonly` |
 | GA018 / GA019 | Member name reserved for generated code; genome without genes |
 | GA020 / GA021 (warning) | Problem must be a `partial class`; it should be `sealed` |
-| GA022 / GA023 | Problem fitness must take a `[Genome]`; genome fitness can't take parameters |
+| GA022 / GA023 | Problem fitness must take a `[Genome]`, optionally followed by workspaces; genome fitness can't take parameters |
 | GA024 / GA025 | Invalid `[Options]` signature; more than one `[Options]` method for the same target |
-| GA026 | `[Options(typeof(X))]` where the problem has no `[Fitness]` method for `X` |
+| GA026 | `[Options(typeof(X))]` where the problem has no `[Fitness]` or `[Evaluate]` method for `X` |
 | GA027 (warning) | `[Options]` on a genome without its own `[Fitness]` method is unused |
 | GA028 | Domain not representable in the gene type (e.g. `int` bounds outside Int32 or not whole numbers, `float` bounds beyond `float.MaxValue`) |
-| GA029 | Gene item struct has a non-default layout (`LayoutKind.Explicit`, `Size`, `[InlineArray]`; for fields bred on their own also `LayoutKind.Auto` and `Pack`), so the offsets of its fields are not the expected ones |
+| GA029 | Gene item struct has a non-default layout (`LayoutKind.Explicit`, `Size`, an `[InlineArray]` of more than 1 MiB; for fields bred on their own also `LayoutKind.Auto` and `Pack`), so the offsets of its fields are not the expected ones |
 | GA030 | Custom operator type is an interface or abstract class |
 | GA031 | `[Fitness]` genome is less accessible than its `[Problem]` class (the generated `IProblem<T>` would not compile) |
 | GA032 / GA033 | `[Domain]` on a property without `[Gene]` / `[BinaryGene]`; integer gene without `[Domain]` |
 | GA034 | Invalid enum gene: `[BinaryGene]`, `ref` shape, `[Domain]`, or an enum with no members |
-| GA035 / GA036 | Invalid `[Constraint]` / `[Repair]` / `[Initialize]` signature; it takes a genome the problem has no `[Fitness]` method for |
-| GA037 / GA038 | More than one `[Repair]` (or `[Initialize]`) method for a genome; `[Constraint]` / `[Repair]` / `[Initialize]` declared on a genome instead of a problem |
+| GA035 / GA036 | Invalid `[Constraint]` / `[Repair]` / `[Initialize]` signature; it takes a genome the problem has no `[Fitness]` or `[Evaluate]` method for |
+| GA037 / GA038 | More than one `[Repair]` (or `[Initialize]`) method for a genome; `[Constraint]` / `[Repair]` / `[Initialize]` / `[Evaluate]` / `[Workspace]` declared on a genome instead of a problem |
 | GA042 | `MutationRateFactor` is negative, NaN or infinite |
 | GA045 | Invalid nested genome gene: a setter, `ref` or `Span` shape; `GenomeSpan` without `Length >= 1`; `Length` on a single child; `[BinaryGene]`, `[PermutationGene]` or `[Domain]` on it; a child that is not a usable `[Genome]` or comes from another assembly; a record beyond 1 GiB |
 | GA046 | A genome contains itself directly or through other genomes, or nests more than 32 levels deep |
@@ -538,6 +601,8 @@ interruption. Both methods also take a `Stream`, and genomes with their own `[Fi
 | GA048 | Invalid `bool` / `BitSet` gene: `[BinaryGene]`, `[Domain]`, `ref` or `Span<bool>` shape, missing `Length`, or a `BitSet` with a setter |
 | GA049 | Invalid struct gene with its own fields: `[Domain]` on the gene, on a `bool` / enum field or on a nested struct, an enum without members, or a struct from another project |
 | GA051 (suggestion) | No code in the project writes through a `Span<T>` gene, so it can be a `ReadOnlySpan<T>`. Found by an analyzer that looks at the whole project, so some IDEs show it only with full solution analysis on |
+| GA052 | Invalid `[Evaluate]` method: wrong parameters, no struct returned, not exactly one `[Fitness]` member, or a member that isn't a readable `float`, `double` or `int` |
+| GA053 | Invalid `[Workspace]`: a method with parameters or a value type as result, a duplicate name, or a parameter that matches no workspace, several, or the same one as another parameter |
 | GA044 | Invalid permutation gene: not a get-only `partial Span<int>`, `Length` below 1, or combined with `[Gene]`, `[BinaryGene]` or `[Domain]` |
 
 Invalid genes still get a throwing stub (and an invalid genome `[Fitness]` a throwing `DefaultProblem`),
@@ -545,7 +610,7 @@ so the genome keeps implementing `IGenome<T>` and you see the GA diagnostic rath
 "partial member has no implementation" or CS0311 errors at every use site.
 
 ## Roadmap
-- Multi-objective `[Objective]` methods on problems (NSGA-II, with constrained domination from `[Constraint]`)
+- Multi-objective `[Objective]` members in the struct of `[Evaluate]` (NSGA-II, with constrained domination from `[Constraint]`), and `[Descriptor]` members for niching
 - Per-item domains for `Span` genes (e.g. a different max count per item)
 - Problem-aware operators (e.g. `[Mutation] void TwoOpt(Tour g, ref Rng rng)` on the problem)
 - User-written `[BatchFitness]` for SIMD/GPU evaluation of a whole chunk

@@ -40,6 +40,11 @@ public interface IGenome<TSelf>
     [EditorBrowsable(EditorBrowsableState.Never)]
     static abstract TSelf Create(ref byte record);
 
+    /// <summary>Copies every gene of <paramref name="source"/> to <paramref name="destination"/>. Only needed by <see cref="GeneticAlgorithm{TGenome}.Inject"/> and <see cref="GeneticAlgorithm{TGenome}.Replace"/>.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    static virtual void Copy(TSelf source, TSelf destination)
+        => throw new NotSupportedException("This hand-written genome must implement IGenome<TSelf>.Copy to be injected into a population.");
+
     /// <summary>Fills every gene with a uniform random value from its domain.</summary>
     [EditorBrowsable(EditorBrowsableState.Never)]
     static abstract void Randomize(TSelf genome, ref Rng rng);
@@ -70,10 +75,10 @@ public interface ISelfEvaluatingGenome<TSelf> : IGenome<TSelf>
 
 /// <summary>
 /// Scores genomes. Implemented by the source generator for every <see cref="ProblemAttribute"/> class,
-/// once per genome type it has a <see cref="FitnessAttribute"/> method for.
+/// once per genome type it has a <see cref="FitnessAttribute"/> or <see cref="EvaluateAttribute"/> method for.
 /// </summary>
 /// <remarks>
-/// <see cref="Evaluate"/> is called once per chunk of individuals (not once per individual), so the
+/// <see cref="Evaluate(PopulationStorage, Span{double}, Span{double}, int, int)"/> is called once per chunk of individuals (not once per individual), so the
 /// interface dispatch is amortised and the generated loop calls the fitness method directly.
 /// It runs on several threads at once: implementations must be safe for concurrent reads.
 /// </remarks>
@@ -104,6 +109,17 @@ public interface IProblem<TGenome>
     /// </summary>
     void EvaluateConstraints(PopulationStorage population, Span<double> violations, int start, int end)
         => violations[start..end].Clear();
+
+    /// <summary>
+    /// What the engine calls: scores and, when <see cref="HasConstraints"/>, violations of individuals [<paramref name="start"/>,
+    /// <paramref name="end"/>). By default one pass for each; override it when one computation gives both. Generated problems
+    /// do that for their <see cref="EvaluateAttribute"/> method. Without constraints, <paramref name="violations"/> is left alone.
+    /// </summary>
+    void Evaluate(PopulationStorage population, Span<double> scores, Span<double> violations, int start, int end)
+    {
+        Evaluate(population, scores, start, end);
+        if (HasConstraints) EvaluateConstraints(population, violations, start, end);
+    }
 
     /// <summary>
     /// Repairs individuals [<paramref name="start"/>, <paramref name="end"/>) in place before they are evaluated.

@@ -20,6 +20,7 @@ public abstract class DemoPage<TGenome, TFrame> : RunPage
     private readonly NumericUpDown _population, _tournament, _mutationRate, _crossoverRate;
 
     private readonly ProgressChart _progress = new() { Height = 56 };
+    private Solution<TGenome>? _best; // of the last frame; a run that the user edits goes on from it
 
     private sealed record Stats(
         int Generation, double Fitness, double Mean, double Milliseconds, double BestFitness, bool BestIsFeasible, int Stagnant, TimeSpan Elapsed);
@@ -34,8 +35,7 @@ public abstract class DemoPage<TGenome, TFrame> : RunPage
     }
 
     /// <summary>Builds the problem from the current inputs (UI thread). It must not read controls afterwards.</summary>
-    /// <param name="warm">The user edited the problem during a run: start from the last best solution.</param>
-    protected abstract IProblem<TGenome> CreateProblem(bool warm);
+    protected abstract IProblem<TGenome> CreateProblem();
 
     /// <summary>Copies what is drawn out of the engine (engine thread).</summary>
     protected abstract TFrame Capture(GeneticAlgorithm<TGenome> ga);
@@ -60,7 +60,7 @@ public abstract class DemoPage<TGenome, TFrame> : RunPage
 
     protected sealed override Action<RunContext> Prepare(bool warm)
     {
-        var problem = CreateProblem(warm);
+        var problem = CreateProblem();
         int population = ReadInt(_population);
         var options = Configure(problem.CreateOptions() with
         {
@@ -72,12 +72,15 @@ public abstract class DemoPage<TGenome, TFrame> : RunPage
             MaxDegreeOfParallelism = EngineThreads,
         });
         _progress.Clear();
-        return run => Work(run, problem, options);
+        if (!warm) _best = null;
+        var start = _best;
+        return run => Work(run, problem, options, start);
     }
 
-    private void Work(RunContext run, IProblem<TGenome> problem, GaOptions options)
+    private void Work(RunContext run, IProblem<TGenome> problem, GaOptions options, Solution<TGenome>? start)
     {
         var ga = new GeneticAlgorithm<TGenome>(problem, options);
+        if (start is not null) ga.Inject(start.Genome, Math.Clamp(ga.PopulationSize / 20, 1, 10));
         var improvements = new List<Improvement>(); // since the last frame
         var elapsed = ga.Elapsed;
         double milliseconds = 0;
@@ -108,10 +111,12 @@ public abstract class DemoPage<TGenome, TFrame> : RunPage
         var stats = new Stats(ga.Generation, ga.GetFitness(ga.BestIndex), sum / ga.PopulationSize, milliseconds,
             ga.BestFitness, ga.BestIsFeasible, ga.StagnantGenerations, ga.Elapsed);
         var frame = Capture(ga);
+        var best = ga.SnapshotBest();
         Improvement[] improvements = [.. newImprovements];
         newImprovements.Clear();
         run.Post(() =>
         {
+            _best = best;
             Show(frame);
             Show(stats);
             _progress.Add(improvements, stats.Generation);

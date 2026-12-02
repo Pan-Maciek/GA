@@ -175,14 +175,55 @@ public enum Goal
 /// <summary>
 /// Marks a fitness method: an instance method returning <c>float</c> or <c>double</c>.
 /// <list type="bullet">
-/// <item>On a <see cref="ProblemAttribute"/> class it takes the genome as its only parameter.</item>
+/// <item>On a <see cref="ProblemAttribute"/> class it takes the genome, optionally followed by workspaces (see <see cref="WorkspaceAttribute"/>).</item>
 /// <item>On a <see cref="GenomeAttribute"/> struct it takes no parameters (shortcut for data-free problems).</item>
 /// </list>
+/// Or marks the fitness in the struct returned by an <see cref="EvaluateAttribute"/> method.
 /// </summary>
-[AttributeUsage(AttributeTargets.Method, Inherited = false)]
+[AttributeUsage(AttributeTargets.Method | AttributeTargets.Property | AttributeTargets.Field | AttributeTargets.Parameter, Inherited = false)]
 public sealed class FitnessAttribute(Goal goal = Goal.Maximize) : Attribute
 {
     public Goal Goal { get; } = goal;
+}
+
+/// <summary>
+/// Marks a method of a <see cref="ProblemAttribute"/> class that computes fitness and constraints in one go, instead of
+/// separate <see cref="FitnessAttribute"/> and <see cref="ConstraintAttribute"/> methods. It takes the genome (optionally
+/// followed by workspaces, see <see cref="WorkspaceAttribute"/>) and returns a struct, e.g.
+/// <code>
+/// public readonly record struct Walk([Fitness(Goal.Maximize)] double Distance, [Constraint] double Sliding);
+/// [Evaluate] public Walk Evaluate(Creature g) { ... }
+/// </code>
+/// </summary>
+/// <remarks>
+/// The struct has exactly one <c>[Fitness]</c> and any number of <c>[Constraint]</c> fields, properties or record
+/// parameters of type <c>float</c>, <c>double</c> or <c>int</c>. Each constraint follows the rules of
+/// <see cref="ConstraintAttribute"/> on its own: &lt;= 0 is satisfied. Other members are ignored. Separate
+/// <c>[Constraint]</c> methods for the same genome still count. Runs in parallel.
+/// </remarks>
+[AttributeUsage(AttributeTargets.Method, Inherited = false)]
+public sealed class EvaluateAttribute : Attribute;
+
+/// <summary>
+/// On a parameterless method of a <see cref="ProblemAttribute"/> class: creates a reusable object for evaluations, such as a
+/// buffer or a simulation. <see cref="FitnessAttribute"/>, <see cref="EvaluateAttribute"/>, <see cref="ConstraintAttribute"/>
+/// and <see cref="RepairAttribute"/> methods receive it as an extra parameter of exactly the returned type:
+/// <code>
+/// [Workspace] private float[] CreateCanvas() => new float[_width * _height];
+/// [Fitness] public double Similarity(Painting g, float[] canvas) { ... }
+/// </code>
+/// When several methods return the same type, the parameter names one: <c>[Workspace(nameof(CreateCanvas))] float[] canvas</c>.
+/// </summary>
+/// <remarks>
+/// The method is called once per thread and problem instance, when first needed; the result must be a class, array or other
+/// reference type. The object belongs to the thread during the call and keeps its content from the previous individual, so
+/// reset what you read. Don't rely on that content: results would depend on the threads. Workspaces are not disposed.
+/// </remarks>
+/// <param name="name">On a method: its name for parameters, if not the method name. On a parameter: the wanted workspace.</param>
+[AttributeUsage(AttributeTargets.Method | AttributeTargets.Parameter, Inherited = false)]
+public sealed class WorkspaceAttribute(string? name = null) : Attribute
+{
+    public string? Name { get; } = name;
 }
 
 /// <summary>
@@ -198,8 +239,9 @@ public sealed class FitnessAttribute(Goal goal = Goal.Maximize) : Attribute
 /// Selection follows Deb's feasibility rules: a feasible genome beats an infeasible one, two infeasible
 /// genomes are ranked by total violation, and two feasible genomes by fitness. No penalty weight is needed.
 /// </para>
+/// <para>It also marks the violations in the struct returned by an <see cref="EvaluateAttribute"/> method.</para>
 /// </remarks>
-[AttributeUsage(AttributeTargets.Method, Inherited = false)]
+[AttributeUsage(AttributeTargets.Method | AttributeTargets.Property | AttributeTargets.Field | AttributeTargets.Parameter, Inherited = false)]
 public sealed class ConstraintAttribute : Attribute;
 
 /// <summary>

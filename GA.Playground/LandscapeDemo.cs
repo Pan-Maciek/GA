@@ -125,7 +125,7 @@ public sealed class LandscapePage : DemoPage<Spot, SpotsFrame>
         Build(Group("Population", _view), "Every dot is an individual looking for the lowest (darkest) point; the global minima are circled. Try other tournament sizes and mutation rates.");
     }
 
-    protected override IProblem<Spot> CreateProblem(bool warm) => new LandscapeProblem(_view.Landscape);
+    protected override IProblem<Spot> CreateProblem() => new LandscapeProblem(_view.Landscape);
 
     protected override SpotsFrame Capture(GeneticAlgorithm<Spot> ga) => CaptureSpots(ga);
 

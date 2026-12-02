@@ -31,19 +31,12 @@ public sealed partial class RocketProblem
 
     private readonly Rect[] _walls;
     private readonly Vector2 _target;
-    private readonly Vector2[]? _start;
     private readonly float[] _distances = new float[Cells * Cells]; // way around the walls to the target
 
-    public RocketProblem(Rect[] walls, Vector2 target, Vector2[]? start)
+    public RocketProblem(Rect[] walls, Vector2 target)
     {
-        (_walls, _target, _start) = (walls, target, start);
+        (_walls, _target) = (walls, target);
         MeasureDistances();
-    }
-
-    [Initialize]
-    public void PreviousBest(FlightPlan g, int index)
-    {
-        if (index < 10) _start?.CopyTo(g.Plan);
     }
 
     /// <summary>Below 1: hit the target, the sooner the better. Above 1: how far away the closest point of the flight was.</summary>
@@ -119,7 +112,7 @@ public sealed partial class RocketProblem
 }
 
 /// <summary>The flights of one generation. Path 0 is the best ever.</summary>
-public sealed record FlightFrame(int Generation, Vector2[][] Paths, bool[] Hits, Vector2[] BestPlan);
+public sealed record FlightFrame(int Generation, Vector2[][] Paths, bool[] Hits);
 
 /// <summary>Replays the flights of a generation in a loop, then goes on with the newest one.</summary>
 public sealed class RocketView : UnitCanvas
@@ -254,7 +247,6 @@ public sealed class RocketPage : DemoPage<FlightPlan, FlightFrame>
     private const int MaxShown = 100;
 
     private readonly RocketView _view = new();
-    private Vector2[]? _lastPlan;
 
     public RocketPage() : base(new EngineDefaults(Population: 200, Tournament: 3, MutationRate: 0.05, GenerationsPerSecond: 10))
     {
@@ -265,10 +257,10 @@ public sealed class RocketPage : DemoPage<FlightPlan, FlightFrame>
         Build(Group("Flights", _view), "Click to move the target, drag to build a wall, right-click a wall to remove it. Fitness below 1 means the target was hit; the smaller, the sooner.");
     }
 
-    protected override IProblem<FlightPlan> CreateProblem(bool warm)
+    protected override IProblem<FlightPlan> CreateProblem()
     {
         _view.Reset();
-        return new RocketProblem([.. _view.Walls], _view.Target, warm ? _lastPlan : null);
+        return new RocketProblem([.. _view.Walls], _view.Target);
     }
 
     protected override FlightFrame Capture(GeneticAlgorithm<FlightPlan> ga)
@@ -286,12 +278,8 @@ public sealed class RocketPage : DemoPage<FlightPlan, FlightFrame>
             paths[i] = buffer[..steps];
             hits[i] = hit;
         }
-        return new FlightFrame(ga.Generation, paths, hits, ga.Best.Plan.ToArray());
+        return new FlightFrame(ga.Generation, paths, hits);
     }
 
-    protected override void Show(FlightFrame frame)
-    {
-        _lastPlan = frame.BestPlan;
-        _view.Show(frame);
-    }
+    protected override void Show(FlightFrame frame) => _view.Show(frame);
 }

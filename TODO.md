@@ -98,6 +98,20 @@ One implementing agent at a time: every item touches the parser, layout and emit
   genome, an exception to the "same generated code" rule.
 - [x] **35. `GaOptions.MutateDuplicates`**, off by default: better on permutations and bits, worse on real genes.
 - [x] **37. `CopyTo`.** Generated for every genome: one block copy of the record. `CopyTo` is now a reserved name (GA018).
+
+## Learned from the samples
+
+- [x] **38. `[InlineArray]` structs** as gene items and fields of them.
+- [x] **39. `Inject` and `Replace`** on the engine: island migration and warm starts with right scores. Seeding in the constructor
+  was left out: evaluating a few random individuals for nothing is cheap.
+- [x] **40. `[Evaluate]`**: fitness and constraints from one call, as a struct with `[Fitness]` and `[Constraint]` members. `[Objective]` and
+  `[Descriptor]` members are meant for multi-objective and multi-modal engines later. Id GA052.
+- [x] **41. `[Workspace]`**: reusable objects per thread and problem, injected by type, or by name when ambiguous. Id GA053.
+- [ ] **42. Operators on struct items and on the problem instance.** Discussed later.
+- [ ] **43. Small additions:** population statistics, `IsBetter`, `WorstIndex`, a non-generic engine interface. Discussed later.
+
+## Waiting
+
 - [ ] **36. Subset genes** (k of n distinct items). Waiting for a decision.
 
 ## Later

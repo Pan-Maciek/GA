@@ -262,7 +262,7 @@ public sealed class RacePage : RunPage
         });
 
     private static ILaneEngine CreateTourEngine(Lane lane, Point[] cities, Func<GaOptions, GaOptions> configure) =>
-        new LaneEngine<CityTour>(new CityTourProblem(cities, twoOpt: false, start: null), configure, ga =>
+        new LaneEngine<CityTour>(new CityTourProblem(cities, twoOpt: false), configure, ga =>
         {
             var tour = new int[cities.Length];
             ga.Best.CopyTour(tour.Length, tour);

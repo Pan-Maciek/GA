@@ -112,13 +112,32 @@ internal sealed record StubModel(string Name, AccessorsModel Accessors, string R
 /// A [Fitness] method. On a genome (shortcut) <see cref="GenomeType"/> is null; on a problem it is the
 /// fully qualified genome type taken from the method's single parameter.
 /// </summary>
-internal sealed record FitnessModel(string MethodName, string? GenomeType, string ArgumentPrefix, bool Minimize);
+/// <param name="FitnessMember">For an [Evaluate] method: the member of the returned struct that is the fitness; null for [Fitness].</param>
+/// <param name="ConstraintMembers">For an [Evaluate] method: the members of the returned struct that are violations.</param>
+internal sealed record FitnessModel(
+    string MethodName, string? GenomeType, string ArgumentPrefix, bool Minimize, ExtraArguments Extra = default,
+    string? FitnessMember = null, EquatableArray<string> ConstraintMembers = default);
+
+/// <summary>What a problem method takes after the genome.</summary>
+/// <param name="Text">The arguments with a leading comma, e.g. <c>, workspace_CreateBody, ref rng</c>.</param>
+/// <param name="Workspaces">Names of the [Workspace] methods whose objects are passed.</param>
+internal readonly record struct ExtraArguments(string Text, EquatableArray<string> Workspaces, bool TakesRng);
+
+/// <summary>A [Workspace] method: <see cref="Type"/> is the fully qualified type of the objects it creates.</summary>
+internal sealed record WorkspaceModel(string MethodName, string Type)
+{
+    /// <summary>The local of a generated loop that holds the thread's object.</summary>
+    public static string Local(string methodName) => "workspace_" + methodName;
+
+    /// <summary>The generated property that returns the thread's object.</summary>
+    public static string Property(string methodName) => "__Workspace_" + methodName;
+}
 
 /// <summary>A [Constraint] method of a problem, returning the violation of <see cref="GenomeType"/>.</summary>
-internal sealed record ConstraintModel(string MethodName, string GenomeType, string ArgumentPrefix);
+internal sealed record ConstraintModel(string MethodName, string GenomeType, string ArgumentPrefix, ExtraArguments Extra);
 
-/// <summary>A [Repair] method of a problem; <see cref="TakesRng"/> when it has a second <c>ref Rng</c> parameter.</summary>
-internal sealed record RepairModel(string MethodName, string GenomeType, string ArgumentPrefix, bool TakesRng);
+/// <summary>A [Repair] method of a problem.</summary>
+internal sealed record RepairModel(string MethodName, string GenomeType, string ArgumentPrefix, ExtraArguments Extra);
 
 /// <summary>An [Initialize] method of a problem; takes an <c>int index</c> and/or a <c>ref Rng</c> after the genome.</summary>
 internal sealed record InitializeModel(string MethodName, string GenomeType, string ArgumentPrefix, bool TakesIndex, bool TakesRng);
@@ -136,6 +155,7 @@ internal sealed record ProblemModel(
     EquatableArray<ConstraintModel> Constraints,
     EquatableArray<RepairModel> Repairs,
     EquatableArray<InitializeModel> Initializers,
+    EquatableArray<WorkspaceModel> Workspaces, // the ones that are used
     EquatableArray<DiagnosticInfo> Diagnostics);
 
 internal sealed record ContainingTypeModel(string Keyword, string Name);

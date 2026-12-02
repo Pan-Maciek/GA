@@ -36,18 +36,17 @@ public readonly ref partial struct BoxCar
 
 /// <summary>Drive as far as possible along a track that gets rougher, without exceeding the weight limit.</summary>
 [Problem]
-public sealed partial class BoxCarProblem(Ground track, float maxMass, Solution<BoxCar>? start)
+public sealed partial class BoxCarProblem(Ground track, float maxMass)
 {
     public const float FinishLine = 200;
 
     private const float Seconds = 60, AreaDensity = 8, WheelDensity = 14; // kg per m²
     private const int Center = BoxCar.Corners;
 
-    [ThreadStatic] private static SoftBody? _body;
-
     [Options]
     public GaOptions Options(GaOptions defaults) => defaults with { SkipUnchangedChildren = true }; // the simulation is slow
 
+    [Workspace]
     public static SoftBody CreateBody() => new(BoxCar.Corners + 1, 4 * BoxCar.Corners);
 
     /// <summary>Flat at the start, then hills whose height grows, with small bumps on top.</summary>
@@ -64,13 +63,6 @@ public sealed partial class BoxCarProblem(Ground track, float maxMass, Solution<
             heights[i] = (float)(roughness * waves.Sum(w => w.Height * Math.Sin(2 * Math.PI * x / w.Length + w.Phase)));
         }
         return new Ground(heights, spacing);
-    }
-
-    /// <summary>On a new track, some copies of the old best car take part.</summary>
-    [Initialize]
-    public void PreviousBest(BoxCar g, int index)
-    {
-        if (start is not null && index < 5) start.Genome.CopyTo(g);
     }
 
     /// <summary>Two wheels don't fit on one corner: the later one moves on to the next free corner.</summary>
@@ -98,9 +90,8 @@ public sealed partial class BoxCarProblem(Ground track, float maxMass, Solution<
 
     /// <summary>The distance in metres; cars that reach the finish line also get a metre for every second they have left.</summary>
     [Fitness]
-    public double Distance(BoxCar g)
+    public double Distance(BoxCar g, SoftBody body)
     {
-        var body = _body ??= CreateBody();
         Build(g, body);
         body.RunToEnd();
         return body.Distance + (body.Distance >= body.FinishLine ? Seconds - body.Time : 0);
@@ -159,9 +150,7 @@ public sealed partial class BoxCarProblem(Ground track, float maxMass, Solution<
     private const float Stiffness = 5000, Damping = 15;
 }
 
-public sealed record CarFrame(ArenaFrame Arena, Solution<BoxCar> Best);
-
-public sealed class BoxCarPage : DemoPage<BoxCar, CarFrame>
+public sealed class BoxCarPage : DemoPage<BoxCar, ArenaFrame>
 {
     private static readonly IBrush BodyBrush = new SolidColorBrush(Color.Parse("#257DE0"), 0.5);
     private static readonly IPen BodyPen = new Pen(new SolidColorBrush(Color.Parse("#2370CD")), 2, lineJoin: PenLineJoin.Round);
@@ -171,7 +160,6 @@ public sealed class BoxCarPage : DemoPage<BoxCar, CarFrame>
     private readonly Arena _arena = new(Draw, 11);
     private readonly NumericUpDown _maxMass;
     private Ground _track = BoxCarProblem.CreateTrack(1);
-    private Solution<BoxCar>? _best;
 
     public BoxCarPage() : base(new EngineDefaults(Population: 100, Tournament: 3, MutationRate: 0.06, GenerationsPerSecond: 10))
     {
@@ -184,28 +172,24 @@ public sealed class BoxCarPage : DemoPage<BoxCar, CarFrame>
         Build(Group("Race", _arena), "Fitness is the distance in metres, up to the green finish line at 200 m, plus a bonus for speed. A car that gets stuck for 3 s is out. A new track during a run starts with the best car so far.");
     }
 
-    protected override IProblem<BoxCar> CreateProblem(bool warm)
+    protected override IProblem<BoxCar> CreateProblem()
     {
         _arena.Reset();
-        return new BoxCarProblem(_track, (float)Read(_maxMass), warm ? _best : null);
+        return new BoxCarProblem(_track, (float)Read(_maxMass));
     }
 
-    protected override CarFrame Capture(GeneticAlgorithm<BoxCar> ga)
+    protected override ArenaFrame Capture(GeneticAlgorithm<BoxCar> ga)
     {
         var problem = (BoxCarProblem)ga.Problem;
-        return new CarFrame(Arena.Capture(ga, g =>
+        return Arena.Capture(ga, g =>
         {
             var body = BoxCarProblem.CreateBody();
             problem.Build(g, body);
             return body;
-        }), ga.SnapshotBest());
+        });
     }
 
-    protected override void Show(CarFrame frame)
-    {
-        _best = frame.Best;
-        _arena.Show(frame.Arena);
-    }
+    protected override void Show(ArenaFrame frame) => _arena.Show(frame);
 
     private static void Draw(DrawingContext context, SoftBody body, Func<Vector2, Point> toScreen, double scale)
     {

@@ -31,11 +31,18 @@ public readonly ref partial struct Creature
     [Gene(Length = LinkCount)] public partial GenomeSpan<Link> Links { get; }
 }
 
+/// <summary>
+/// Walking means that feet stay where they are put down, and that one of them is on the ground most of the time. Both
+/// limits are fractions, so their violations can be added.
+/// </summary>
+public readonly record struct WalkResult([Fitness] double Distance, [Constraint] double Sliding, [Constraint] double Airborne);
+
 /// <summary>Get as far to the right as possible in the given time, or until the head (joint 0) touches the ground.</summary>
 [Problem]
 public sealed partial class WalkingProblem(float gravity, float seconds, float maxSliding, float maxAirborne)
 {
-    [ThreadStatic] private static SoftBody? _body;
+    [Workspace]
+    public static SoftBody CreateBody() => new(Creature.JointCount, Creature.LinkCount);
 
     [Options]
     public GaOptions Options(GaOptions defaults) => defaults with { SkipUnchangedChildren = true }; // the simulation is slow
@@ -68,28 +75,15 @@ public sealed partial class WalkingProblem(float gravity, float seconds, float m
         return connected;
     }
 
-    [Fitness]
-    public double Distance(Creature g) => Simulate(g).Distance;
-
-    /// <summary>
-    /// Walking means that feet stay where they are put down, and that one of them is on the ground most of the time. Both
-    /// limits are fractions, so their violations can be added. They share one simulation, the fitness needs another one.
-    /// </summary>
-    [Constraint]
-    public double Gait(Creature g)
+    [Evaluate]
+    public WalkResult Evaluate(Creature g, SoftBody body)
     {
-        var body = Simulate(g);
-        double sliding = body.Sliding / Math.Max(1, body.Distance) - maxSliding;
-        double airborne = body.Airborne / Math.Max(1, body.Time) - maxAirborne;
-        return Math.Max(0, sliding) + Math.Max(0, airborne);
-    }
-
-    private SoftBody Simulate(Creature g)
-    {
-        var body = _body ??= new SoftBody(Creature.JointCount, Creature.LinkCount);
         Build(g, body);
         body.RunToEnd();
-        return body;
+        return new(
+            Distance: body.Distance,
+            Sliding: body.Sliding / Math.Max(1, body.Distance) - maxSliding,
+            Airborne: body.Airborne / Math.Max(1, body.Time) - maxAirborne);
     }
 
     public void Build(Creature g, SoftBody body)
@@ -129,7 +123,7 @@ public sealed class CreaturePage : DemoPage<Creature, ArenaFrame>
         Build(Group("Race", _arena), "Creatures of joints, grey bones and red muscles that swing to a common beat. The yellow head must not touch the ground. Fitness is the distance in metres; a run is only feasible within the limits for sliding and airborne time. Try the gravity of the moon (1.6).");
     }
 
-    protected override IProblem<Creature> CreateProblem(bool warm)
+    protected override IProblem<Creature> CreateProblem()
     {
         _arena.Reset();
         return new WalkingProblem((float)Read(_gravity), (float)Read(_seconds), (float)Read(_sliding) / 100, (float)Read(_airborne) / 100);
@@ -140,7 +134,7 @@ public sealed class CreaturePage : DemoPage<Creature, ArenaFrame>
         var problem = (WalkingProblem)ga.Problem;
         return Arena.Capture(ga, g =>
         {
-            var body = new SoftBody(Creature.JointCount, Creature.LinkCount);
+            var body = WalkingProblem.CreateBody();
             problem.Build(g, body);
             return body;
         });

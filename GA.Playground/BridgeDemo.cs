@@ -22,9 +22,14 @@ public readonly ref partial struct Bridge
     [Gene(Length = FreeJoints), Domain(-1.4, 1.4)] public partial Span<float> Lift { get; } // of the joints above the road, in metres
 }
 
+/// <param name="Mass">Tonnes of steel, with 50 kg per beam for its connections.</param>
+/// <param name="Strength">Order of magnitude by which the most loaded beam is overloaded.</param>
+/// <param name="Stiffness">Order of magnitude by which the bridge sags too much. A bridge that isn't rigid collapses, which is a huge number.</param>
+public readonly record struct BridgeResult([Fitness(Goal.Minimize)] double Mass, [Constraint] double Strength, [Constraint] double Stiffness);
+
 /// <summary>The lightest bridge that carries its load: steel, 32 m long, held at both ends of the road.</summary>
 [Problem]
-public sealed partial class BridgeProblem(double[] loads, Solution<Bridge>? start)
+public sealed partial class BridgeProblem(double[] loads)
 {
     public const int Columns = 9, Rows = 3, Joints = Columns * Rows;
     public const double PanelLength = 4, Span = PanelLength * (Columns - 1);
@@ -67,13 +72,6 @@ public sealed partial class BridgeProblem(double[] loads, Solution<Bridge>? star
     [Options]
     public GaOptions Options(GaOptions defaults) => defaults with { MutateDuplicates = true };
 
-    /// <summary>After the load was edited, some copies of the old best bridge take part.</summary>
-    [Initialize]
-    public void PreviousBest(Bridge g, int index)
-    {
-        if (start is not null && index < 10) start.Genome.CopyTo(g);
-    }
-
     public static bool Exists(Bridge g, int beam) => AllBeams[beam].Road || g.Present[AllBeams[beam].Gene];
 
     public static double Area(Section section) => section switch { Section.Light => 20e-4, Section.Medium => 50e-4, _ => 120e-4 };
@@ -93,37 +91,20 @@ public sealed partial class BridgeProblem(double[] loads, Solution<Bridge>? star
         return (dx / length, dy / length, length);
     }
 
-    /// <summary>Tonnes of steel, with 50 kg per beam for its connections.</summary>
-    [Fitness(Goal.Minimize)]
-    public double Mass(Bridge g)
-    {
-        double mass = 0;
-        for (int i = 0; i < AllBeams.Length; i++)
-            if (Exists(g, i)) mass += Direction(g, i).Length * Area(g.Sections[AllBeams[i].Gene]) * Density + Connection;
-        return mass / 1000;
-    }
-
-    /// <summary>By which fraction the most loaded beam is overloaded.</summary>
-    [Constraint]
-    public double Strength(Bridge g)
+    [Evaluate]
+    public BridgeResult Evaluate(Bridge g)
     {
         Span<double> displacement = stackalloc double[Unknowns];
         Solve(g, displacement);
-        double worst = 0;
+        double mass = 0, utilization = 1e-9, sag = 1e-9;
         for (int i = 0; i < AllBeams.Length; i++)
-            if (Exists(g, i)) worst = Math.Max(worst, Math.Abs(Utilization(g, i, displacement)));
-        return Math.Log10(Math.Max(worst, 1e-9));
-    }
-
-    /// <summary>Order of magnitude by which the bridge sags too much. A bridge that isn't rigid collapses, which is a huge number.</summary>
-    [Constraint]
-    public double Stiffness(Bridge g)
-    {
-        Span<double> displacement = stackalloc double[Unknowns];
-        Solve(g, displacement);
-        double worst = 1e-9;
-        for (int column = 0; column < Columns; column++) worst = Math.Max(worst, Math.Abs(displacement[2 * column * Rows + 1]));
-        return Math.Log10(worst / MaxDeflection);
+        {
+            if (!Exists(g, i)) continue;
+            mass += Direction(g, i).Length * Area(g.Sections[AllBeams[i].Gene]) * Density + Connection;
+            utilization = Math.Max(utilization, Math.Abs(Utilization(g, i, displacement)));
+        }
+        for (int column = 0; column < Columns; column++) sag = Math.Max(sag, Math.Abs(displacement[2 * column * Rows + 1]));
+        return new(mass / 1000, Math.Log10(utilization), Math.Log10(sag / MaxDeflection));
     }
 
     /// <summary>Force in a beam as a fraction of what it can carry; negative under compression, where long thin beams buckle.</summary>
@@ -192,7 +173,7 @@ public sealed partial class BridgeProblem(double[] loads, Solution<Bridge>? star
 /// <summary>A beam to draw, with the positions of its ends under load.</summary>
 public readonly record struct BeamShape(Point A, Point B, Section Section, double Utilization);
 
-public sealed record BridgeFrame(BeamShape[] Beams, Solution<Bridge> Best);
+public sealed record BridgeFrame(BeamShape[] Beams);
 
 public sealed class BridgeView : Control
 {
@@ -268,8 +249,7 @@ public sealed class BridgePage : DemoPage<Bridge, BridgeFrame>
         Build(Group("Bridge", _view), "Click below the road to change a load, also during a run. Fitness is the mass in tonnes. No beam may be overloaded or buckle, and the road may sag by 1% of the span.");
     }
 
-    protected override IProblem<Bridge> CreateProblem(bool warm) =>
-        new BridgeProblem([.. _view.Loads], warm ? _view.Frame?.Best : null);
+    protected override IProblem<Bridge> CreateProblem() => new BridgeProblem([.. _view.Loads]);
 
     protected override BridgeFrame Capture(GeneticAlgorithm<Bridge> ga)
     {
@@ -284,7 +264,7 @@ public sealed class BridgePage : DemoPage<Bridge, BridgeFrame>
             beams.Add(new BeamShape(Moved(best, a, displacement), Moved(best, b, displacement), best.Sections[gene],
                 BridgeProblem.Utilization(best, i, displacement)));
         }
-        return new BridgeFrame([.. beams], ga.SnapshotBest());
+        return new BridgeFrame([.. beams]);
     }
 
     /// <summary>A collapsing bridge would leave the screen, so the visible part is limited.</summary>

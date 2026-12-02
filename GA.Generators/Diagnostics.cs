@@ -73,11 +73,11 @@ internal static class Diagnostics
 
     public static readonly DiagnosticDescriptor MissingFitness = Error(
         "GA014", "Problem has no fitness method",
-        "Problem '{0}' must declare at least one [Fitness] method taking a genome, e.g. 'float Error(MyGenome genome)'");
+        "Problem '{0}' must declare at least one [Fitness] or [Evaluate] method taking a genome, e.g. 'float Error(MyGenome genome)'");
 
     public static readonly DiagnosticDescriptor MultipleFitness = Error(
         "GA015", "Multiple fitness methods for one genome",
-        "'{0}' declares more than one [Fitness] method for genome '{1}'");
+        "'{0}' declares more than one [Fitness] or [Evaluate] method for genome '{1}'");
 
     public static readonly DiagnosticDescriptor InvalidFitnessSignature = Error(
         "GA016", "Invalid fitness method signature",
@@ -93,7 +93,7 @@ internal static class Diagnostics
 
     public static readonly DiagnosticDescriptor FitnessParameterNotGenome = Error(
         "GA022", "Fitness parameter is not a genome",
-        "Fitness method '{0}' must take a single parameter whose type is marked with [Genome]");
+        "Fitness method '{0}' must take a single parameter whose type is marked with [Genome], optionally followed by objects that a [Workspace] method of the problem returns");
 
     public static readonly DiagnosticDescriptor FitnessOnGenomeWithParameters = Error(
         "GA023", "Genome fitness cannot take parameters",
@@ -109,7 +109,7 @@ internal static class Diagnostics
 
     public static readonly DiagnosticDescriptor OptionsTargetNotEvaluated = Error(
         "GA026", "Options target is not evaluated by the problem",
-        "Options method '{0}' targets '{1}', but problem '{2}' has no [Fitness] method for that genome");
+        "Options method '{0}' targets '{1}', but problem '{2}' has no [Fitness] or [Evaluate] method for that genome");
 
     public static readonly DiagnosticDescriptor UnusedGenomeOptions = Warning(
         "GA027", "Genome options are unused",
@@ -161,7 +161,7 @@ internal static class Diagnostics
 
     public static readonly DiagnosticDescriptor ConstraintTargetNotEvaluated = Error(
         "GA036", "Constraint, repair or initialize target is not evaluated by the problem",
-        "{0} method '{1}' takes '{2}', but problem '{3}' has no [Fitness] method for that genome");
+        "{0} method '{1}' takes '{2}', but problem '{3}' has no [Fitness] or [Evaluate] method for that genome");
 
     public static readonly DiagnosticDescriptor MultipleRepairs = Error(
         "GA037", "Multiple repair or initialize methods for one genome",
@@ -190,6 +190,14 @@ internal static class Diagnostics
     public static readonly DiagnosticDescriptor InvalidStructGene = Error(
         "GA049", "Invalid struct gene",
         "Struct gene '{0}': {1}");
+
+    public static readonly DiagnosticDescriptor InvalidEvaluate = Error(
+        "GA052", "Invalid evaluate method",
+        "Evaluate method '{0}' {1}");
+
+    public static readonly DiagnosticDescriptor InvalidWorkspace = Error(
+        "GA053", "Invalid workspace",
+        "Workspace {0}");
 
     public static readonly DiagnosticDescriptor InvalidBoolGene = Error(
         "GA048", "Invalid bool gene",

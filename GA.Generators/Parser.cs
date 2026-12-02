@@ -28,6 +28,8 @@ internal static class Parser
     private const string ConstraintAttribute = "GA.ConstraintAttribute";
     private const string RepairAttribute = "GA.RepairAttribute";
     private const string InitializeAttribute = "GA.InitializeAttribute";
+    private const string EvaluateAttribute = "GA.EvaluateAttribute";
+    private const string WorkspaceAttribute = "GA.WorkspaceAttribute";
     private const string RngType = "GA.Rng";
     private const string GaOptionsType = "GA.GaOptions";
     private const string StructLayoutAttribute = "System.Runtime.InteropServices.StructLayoutAttribute";
@@ -44,6 +46,9 @@ internal static class Parser
 
     private static readonly (string Attribute, string Label)[] ProblemOnlyAttributes =
         [(ConstraintAttribute, "Constraint"), (RepairAttribute, "Repair"), (InitializeAttribute, "Initialize")];
+
+    private static readonly (string Attribute, string Label)[] NotOnGenomeAttributes =
+        [.. ProblemOnlyAttributes, (EvaluateAttribute, "Evaluate"), (WorkspaceAttribute, "Workspace")];
 
     // DefaultParameter only applies while an argument is erroneous: Roslyn fills in omitted optional arguments.
     private static readonly Dictionary<string, (OpKind Kind, bool IsMutation, double DefaultParameter)> Operators = new()
@@ -187,9 +192,10 @@ internal static class Parser
                     optionsMethods.Add(method);
                     break;
             }
+            ReportFitnessNotOnMethod(member, diagnostics);
             if (member is IMethodSymbol m)
             {
-                foreach (var (attribute, label) in ProblemOnlyAttributes)
+                foreach (var (attribute, label) in NotOnGenomeAttributes)
                     if (HasAttribute(m, attribute))
                         Report(diagnostics, Diagnostics.ConstraintOnGenome, LocationInfo.Of(m), label, m.Name, symbol.Name);
             }
@@ -254,7 +260,7 @@ internal static class Parser
         var containing = ContainingTypes(symbol, location, diagnostics, ref fatal, ct);
         if (fatal)
             return new ProblemModel(ns, containing, symbol.Name, hintName, Array.Empty<FitnessModel>(), Array.Empty<OptionsModel>(),
-                Array.Empty<ConstraintModel>(), Array.Empty<RepairModel>(), Array.Empty<InitializeModel>(), diagnostics);
+                Array.Empty<ConstraintModel>(), Array.Empty<RepairModel>(), Array.Empty<InitializeModel>(), Array.Empty<WorkspaceModel>(), diagnostics);
 
         if (!symbol.IsSealed)
             Report(diagnostics, Diagnostics.ProblemShouldBeSealed, location, symbol.Name);
@@ -265,14 +271,19 @@ internal static class Parser
         var genomeMethods = new List<IMethodSymbol>(); // [Constraint], [Repair] and [Initialize]
         // Every genome with a [Fitness] method, valid or not: GA036 is only reported for genomes with none.
         var evaluated = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
-        foreach (var method in symbol.GetMembers().OfType<IMethodSymbol>())
+        var workspaces = new List<Workspace>();
+        foreach (var member in symbol.GetMembers())
         {
             ct.ThrowIfCancellationRequested();
-            if (HasAttribute(method, FitnessAttribute))
+            if (!member.IsImplicitlyDeclared) ReportFitnessNotOnMethod(member, diagnostics);
+            if (member is not IMethodSymbol method) continue;
+            if (HasAttribute(method, FitnessAttribute) || HasAttribute(method, EvaluateAttribute))
             {
                 fitnessMethods.Add(method);
-                if (method.Parameters.Length == 1) evaluated.Add(method.Parameters[0].Type);
+                if (method.Parameters.Length >= 1) evaluated.Add(method.Parameters[0].Type);
             }
+            if (GetAttribute(method, WorkspaceAttribute) is { } workspace && ParseWorkspace(method, workspace, workspaces, diagnostics) is { } parsed)
+                workspaces.Add(parsed);
             if (HasAttribute(method, OptionsAttribute)) optionsMethods.Add(method);
             if (HasAttribute(method, ConstraintAttribute) || HasAttribute(method, RepairAttribute) || HasAttribute(method, InitializeAttribute)) genomeMethods.Add(method);
         }
@@ -280,7 +291,9 @@ internal static class Parser
         var fitness = new List<FitnessModel>();
         foreach (var method in fitnessMethods)
         {
-            var model = ParseFitness(symbol, method, onProblem: true, diagnostics);
+            var model = HasAttribute(method, EvaluateAttribute)
+                ? ParseEvaluate(symbol, method, workspaces, context.SemanticModel.Compilation, diagnostics)
+                : ParseFitness(symbol, method, onProblem: true, diagnostics, workspaces);
             if (model is null) continue;
             if (fitness.Any(f => f.GenomeType == model.GenomeType))
             {
@@ -327,7 +340,7 @@ internal static class Parser
             }
             string label = labels[0];
             bool isConstraint = label == "Constraint", isRepair = label == "Repair";
-            var genome = ParseGenomeMethod(symbol, method, label, diagnostics, out string prefix, out bool takesIndex, out bool takesRng);
+            var genome = ParseGenomeMethod(symbol, method, label, workspaces, diagnostics, out string prefix, out bool takesIndex, out bool takesRng, out var extra);
             if (genome is null) continue;
             if (fitness.All(f => f.GenomeType != genome))
             {
@@ -338,7 +351,7 @@ internal static class Parser
             }
             if (isConstraint)
             {
-                constraints.Add(new ConstraintModel(method.Name, genome, prefix));
+                constraints.Add(new ConstraintModel(method.Name, genome, prefix, extra));
             }
             else if (isRepair ? repairs.Any(r => r.GenomeType == genome) : initializers.Any(r => r.GenomeType == genome))
             {
@@ -346,7 +359,7 @@ internal static class Parser
             }
             else if (isRepair)
             {
-                repairs.Add(new RepairModel(method.Name, genome, prefix, takesRng));
+                repairs.Add(new RepairModel(method.Name, genome, prefix, extra));
             }
             else
             {
@@ -354,19 +367,191 @@ internal static class Parser
             }
         }
 
-        return new ProblemModel(ns, containing, symbol.Name, hintName, fitness, options, constraints, repairs, initializers, diagnostics);
+        var used = new HashSet<string>(fitness.SelectMany(f => f.Extra.Workspaces).Concat(constraints.SelectMany(c => c.Extra.Workspaces)).Concat(repairs.SelectMany(x => x.Extra.Workspaces)));
+        var workspaceModels = workspaces.Where(x => used.Contains(x.Method.Name))
+            .Select(x => new WorkspaceModel(x.Method.Name, x.Method.ReturnType.ToDisplayString(NullableFormat))).ToList();
+        return new ProblemModel(ns, containing, symbol.Name, hintName, fitness, options, constraints, repairs, initializers, workspaceModels, diagnostics);
     }
 
+    private static readonly SymbolDisplayFormat NullableFormat =
+        SymbolDisplayFormat.FullyQualifiedFormat.AddMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
+
+    /// <summary>[Fitness] and [Constraint] are also allowed on members of the struct an [Evaluate] method returns, but not on those of a genome or problem.</summary>
+    private static void ReportFitnessNotOnMethod(ISymbol member, List<DiagnosticInfo> diagnostics)
+    {
+        if (member is not (IPropertySymbol or IFieldSymbol)) return;
+        const string reason = "must be a method; only the struct that an [Evaluate] method returns has such fields and properties";
+        if (HasAttribute(member, FitnessAttribute))
+            Report(diagnostics, Diagnostics.InvalidFitnessSignature, LocationInfo.Of(member), member.Name, reason);
+        if (HasAttribute(member, ConstraintAttribute))
+            Report(diagnostics, Diagnostics.InvalidConstraintOrRepair, LocationInfo.Of(member), "Constraint", member.Name, reason);
+    }
+
+    // ---- workspaces ---------------------------------------------------------------------------
+
+    /// <summary>A valid [Workspace] method and the name parameters can ask for.</summary>
+    private sealed record Workspace(IMethodSymbol Method, string Name);
+
+    private static Workspace? ParseWorkspace(IMethodSymbol method, AttributeData attribute, List<Workspace> others, List<DiagnosticInfo> diagnostics)
+    {
+        int errorsBefore = CountErrors(diagnostics);
+        void Invalid(string reason) => Report(diagnostics, Diagnostics.InvalidWorkspace, LocationInfo.Of(method), $"method '{method.Name}' {reason}");
+
+        if (method.Parameters.Length > 0) Invalid("cannot take parameters");
+        if (method.IsGenericMethod) Invalid("cannot be generic");
+        if (method.ReturnsByRef || method.ReturnsByRefReadonly || !method.ReturnType.IsReferenceType)
+            Invalid("must return a class, array or other reference type, so that changes to it are kept");
+        string name = WorkspaceName(attribute) ?? method.Name;
+        if (others.FirstOrDefault(o => o.Name == name) is { } same)
+            Invalid($"has the same name '{name}' as '{same.Method.Name}'");
+        return CountErrors(diagnostics) > errorsBefore ? null : new Workspace(method, name);
+    }
+
+    private static string? WorkspaceName(AttributeData attribute) =>
+        attribute.ConstructorArguments.Length == 1 && TryGet(attribute.ConstructorArguments[0], out string name) ? name : null;
+
     /// <summary>
-    /// Validates a [Constraint] (<c>float|double Name(TGenome g)</c>), [Repair] (<c>void Name(TGenome g[, ref Rng rng])</c>) or
+    /// Resolves the parameters after the genome: workspaces by type, or by the name in their [Workspace] attribute, and
+    /// optionally a <c>ref Rng</c>. Wrong workspaces are reported as GA053; false when a parameter is something else entirely.
+    /// </summary>
+    private static bool TryParseExtraArguments(
+        IMethodSymbol method, List<Workspace> workspaces, bool allowRng, List<DiagnosticInfo> diagnostics, out ExtraArguments extra)
+    {
+        extra = default;
+        string text = "";
+        var used = new List<string>();
+        bool takesRng = false;
+        foreach (var parameter in method.Parameters.Skip(1))
+        {
+            if (allowRng && !takesRng && IsRng(parameter))
+            {
+                takesRng = true;
+                text += ", ref rng";
+                continue;
+            }
+            void Invalid(string reason) =>
+                Report(diagnostics, Diagnostics.InvalidWorkspace, LocationInfo.Of(parameter), $"parameter '{parameter.Name}' of '{method.Name}' {reason}");
+
+            string type = parameter.Type.ToDisplayString();
+            var attribute = GetAttribute(parameter, WorkspaceAttribute);
+            var candidates = workspaces.Where(x => SymbolEqualityComparer.Default.Equals(x.Method.ReturnType, parameter.Type)).ToList();
+            if (attribute is null && candidates.Count == 0) return false;
+            if (attribute is not null && WorkspaceName(attribute) is { } name)
+            {
+                candidates = candidates.Where(x => x.Name == name).ToList();
+                if (candidates.Count == 0)
+                {
+                    Invalid($"asks for '{name}', but no [Workspace] method of that name returns '{type}'");
+                    continue;
+                }
+            }
+            if (candidates.Count != 1)
+            {
+                Invalid(candidates.Count == 0
+                    ? $"has type '{type}', which no [Workspace] method returns"
+                    : $"could be {string.Join(" or ", candidates.Select(x => $"'{x.Name}'"))}; choose one with [Workspace(nameof({candidates[0].Method.Name}))] on the parameter");
+                continue;
+            }
+            string factory = candidates[0].Method.Name;
+            if (parameter.RefKind != RefKind.None) Invalid("must be passed by value");
+            else if (used.Contains(factory)) Invalid($"would be the same object as another parameter, because both come from '{factory}'");
+            used.Add(factory);
+            text += ", " + WorkspaceModel.Local(factory);
+        }
+        extra = new ExtraArguments(text, used, takesRng);
+        return true;
+    }
+
+    private static bool IsRng(IParameterSymbol p) => p.RefKind == RefKind.Ref && FullName(p.Type as INamedTypeSymbol) == RngType;
+
+    // ---- [Evaluate] ---------------------------------------------------------------------------
+
+    /// <summary>Validates <c>TResult Name(TGenome g[, workspaces])</c>, where TResult is a struct with [Fitness] and [Constraint] members.</summary>
+    private static FitnessModel? ParseEvaluate(
+        INamedTypeSymbol owner, IMethodSymbol method, List<Workspace> workspaces, Compilation compilation, List<DiagnosticInfo> diagnostics)
+    {
+        var location = LocationInfo.Of(method);
+        int errorsBefore = CountErrors(diagnostics);
+        void Invalid(string reason) => Report(diagnostics, Diagnostics.InvalidEvaluate, location, method.Name, reason);
+
+        CheckInstanceMethod(method, Invalid);
+        foreach (var (attribute, label) in ProblemOnlyAttributes.Append((FitnessAttribute, "Fitness")))
+            if (HasAttribute(method, attribute)) Invalid($"cannot also be a [{label}] method");
+
+        string? genomeType = null;
+        string prefix = "";
+        ExtraArguments extra = default;
+        if (method.Parameters.Length == 0 || !HasAttribute(method.Parameters[0].Type, GenomeAttribute) ||
+            !TryParseExtraArguments(method, workspaces, allowRng: false, diagnostics, out extra))
+            Invalid("must take (TGenome genome), where TGenome is marked with [Genome], optionally followed by objects that a [Workspace] method of the problem returns");
+        else
+            genomeType = ParseGenomeParameter(owner, method.Parameters[0], Invalid,
+                (genome, problem) => Report(diagnostics, Diagnostics.GenomeLessAccessibleThanProblem, location, method.Name, genome, problem),
+                out prefix);
+
+        if (method.ReturnType.TypeKind == TypeKind.Error) return null; // the compiler reports it
+        var fitness = new List<(ISymbol Member, AttributeData Attribute)>();
+        var constraints = new List<(ISymbol Member, AttributeData Attribute)>();
+        if (method.ReturnsByRef || method.ReturnsByRefReadonly || method.ReturnType is not INamedTypeSymbol { TypeKind: TypeKind.Struct } result)
+        {
+            Invalid("must return a struct with [Fitness] and [Constraint] members, by value");
+        }
+        else
+        {
+            foreach (var member in result.GetMembers())
+            {
+                var type = member switch { IPropertySymbol p => p.Type, IFieldSymbol f => f.Type, _ => null };
+                if (type is null || member.IsImplicitlyDeclared && member is IFieldSymbol) continue;
+                // Attributes of a record's primary constructor parameter belong to the property it declares.
+                var parameters = result.IsRecord
+                    ? result.InstanceConstructors.SelectMany(c => c.Parameters).Where(p => p.Name == member.Name) : [];
+                var attributes = parameters.SelectMany(p => p.GetAttributes()).Concat(member.GetAttributes()).ToList();
+                var asFitness = attributes.FirstOrDefault(a => FullName(a.AttributeClass) == FitnessAttribute);
+                var asConstraint = attributes.FirstOrDefault(a => FullName(a.AttributeClass) == ConstraintAttribute);
+                if (asFitness is null && asConstraint is null) continue;
+
+                if (asFitness is not null && asConstraint is not null)
+                    Invalid($"returns a struct whose member '{member.Name}' is both [Fitness] and [Constraint]");
+                if (type.SpecialType is not (SpecialType.System_Single or SpecialType.System_Double or SpecialType.System_Int32))
+                    Invalid($"returns a struct whose member '{member.Name}' is not a float, double or int");
+                if (member.IsStatic || member is IPropertySymbol { IsIndexer: true })
+                    Invalid($"returns a struct whose member '{member.Name}' is static or an indexer");
+                else if (member is IPropertySymbol { GetMethod: null } ||
+                         !compilation.IsSymbolAccessibleWithin(member is IPropertySymbol { GetMethod: { } get } ? get : member, owner))
+                    Invalid($"returns a struct whose member '{member.Name}' cannot be read from '{owner.Name}'");
+                if (asFitness is not null) fitness.Add((member, asFitness));
+                else constraints.Add((member, asConstraint!));
+            }
+            if (fitness.Count != 1)
+                Invalid($"must return a struct with exactly one [Fitness] member, but '{result.ToDisplayString()}' has {fitness.Count}");
+            // A plain struct with a primary constructor has no member for a parameter, so its attributes would be lost.
+            if (!result.IsRecord)
+                foreach (var parameter in result.InstanceConstructors.SelectMany(c => c.Parameters))
+                    if (HasAttribute(parameter, FitnessAttribute) || HasAttribute(parameter, ConstraintAttribute))
+                        Invalid($"returns a struct with an attribute on constructor parameter '{parameter.Name}', which only works in a record struct; put it on a field or property");
+        }
+
+        if (CountErrors(diagnostics) > errorsBefore) return null;
+        return new FitnessModel(method.Name, genomeType, prefix, IsMinimize(fitness[0].Attribute), extra,
+            Escaped(fitness[0].Member.Name), constraints.Select(c => Escaped(c.Member.Name)).ToList());
+    }
+
+    private static string Escaped(string name) => SyntaxFacts.GetKeywordKind(name) != SyntaxKind.None ? "@" + name : name;
+
+    private static bool IsMinimize(AttributeData fitness) =>
+        fitness.ConstructorArguments.Length == 1 && TryGet(fitness.ConstructorArguments[0], out int goal) && goal == 1;
+
+    /// <summary>
+    /// Validates a [Constraint] (<c>float|double Name(TGenome g)</c>), [Repair] (<c>void Name(TGenome g[, ref Rng rng])</c>), both with optional workspaces, or
     /// [Initialize] (<c>void Name(TGenome g, int index[, ref Rng rng])</c> or <c>void Name(TGenome g, ref Rng rng)</c>)
     /// method; returns the fully qualified genome type, or null when invalid (reported as GA035).
     /// </summary>
     private static string? ParseGenomeMethod(
-        INamedTypeSymbol owner, IMethodSymbol method, string label, List<DiagnosticInfo> diagnostics,
-        out string prefix, out bool takesIndex, out bool takesRng)
+        INamedTypeSymbol owner, IMethodSymbol method, string label, List<Workspace> workspaces, List<DiagnosticInfo> diagnostics,
+        out string prefix, out bool takesIndex, out bool takesRng, out ExtraArguments extra)
     {
         prefix = "";
+        extra = default;
         takesIndex = takesRng = false;
         bool isRepair = label == "Repair", isInitialize = label == "Initialize";
         var location = LocationInfo.Of(method);
@@ -384,15 +569,14 @@ internal static class Parser
         }
 
         string expected = isInitialize ? "(TGenome genome, int index), (TGenome genome, ref Rng rng) or (TGenome genome, int index, ref Rng rng)"
-            : isRepair ? "(TGenome genome) or (TGenome genome, ref Rng rng)" : "(TGenome genome)";
+            : isRepair ? "(TGenome genome) or (TGenome genome, ref Rng rng), optionally with [Workspace] objects," : "(TGenome genome), optionally followed by [Workspace] objects,";
         var parameters = method.Parameters;
-        bool shapeOk = isInitialize ? parameters.Length is 2 or 3 : parameters.Length == 1 || (isRepair && parameters.Length == 2);
+        bool shapeOk = isInitialize ? parameters.Length is 2 or 3 : parameters.Length >= 1;
         if (!shapeOk || !HasAttribute(parameters[0].Type, GenomeAttribute))
         {
             Invalid($"must take {expected}, where TGenome is marked with [Genome]");
             return null;
         }
-        bool IsRng(IParameterSymbol p) => p.RefKind == RefKind.Ref && FullName(p.Type as INamedTypeSymbol) == RngType;
         if (isInitialize)
         {
             bool indexFirst = parameters[1].Type.SpecialType == SpecialType.System_Int32 && parameters[1].RefKind == RefKind.None;
@@ -401,11 +585,9 @@ internal static class Parser
             if (!(parameters.Length == 3 ? indexFirst && IsRng(parameters[2]) : indexFirst || IsRng(parameters[1])))
                 Invalid($"must take {expected}");
         }
-        else if (parameters.Length == 2)
+        else if (!TryParseExtraArguments(method, workspaces, allowRng: isRepair, diagnostics, out extra))
         {
-            takesRng = true;
-            if (!IsRng(parameters[1]))
-                Invalid($"must take {expected}");
+            Invalid($"must take {expected} where TGenome is marked with [Genome]");
         }
 
         string genomeType = ParseGenomeParameter(owner, parameters[0], Invalid,
@@ -825,6 +1007,7 @@ internal static class Parser
                 return (1, 1);
             }
             int offset = 0, alignment = 1;
+            int repeat = InlineArrayLength(structType) ?? 1; // the only field of an [InlineArray] is stored this many times
             foreach (var field in InstanceFields(structType))
             {
                 string fieldName = field.AssociatedSymbol?.Name ?? field.Name;
@@ -837,7 +1020,7 @@ internal static class Parser
 
                 GeneModel Field(GeneKind kind, Storage storage, string elementType, bool isScalar, int count, DomainValues domain, List<string>? members) => new(
                     prefix + fieldName, new AccessorsModel("", null, null, ""), GeneShape.Value, elementType, elementType, isScalar, kind, storage,
-                    ValueStorage: storage, Length: 1, Count: count, domain.Min, domain.Max, Gray: false,
+                    ValueStorage: storage, Length: repeat, Count: count, domain.Min, domain.Max, Gray: false,
                     ParseOperator(fullName, attributes, true, kind, GeneShape.Value, storage, compilation, location, diagnostics),
                     ParseOperator(fullName, attributes, false, kind, GeneShape.Value, storage, compilation, location, diagnostics),
                     members ?? (EquatableArray<string>)default, IntegerMin: domain.IntegerMin, IntegerMax: domain.IntegerMax);
@@ -847,26 +1030,39 @@ internal static class Parser
                 {
                     var storage = Storage.Byte;
                     if (!isBool) TryScalarStorage(((INamedTypeSymbol)field.Type).EnumUnderlyingType!, out storage);
+                    if ((long)repeat * storage.Size() > MaxInlineArrayBytes)
+                    {
+                        Report(diagnostics, Diagnostics.UnsupportedStructLayout, location, name, structType.ToDisplayString(), TooLarge);
+                        return (1, 1);
+                    }
                     var members = isBool ? new List<string> { "false", "true" } : EnumMembers((INamedTypeSymbol)field.Type);
                     if (members.Count == 0) Invalid($"enum '{field.Type.ToDisplayString()}' of field '{fullName}' declares no members");
                     if (domainAttribute is not null) Invalid($"[Domain] does not apply to the {(isBool ? "bool" : "enum")} field '{fullName}'");
-                    inner.Add(Field(GeneKind.EnumSpan, storage, field.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), false, 1, new(0, members.Count - 1, 0, 0, true), members));
+                    inner.Add(Field(GeneKind.EnumSpan, storage, field.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), false, repeat, new(0, members.Count - 1, 0, 0, true), members));
                     innerAt.Add(0);
-                    fieldSize = fieldAlignment = storage.Size();
+                    fieldAlignment = storage.Size();
+                    fieldSize = repeat * fieldAlignment;
                 }
                 else if (!HasFieldAttributes(field.Type, 0) && TryFlatten(field.Type, 0, out var scalar, out int count).Ok)
                 {
+                    if ((long)repeat * count * scalar.Size() > MaxInlineArrayBytes && repeat > 1)
+                    {
+                        Report(diagnostics, Diagnostics.UnsupportedStructLayout, location, name, structType.ToDisplayString(), TooLarge);
+                        return (1, 1);
+                    }
                     var domain = ParseDomain(domainAttribute, scalar, fullName, location, diagnostics);
                     inner.Add(Field(scalar.IsInteger() ? GeneKind.Integer : GeneKind.Real, scalar,
-                        field.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), TryScalarStorage(field.Type, out _), count, domain, null));
+                        field.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), TryScalarStorage(field.Type, out _), repeat * count, domain, null));
                     innerAt.Add(0);
                     fieldAlignment = scalar.Size();
-                    fieldSize = count * fieldAlignment;
+                    fieldSize = repeat * count * fieldAlignment;
                 }
                 else if (depth < 8 && HasOwnFields(field.Type) && SymbolEqualityComparer.Default.Equals(field.Type.ContainingAssembly, compilation.Assembly) && !field.IsFixedSizeBuffer)
                 {
                     if (attributes.Any(IsFieldAttribute)) Invalid($"field '{fullName}' takes no [Domain] or operator; its own fields have them");
                     (fieldSize, fieldAlignment) = ParseFields(field.Type, fullName + ".", prefix + fieldName + ".", depth + 1, inner, innerAt);
+                    if (repeat > 1 && !RepeatFields(fieldName, inner, innerAt, fieldSize, prefix)) return (1, 1);
+                    fieldSize *= repeat;
                 }
                 else
                 {
@@ -881,6 +1077,25 @@ internal static class Parser
                 alignment = Math.Max(alignment, fieldAlignment);
             }
             return ((offset + alignment - 1) / alignment * alignment, alignment);
+
+            // The items of an [InlineArray] whose item struct has its own fields: each field of each item becomes a field.
+            bool RepeatFields(string fieldName, List<GeneModel> inner, List<int> innerAt, int itemSize, string prefix)
+            {
+                int perItem = inner.Count;
+                if ((long)perItem * repeat > MaxInlineArrayFields || (long)itemSize * repeat > MaxInlineArrayBytes)
+                {
+                    Invalid($"[InlineArray] '{structType.ToDisplayString()}' has too many items whose fields are bred on their own; use a Span gene for them");
+                    return false;
+                }
+                int skip = (prefix + fieldName).Length;
+                for (int i = 1; i < repeat; i++)
+                    for (int k = 0; k < perItem; k++)
+                    {
+                        inner.Add(inner[k] with { Name = prefix + fieldName + i.ToString(CultureInfo.InvariantCulture) + inner[k].Name.Substring(skip) });
+                        innerAt.Add(innerAt[k] + i * itemSize);
+                    }
+                return true;
+            }
         }
     }
 
@@ -1383,7 +1598,7 @@ internal static class Parser
         return result ?? (mutation ? rules.Mutation : rules.Crossover);
     }
 
-    private static FitnessModel? ParseFitness(INamedTypeSymbol owner, IMethodSymbol method, bool onProblem, List<DiagnosticInfo> diagnostics)
+    private static FitnessModel? ParseFitness(INamedTypeSymbol owner, IMethodSymbol method, bool onProblem, List<DiagnosticInfo> diagnostics, List<Workspace>? workspaces = null)
     {
         var location = LocationInfo.Of(method);
         int errorsBefore = CountErrors(diagnostics);
@@ -1396,9 +1611,11 @@ internal static class Parser
 
         string? genomeType = null;
         string prefix = "";
+        ExtraArguments extra = default;
         if (onProblem)
         {
-            if (method.Parameters.Length != 1 || !HasAttribute(method.Parameters[0].Type, GenomeAttribute))
+            if (method.Parameters.Length == 0 || !HasAttribute(method.Parameters[0].Type, GenomeAttribute) ||
+                !TryParseExtraArguments(method, workspaces!, allowRng: false, diagnostics, out extra))
             {
                 Report(diagnostics, Diagnostics.FitnessParameterNotGenome, location, method.Name);
             }
@@ -1419,10 +1636,7 @@ internal static class Parser
         if (!onProblem && !method.IsReadOnly && !owner.IsReadOnly)
             Report(diagnostics, Diagnostics.FitnessNotReadOnly, location, method.Name);
 
-        var attr = GetAttribute(method, FitnessAttribute)!;
-        bool minimize = attr.ConstructorArguments.Length == 1 && TryGet(attr.ConstructorArguments[0], out int goal) && goal == 1;
-
-        return new FitnessModel(method.Name, genomeType, prefix, minimize);
+        return new FitnessModel(method.Name, genomeType, prefix, IsMinimize(GetAttribute(method, FitnessAttribute)!), extra);
     }
 
     private static OptionsModel? ParseOptions(IMethodSymbol method, bool onProblem, List<DiagnosticInfo> diagnostics)
@@ -1658,8 +1872,25 @@ internal static class Parser
         }
         if (common is null) return new(false);
         storage = common.Value;
+        if (InlineArrayLength(type) is { } items)
+        {
+            if ((long)count * items * storage.Size() > MaxInlineArrayBytes) return new(false, type, TooLarge);
+            count *= items;
+        }
         return new(true);
     }
+
+    /// <summary>The runtime rejects larger types.</summary>
+    private const int MaxInlineArrayBytes = 1 << 20;
+
+    private const string TooLarge = "it is an [InlineArray] of more than 1 MiB";
+
+    /// <summary>Every field of every item gets its own operator calls in the generated code.</summary>
+    private const int MaxInlineArrayFields = 1024;
+
+    /// <summary>N when the struct is an <c>[InlineArray(N)]</c>, else null.</summary>
+    private static int? InlineArrayLength(ITypeSymbol type) =>
+        GetAttribute(type, InlineArrayAttribute) is { ConstructorArguments.Length: 1 } attribute ? TryGetInt(attribute.ConstructorArguments[0]) : null;
 
     /// <summary>
     /// Layout attributes that break the "contiguous run of scalars" assumption. Pack is allowed: with
@@ -1673,7 +1904,8 @@ internal static class Parser
             switch (FullName(attribute.AttributeClass))
             {
                 case InlineArrayAttribute:
-                    return "it is an [InlineArray]";
+                    if (InlineArrayLength(type) is null or < 1) return "its [InlineArray] has no valid length"; // also a compiler error
+                    break;
                 case StructLayoutAttribute:
                     if (attribute.ConstructorArguments.Length == 1 && TryGetInt(attribute.ConstructorArguments[0]) == 2 /* Explicit */)
                         return "it has [StructLayout(LayoutKind.Explicit)]";

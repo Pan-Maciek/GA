@@ -105,7 +105,8 @@ public class GeneratorRobustnessTests
     [Theory]
     [InlineData("[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Size = 64)] public struct S { public float A, B; }")]
     [InlineData("[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Explicit)] public struct S { [System.Runtime.InteropServices.FieldOffset(0)] public float A; [System.Runtime.InteropServices.FieldOffset(4)] public float B; }")]
-    [InlineData("[System.Runtime.CompilerServices.InlineArray(4)] public struct S { private float _e; }")]
+    [InlineData("[System.Runtime.CompilerServices.InlineArray(1000000)] public struct S { private float _e; }")]
+    [InlineData("[System.Runtime.CompilerServices.InlineArray(2000000)] public struct S { private bool _e; }")]
     [InlineData("[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Size = 64)] public struct Inner { public float A; } public struct S { public Inner I; public float B; }")]
     public void Structs_with_non_default_layout_are_not_flattened(string declaration)
     {

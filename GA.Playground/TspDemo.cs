@@ -27,7 +27,7 @@ public readonly ref partial struct CityTour
 }
 
 [Problem]
-public sealed partial class CityTourProblem(Point[] cities, bool twoOpt, int[]? start)
+public sealed partial class CityTourProblem(Point[] cities, bool twoOpt)
 {
     private readonly double[] _distances = Distances(cities);
 
@@ -44,13 +44,6 @@ public sealed partial class CityTourProblem(Point[] cities, bool twoOpt, int[]? 
     }
 
     private double Distance(int a, int b) => _distances[a * cities.Length + b];
-
-    /// <summary>After an edit, the old best tour stays in the population.</summary>
-    [Initialize]
-    public void PreviousBest(CityTour g, int index)
-    {
-        if (index == 0) start?.CopyTo(g.Order);
-    }
 
     /// <summary>Optional local search: reverse stretches of the tour while that makes it shorter (2-opt), for one sweep.</summary>
     [Repair]
@@ -90,7 +83,7 @@ public sealed partial class CityTourProblem(Point[] cities, bool twoOpt, int[]? 
     }
 }
 
-public sealed record TourFrame(int[] Order, int[] Tour);
+public sealed record TourFrame(int[] Tour);
 
 public sealed class TspView : UnitCanvas
 {
@@ -142,7 +135,6 @@ public sealed class TspPage : DemoPage<CityTour, TourFrame>
     private readonly TspView _view = new();
     private readonly NumericUpDown _count;
     private readonly CheckBox _twoOpt = new() { Content = "2-opt as [Repair]" };
-    private int[]? _lastOrder;
 
     public TspPage() : base(new EngineDefaults(Population: 300, Tournament: 4, MutationRate: 0.5))
     {
@@ -180,19 +172,18 @@ public sealed class TspPage : DemoPage<CityTour, TourFrame>
         _view.InvalidateVisual();
     }
 
-    protected override IProblem<CityTour> CreateProblem(bool warm) =>
-        new CityTourProblem([.. _view.Cities], _twoOpt.IsChecked == true, warm ? _lastOrder : null);
+    protected override IProblem<CityTour> CreateProblem() =>
+        new CityTourProblem([.. _view.Cities], _twoOpt.IsChecked == true);
 
     protected override TourFrame Capture(GeneticAlgorithm<CityTour> ga)
     {
         var tour = new int[((CityTourProblem)ga.Problem).Count];
         ga.Best.CopyTour(tour.Length, tour);
-        return new TourFrame(ga.Best.Order.ToArray(), tour);
+        return new TourFrame(tour);
     }
 
     protected override void Show(TourFrame frame)
     {
-        _lastOrder = frame.Order;
         _view.Tour = frame.Tour;
         _view.InvalidateVisual();
     }
