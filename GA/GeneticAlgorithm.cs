@@ -23,6 +23,12 @@ public sealed record GaOptions
 
     public bool Parallel { get; init; } = true;
 
+    /// <summary>
+    /// Maximum number of threads used when <see cref="Parallel"/> is true (for example, physical core count
+    /// when SIMD workloads saturate SMT siblings). Defaults to <see cref="Environment.ProcessorCount"/>.
+    /// </summary>
+    public int? MaxDegreeOfParallelism { get; init; }
+
     /// <summary>Generation budget used by <see cref="GeneticAlgorithm{TGenome}.Run()"/> and the stop-condition overload.</summary>
     public int MaxGenerations { get; init; } = 1000;
 }
@@ -54,7 +60,9 @@ public static class GeneticAlgorithm
 public class GeneticAlgorithm<TGenome>
     where TGenome : IGenome<TGenome>, allows ref struct
 {
-    private const int ChunkSize = 64;
+    private const int MinChunkSize = 16;
+    private const int MaxChunkSize = 512;
+    private const int TargetChunksPerThread = 4;
 
     private readonly IProblem<TGenome> _problem;
     private readonly bool _minimize;
@@ -103,6 +111,8 @@ public class GeneticAlgorithm<TGenome>
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(Options.EliteCount, Options.PopulationSize, nameof(GaOptions.EliteCount));
         if (Options.MutationRate is float mutationRate) ThrowIfNotProbability(mutationRate, nameof(GaOptions.MutationRate));
         ThrowIfNotProbability(Options.CrossoverRate, nameof(GaOptions.CrossoverRate));
+        if (Options.MaxDegreeOfParallelism is int maxDegree)
+            ArgumentOutOfRangeException.ThrowIfLessThan(maxDegree, 1, nameof(GaOptions.MaxDegreeOfParallelism));
 
         _problem = problem;
         _minimize = problem.Goal == Goal.Minimize;
@@ -121,8 +131,11 @@ public class GeneticAlgorithm<TGenome>
         _nextViolations = new double[n];
         _initRange = InitRange;
         _breedRange = BreedRange;
-        if (Options.Parallel && Environment.ProcessorCount > 1)
-            _runner = new ParallelChunkRunner(Environment.ProcessorCount - 1);
+        int effectiveDegree = Options.Parallel
+            ? Math.Min(Options.MaxDegreeOfParallelism ?? Environment.ProcessorCount, Environment.ProcessorCount)
+            : 1;
+        if (effectiveDegree > 1)
+            _runner = new ParallelChunkRunner(effectiveDegree - 1);
 
         ForRange(0, n, _initRange);
         UpdateBest();
@@ -313,12 +326,13 @@ public class GeneticAlgorithm<TGenome>
     {
         int count = end - start;
         if (count <= 0) return;
-        if (_runner is null || count <= ChunkSize)
+        if (_runner is null || count <= MinChunkSize)
         {
             body(start, end);
             return;
         }
-        _runner.Run(start, end, ChunkSize, body);
+        int chunkSize = Math.Clamp(count / (_runner.Degree * TargetChunksPerThread), MinChunkSize, MaxChunkSize);
+        _runner.Run(start, end, chunkSize, body);
     }
 }
 
@@ -350,6 +364,8 @@ internal sealed class ParallelChunkRunner
         for (int i = 0; i < maxWorkers; i++)
             _workers[i] = new Worker(this);
     }
+
+    public int Degree => _workers.Length + 1;
 
     public void Run(int start, int end, int chunkSize, Action<int, int> body)
     {

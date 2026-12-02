@@ -528,6 +528,37 @@ public class EngineValidationTests
         GeneticAlgorithm.Create<Sphere>(Valid with { MutationRate = 1f, CrossoverRate = 0f });
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void Max_degree_of_parallelism_must_be_positive(int degree)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(
+            nameof(GaOptions.MaxDegreeOfParallelism),
+            () => GeneticAlgorithm.Create<Sphere>(Valid with { MaxDegreeOfParallelism = degree }));
+    }
+
+    [Fact]
+    public void Adaptive_chunking_and_degree_of_parallelism_stay_deterministic()
+    {
+        var serial = new GeneticAlgorithm<MixedGenome>(new SumProblem(), new GaOptions { PopulationSize = 250, Seed = 19, Parallel = false });
+        serial.Run(25);
+        var expected = serial.Scores.ToArray();
+
+        foreach (int degree in new[] { 1, 2, 4, 6, 12 })
+        {
+            var parallel = new GeneticAlgorithm<MixedGenome>(new SumProblem(), new GaOptions
+            {
+                PopulationSize = 250,
+                Seed = 19,
+                Parallel = true,
+                MaxDegreeOfParallelism = degree,
+            });
+            parallel.Run(25);
+            Assert.Equal(expected, parallel.Scores.ToArray());
+        }
+    }
+
     [Fact]
     public void Elite_must_leave_room_for_children()
     {
