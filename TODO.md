@@ -65,7 +65,7 @@ Status: everything ticked below is merged into `main`.
   and a genome cannot contain itself (GA046).
 - [x] **17. Skip unchanged children.** Implemented as `GaOptions.SkipUnchangedChildren`, off by default: about 6% faster
   with a 41 us fitness (`splat`), 1-10% slower with cheap fitness. Same results either way for a deterministic fitness.
-- [ ] **19. Uniform crossover bias, tournaments without replacement.**
+- [ ] **19. Uniform crossover bias.** Tournaments without replacement: `Selection.Tournament(size, replacement: false)`.
 
 ## Wave 4: gene types
 

@@ -630,10 +630,11 @@ public class AllocationRegressionTests
         Assert.Equal(0, perStep);
     }
 
-    [Fact]
-    public void Rank_selection_step_does_not_allocate()
+    [Theory]
+    [MemberData(nameof(SelectionTests.All), MemberType = typeof(SelectionTests))]
+    public void Selection_step_does_not_allocate(Selection selection)
     {
-        var ga = GeneticAlgorithm.Create<Sphere>(o => o with { Seed = 1, PopulationSize = 500, Parallel = false, Selection = Selection.Rank(1.7f) });
+        var ga = GeneticAlgorithm.Create<Sphere>(o => o with { Seed = 1, PopulationSize = 500, Parallel = false, Selection = selection });
         ga.Run(50);
 
         long before = GC.GetAllocatedBytesForCurrentThread();

@@ -1,42 +1,115 @@
 namespace GA;
 
-/// <summary>Best of <see cref="Size"/> individuals drawn uniformly with replacement.</summary>
-public sealed record TournamentSelection : ISelectionFactory
+/// <summary>See <see cref="Selection.Tournament"/>.</summary>
+internal sealed record TournamentSelection : Selection
 {
-    public TournamentSelection(int size = 3)
+    public TournamentSelection(double size, bool replacement)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(size, 1);
+        if (!(size >= 1 && size <= int.MaxValue)) // also rejects NaN
+            throw new ArgumentOutOfRangeException(nameof(size), size, "Must be at least 1.");
         Size = size;
+        Replacement = replacement;
     }
 
-    /// <summary>Individuals per tournament.</summary>
-    public int Size { get; }
+    public double Size { get; }
+    public bool Replacement { get; }
 
-    public ISelection CreateSelector(int populationSize, int eliteCount) => new Selector(Size);
+    public override Selector CreateSelector(in SelectionSetup setup)
+        => Replacement ? new RandomDraw(Size, setup.HasConstraints) : new Dealt(Size, in setup);
 
-    private sealed class Selector(int size) : ISelection
+    /// <summary>Winner of a tournament among random individuals other than <paramref name="excluded"/> (-1: none).</summary>
+    private static int Compete(in SelectionContext population, bool constrained, int size, double extra, int excluded, ref Rng rng)
     {
-        private readonly int _size = size;
-
-        public int Select(in SelectionContext population, int child, int parent, ref Rng rng)
+        var scores = population.Scores;
+        if (extra > 0 && rng.NextDouble() < extra) size++;
+        // Drawing from one fewer and stepping over the excluded index keeps the draw uniform without retries.
+        int n = scores.Length, skipFrom = n;
+        if (excluded >= 0)
         {
-            var scores = population.Scores;
-            int best = rng.NextInt(scores.Length);
-            if (!population.HasConstraints)
+            if (n == 1) return excluded;
+            n--;
+            skipFrom = excluded;
+        }
+        int best = rng.NextInt(n);
+        if (best >= skipFrom) best++;
+        if (!constrained)
+        {
+            // Every violation is 0: skip that array, random reads into it would double the cache footprint.
+            for (int k = 1; k < size; k++)
             {
-                // Every violation is 0: skip that array, random reads into it would double the cache footprint.
-                for (int k = 1; k < _size; k++)
-                {
-                    int c = rng.NextInt(scores.Length);
-                    if (scores[c] > scores[best]) best = c;
-                }
-                return best;
+                int c = rng.NextInt(n);
+                if (c >= skipFrom) c++;
+                if (scores[c] > scores[best]) best = c;
             }
-            for (int k = 1; k < _size; k++)
+            return best;
+        }
+        for (int k = 1; k < size; k++)
+        {
+            int c = rng.NextInt(n);
+            if (c >= skipFrom) c++;
+            if (population.IsBetter(c, best)) best = c;
+        }
+        return best;
+    }
+
+    private sealed class RandomDraw(double size, bool constrained) : Selector
+    {
+        private readonly bool _constrained = constrained;
+        private readonly int _size = (int)size;
+        private readonly double _extra = size - (int)size; // probability of one more individual
+
+        public override Parents Select(in SelectionContext population, int child, ref Rng rng)
+        {
+            int first = Compete(in population, _constrained, _size, _extra, -1, ref rng);
+            return new Parents(first, Compete(in population, _constrained, _size, _extra, first, ref rng));
+        }
+    }
+
+    /// <summary>Tournaments take consecutive cards of shuffled decks that each hold the whole population.</summary>
+    private sealed class Dealt : Selector
+    {
+        private readonly int _size, _seats;
+        private readonly double _extra;
+        private readonly bool _constrained;
+        private readonly int _population;
+        private readonly int[] _cards;
+
+        public Dealt(double size, in SelectionSetup setup)
+        {
+            _size = (int)size;
+            _extra = size - _size;
+            _seats = (int)Math.Ceiling(size);
+            _constrained = setup.HasConstraints;
+            _population = setup.Population;
+            long needed = 2L * setup.Children * _seats;
+            _cards = new int[checked((int)((needed + _population - 1) / _population * _population))];
+        }
+
+        public override void Prepare(in SelectionContext population, ref Rng rng)
+        {
+            for (int start = 0; start < _cards.Length; start += _population)
             {
-                int c = rng.NextInt(scores.Length);
+                var deck = _cards.AsSpan(start, _population);
+                for (int i = 0; i < deck.Length; i++) deck[i] = i;
+                SelectionMath.Shuffle(deck, ref rng);
+            }
+        }
+
+        public override Parents Select(in SelectionContext population, int child, ref Rng rng)
+        {
+            int first = Winner(in population, 2 * child, ref rng), second = Winner(in population, 2 * child + 1, ref rng);
+            // Only possible when the pair's cards come from two decks.
+            if (second == first) second = Compete(in population, _constrained, _size, _extra, first, ref rng);
+            return new Parents(first, second);
+        }
+
+        private int Winner(in SelectionContext population, int tournament, ref Rng rng)
+        {
+            var cards = _cards.AsSpan(tournament * _seats, _seats);
+            if (_extra > 0 && rng.NextDouble() >= _extra) cards = cards[..^1];
+            int best = cards[0];
+            foreach (int c in cards[1..])
                 if (population.IsBetter(c, best)) best = c;
-            }
             return best;
         }
     }

@@ -30,10 +30,14 @@ public class SelectionTests
 {
     private const double Inf = double.PositiveInfinity;
 
-    public static TheoryData<ISelectionFactory> Wheels => [Selection.RouletteWheel, Selection.StochasticUniversalSampling];
+    public static TheoryData<Selection> Wheels => [Selection.Proportional(Sampling.Independent), Selection.Proportional()];
 
-    public static TheoryData<ISelectionFactory> All =>
-        [Selection.Tournament(), Selection.RouletteWheel, Selection.StochasticUniversalSampling, Selection.Truncation(), Selection.Elite, Selection.Rank(), Selection.Rank(1.5f)];
+    public static TheoryData<Selection> All =>
+    [
+        Selection.Tournament(), Selection.Tournament(2.5), Selection.Tournament(2, replacement: false), Selection.Tournament(2.5, replacement: false),
+        Selection.Proportional(), Selection.Proportional(Sampling.Independent), Selection.SigmaScaled(), Selection.Truncation(), Selection.Best(20),
+        Selection.Rank(), Selection.Rank(1.5, Sampling.Independent),
+    ];
 
     /// <summary>How often each individual was selected as first parent, over <paramref name="runs"/> single generations.</summary>
     private static int[] Count(GaOptions options, double[] scores, double[]? violations = null, int runs = 1, int firstSeed = 0)
@@ -51,13 +55,13 @@ public class SelectionTests
         return counts;
     }
 
-    private static GaOptions With(ISelectionFactory method, int elite = 0) => new() { Selection = method, EliteCount = elite };
+    private static GaOptions With(Selection method, int elite = 0) => new() { Selection = method, EliteCount = elite };
 
     [Fact]
     public void Roulette_is_proportional_to_the_score_above_the_worst()
     {
         // Negative scores on purpose: weights 0, 1, 2, 3, 4.
-        var counts = Count(With(Selection.RouletteWheel), [-10, -9, -8, -7, -6], runs: 20_000);
+        var counts = Count(With(Selection.Proportional(Sampling.Independent)), [-10, -9, -8, -7, -6], runs: 20_000);
         Assert.Equal(0, counts[0]);
         for (int i = 1; i < 5; i++) Assert.InRange(counts[i] / 100_000.0, i / 10.0 - 0.01, i / 10.0 + 0.01);
     }
@@ -69,7 +73,7 @@ public class SelectionTests
         double total = scores.Sum();
         for (int run = 0; run < 20; run++)
         {
-            var counts = Count(With(Selection.StochasticUniversalSampling), scores, firstSeed: run);
+            var counts = Count(With(Selection.Proportional()), scores, firstSeed: run);
             for (int i = 0; i < 100; i++)
             {
                 double expected = scores[i] / total * 100;
@@ -121,9 +125,9 @@ public class SelectionTests
         Assert.Equal(0, counts[0]);
         AssertShares(counts, [0, 1.0 / 3, 1.0 / 2, 1.0 / 6]);
         // Pressure 1.5: weights 0.5, 5/6, 7/6, 1.5.
-        AssertShares(Count(With(Selection.Rank(1.5f)), [1, 2, 3, 4], runs: 20_000), [0.125, 5.0 / 24, 7.0 / 24, 0.375]);
+        AssertShares(Count(With(Selection.Rank(1.5)), [1, 2, 3, 4], runs: 20_000), [0.125, 5.0 / 24, 7.0 / 24, 0.375]);
         // Pressure 1 is uniform.
-        AssertShares(Count(With(Selection.Rank(1f)), [1, 2, 3, 4], runs: 20_000), [0.25, 0.25, 0.25, 0.25]);
+        AssertShares(Count(With(Selection.Rank(1)), [1, 2, 3, 4], runs: 20_000), [0.25, 0.25, 0.25, 0.25]);
     }
 
     [Fact]
@@ -163,23 +167,191 @@ public class SelectionTests
     [Fact]
     public void Rank_rejects_pressure_outside_one_to_two()
     {
-        foreach (float pressure in new[] { 0.99f, 2.01f, -1f, float.NaN, float.PositiveInfinity })
+        foreach (double pressure in new[] { 0.99, 2.01, -1, double.NaN, Inf })
             Assert.Throws<ArgumentOutOfRangeException>("pressure", () => Selection.Rank(pressure));
-        Assert.Equal(2f, Selection.Rank().Pressure);
-        Assert.Equal(Selection.Rank(1.2f), new RankSelection(1.2f));
+        Assert.Equal(Selection.Rank(), Selection.Rank(2));
+        Assert.NotEqual(Selection.Rank(1.2), Selection.Rank(1.3));
     }
 
     [Fact]
-    public void Elite_selects_only_from_the_elite()
+    public void Best_selects_only_the_best()
     {
-        var counts = Count(With(Selection.Elite, elite: 2), [5, 1, 9, 3, 8, 2], runs: 200);
-        Assert.Equal(800, counts[2] + counts[4]);
-        Assert.InRange(counts[2], 300, 500);
+        var counts = Count(With(Selection.Best(2)), [5, 1, 9, 3, 8, 2], runs: 200);
+        Assert.Equal(1200, counts[2] + counts[4]);
+        Assert.InRange(counts[2], 500, 700);
+        Assert.Equal(6, Count(With(Selection.Best(1)), [5, 1, 9, 3, 8, 2])[2]);
+        Assert.Equal(Selection.Truncation(1.0), Selection.Truncation(1)); // always a fraction
+        Assert.Throws<ArgumentOutOfRangeException>("count", () => Count(With(Selection.Best(7)), [5, 1, 9, 3, 8, 2]));
+    }
+
+    /// <summary>Passes everything on to another selection and records the pairs. For sequential runs.</summary>
+    private sealed record Recording(Selection Inner) : Selection
+    {
+        public List<Parents> Pairs { get; } = [];
+        public override Selector CreateSelector(in SelectionSetup setup) => new Recorder(Inner.CreateSelector(in setup), Pairs);
+
+        private sealed class Recorder(Selector inner, List<Parents> pairs) : Selector
+        {
+            public override void Prepare(in SelectionContext population, ref Rng rng) => inner.Prepare(in population, ref rng);
+
+            public override Parents Select(in SelectionContext population, int child, ref Rng rng)
+            {
+                var parents = inner.Select(in population, child, ref rng);
+                pairs.Add(parents);
+                return parents;
+            }
+        }
+    }
+
+    private static List<Parents> Pairs(Selection method, double[] scores, double[]? violations = null, int runs = 1)
+    {
+        var recording = new Recording(method);
+        Count(With(recording), scores, violations, runs);
+        return recording.Pairs;
+    }
+
+    private static int[] CountAll(IEnumerable<int> selected, int n)
+    {
+        var counts = new int[n];
+        foreach (int i in selected) counts[i]++;
+        return counts;
+    }
+
+    [Theory]
+    [MemberData(nameof(All))]
+    public void Nobody_is_paired_with_itself(Selection method)
+    {
+        double[] scores = [.. Enumerable.Range(0, 30).Select(i => (double)(i * 7 % 30))];
+        var pairs = Pairs(method, scores, runs: 300);
+        Assert.Equal(9000, pairs.Count);
+        Assert.DoesNotContain(pairs, p => p.First == p.Second);
+        pairs = Pairs(method, scores, [.. scores.Select(s => s % 3)], runs: 300);
+        Assert.DoesNotContain(pairs, p => p.First == p.Second);
+    }
+
+    [Fact]
+    public void Pairs_survive_tiny_populations_and_dominating_individuals()
+    {
+        foreach (Selection method in new[] { Selection.Tournament(), Selection.Tournament(2.5, replacement: false), Selection.Rank(), Selection.Proportional(Sampling.Independent), Selection.Truncation() })
+        {
+            Assert.All(Pairs(method, [3], runs: 20), p => Assert.Equal(new Parents(0, 0), p));
+            Assert.All(Pairs(method, [3, 4], runs: 50), p => Assert.True(p.First is 0 or 1 && p.Second is 0 or 1));
+        }
+        // Only one individual has any weight, so it can only meet itself.
+        Assert.All(Pairs(Selection.Proportional(Sampling.Independent), [1, 1, 5, 1], runs: 50), p => Assert.Equal(new Parents(2, 2), p));
+        Assert.All(Pairs(Selection.Proportional(), [1, 1, 5, 1], runs: 50), p => Assert.Equal(new Parents(2, 2), p));
+    }
+
+    [Fact]
+    public void Independent_partners_follow_the_weights_of_the_others()
+    {
+        // Weights 0, 1, 2, 3. For first parent 3 the partner is 1 or 2, in the ratio 1 : 2; for first parent 1 it is 2 or 3, 2 : 3.
+        var pairs = Pairs(Selection.Proportional(Sampling.Independent), [0, 1, 2, 3], runs: 20_000);
+        AssertShares(CountAll(pairs.Where(p => p.First == 3).Select(p => p.Second), 4), [0, 1.0 / 3, 2.0 / 3, 0], 0.015);
+        AssertShares(CountAll(pairs.Where(p => p.First == 1).Select(p => p.Second), 4), [0, 0, 0.4, 0.6], 0.02);
+    }
+
+    [Fact]
+    public void Universal_partners_also_get_their_rounded_expectation()
+    {
+        double[] scores = [.. Enumerable.Range(0, 100).Select(i => (double)(i * 37 % 100))];
+        double total = scores.Sum();
+        var counts = CountAll(Pairs(Selection.Proportional(), scores).Select(p => p.Second), 100);
+        for (int i = 0; i < 100; i++)
+            Assert.InRange(counts[i], Math.Floor(scores[i] / total * 100 - 1e-9), Math.Ceiling(scores[i] / total * 100 + 1e-9));
+    }
+
+    [Fact]
+    public void Tournament_follows_its_size_and_excludes_the_first_parent_fairly()
+    {
+        double[] scores = [1, 2, 3, 4];
+        double[] two = [1.0 / 16, 3.0 / 16, 5.0 / 16, 7.0 / 16], three = [1.0 / 64, 7.0 / 64, 19.0 / 64, 37.0 / 64];
+        AssertShares(Count(With(Selection.Tournament(2)), scores, runs: 20_000), two);
+        AssertShares(Count(With(Selection.Tournament(3)), scores, runs: 20_000), three);
+        AssertShares(Count(With(Selection.Tournament(2.5)), scores, runs: 20_000), [.. two.Zip(three, (a, b) => (a + b) / 2)]);
+        // Partner of 3: a tournament among 0, 1 and 2.
+        var partners = Pairs(Selection.Tournament(2), scores, runs: 20_000).Where(p => p.First == 3).Select(p => p.Second);
+        AssertShares(CountAll(partners, 4), [1.0 / 9, 3.0 / 9, 5.0 / 9, 0], 0.015);
+        // The same with constraints: the scores are reversed, the violations decide.
+        AssertShares(Count(With(Selection.Tournament(2)), [4, 3, 2, 1], [3, 2, 1, 0], runs: 20_000), two);
+    }
+
+    [Fact]
+    public void Tournament_without_replacement_lets_everyone_compete_equally_often()
+    {
+        // 100 children, two parents each, size 2: four decks, so the best wins exactly 4 times and the worst never.
+        double[] scores = [.. Enumerable.Range(0, 100).Select(i => (double)(i * 37 % 100))];
+        int best = Array.IndexOf(scores, 99), worst = Array.IndexOf(scores, 0);
+        for (int run = 0; run < 20; run++)
+        {
+            var counts = CountAll(Pairs(Selection.Tournament(2, replacement: false), scores, runs: run + 1).TakeLast(100).SelectMany(p => new[] { p.First, p.Second }), 100);
+            Assert.Equal(4, counts[best]);
+            Assert.Equal(0, counts[worst]);
+            Assert.All(counts, c => Assert.InRange(c, 0, 4));
+        }
+    }
+
+    [Fact]
+    public void Sigma_scaling_tames_a_good_outlier()
+    {
+        // Weight 1 + z / 2: scores 1..5 have mean 3 and standard deviation sqrt(2).
+        double[] expected = [.. new[] { -2.0, -1, 0, 1, 2 }.Select(d => (1 + d / Math.Sqrt(2) / 2) / 5)];
+        AssertShares(Count(With(Selection.SigmaScaled(sampling: Sampling.Independent)), [1, 2, 3, 4, 5], runs: 20_000), expected);
+
+        double[] scores = [.. Enumerable.Range(0, 200).Select(i => i == 7 ? 1e6 : i / 200.0)];
+        Assert.InRange(Count(With(Selection.SigmaScaled()), scores)[7], 2, 10);
+        Assert.True(Count(With(Selection.Proportional()), scores)[7] > 190);
+        Assert.All(Count(With(Selection.SigmaScaled()), [3, 3, 3, 3], runs: 100), c => Assert.Equal(100, c));
+    }
+
+    private static Selection Weighted(IWeighting weighting, Sampling sampling = Sampling.Universal) => new WeightedSelection(weighting, sampling);
+
+    private sealed record TableWeights(params double[] Values) : IWeighting
+    {
+        public void Fill(in SelectionContext population, Span<double> weights)
+        {
+            foreach (double w in weights) Assert.Equal(0, w);
+            Values.CopyTo(weights);
+        }
+    }
+
+    [Fact]
+    public void Weights_are_sanitised_and_sampled()
+    {
+        AssertShares(Count(With(Weighted(new TableWeights(1, 0, 3, 4), Sampling.Independent)), [9, 9, 9, 9], runs: 20_000), [0.125, 0, 0.375, 0.5]);
+        Assert.Equal([0, 100, 0, 300], Count(With(Weighted(new TableWeights(-5, 1, double.NaN, 3))), [9, 9, 9, 9], runs: 100));
+        Assert.Equal([100, 100, 100, 100], Count(With(Weighted(new TableWeights(0, 0, 0, 0))), [1, 2, 3, 4], runs: 100));
+        Assert.Throws<InvalidOperationException>(() => Count(With(Weighted(new TableWeights(1, Inf, 1, 1))), [1, 2, 3, 4]));
+        Assert.Throws<ArgumentNullException>("weighting", () => Weighted(null!));
+        Assert.Throws<ArgumentOutOfRangeException>("sampling", () => Selection.Rank(2, (Sampling)7));
+    }
+
+    private sealed record RankingProbe(List<int[]> Seen) : IWeighting
+    {
+        public void Fill(in SelectionContext population, Span<double> weights)
+        {
+            var order = population.WorstToBest;
+            for (int i = 1; i < order.Length; i++) Assert.False(population.IsBetter(order[i - 1], order[i]));
+            Seen.Add(order.ToArray());
+        }
+    }
+
+    [Fact]
+    public void Ranking_is_sorted_by_feasibility_and_recomputed_every_generation()
+    {
+        var probe = new RankingProbe([]);
+        Count(With(Weighted(probe)), [5, 9, 7, 1, 2, 3], [0, 4, Inf, 0, 4, 0]);
+        Assert.Equal([2, 4, 1, 3, 5, 0], probe.Seen[0]);
+
+        probe.Seen.Clear();
+        GeneticAlgorithm.Create<Sphere>(new GaOptions { Selection = Weighted(probe), PopulationSize = 50, Seed = 1 }).Run(5);
+        Assert.Equal(5, probe.Seen.Count);
+        Assert.NotEqual(probe.Seen[0], probe.Seen[1]);
     }
 
     [Theory]
     [MemberData(nameof(Wheels))]
-    public void Wheels_survive_degenerate_scores(ISelectionFactory method)
+    public void Wheels_survive_degenerate_scores(Selection method)
     {
         var o = With(method);
         Assert.All(Count(o, [3, 3, 3, 3], runs: 400), c => Assert.InRange(c, 300, 500));             // all equal
@@ -191,7 +363,7 @@ public class SelectionTests
 
     [Theory]
     [MemberData(nameof(Wheels))]
-    public void Wheels_respect_feasibility(ISelectionFactory method)
+    public void Wheels_respect_feasibility(Selection method)
     {
         var o = With(method);
         // f = 0.5; weights: 0.5 + 0, 0.5 + 1, 0.5 * 0.75, 0 (worst violation).
@@ -206,9 +378,9 @@ public class SelectionTests
 
     [Theory]
     [MemberData(nameof(All))]
-    public void Every_method_optimises_and_is_deterministic_in_parallel(ISelectionFactory method)
+    public void Every_method_optimises_and_is_deterministic_in_parallel(Selection method)
     {
-        static (double First, double Last, float[] Genes) Run(ISelectionFactory method, bool parallel)
+        static (double First, double Last, float[] Genes) Run(Selection method, bool parallel)
         {
             var ga = GeneticAlgorithm.Create<Sphere>(new GaOptions
             {
@@ -230,17 +402,24 @@ public class SelectionTests
     {
         var valid = new GaOptions { PopulationSize = 10, Seed = 1 };
         Assert.Throws<ArgumentNullException>("Selection", () => GeneticAlgorithm.Create<Sphere>(valid with { Selection = null! }));
-        Assert.Throws<ArgumentOutOfRangeException>("EliteCount", () => GeneticAlgorithm.Create<Sphere>(valid with { Selection = Selection.Elite, EliteCount = 0 }));
-        Assert.Throws<ArgumentOutOfRangeException>("size", () => Selection.Tournament(0));
-        foreach (float fraction in new[] { 0f, -1f, 1.1f, float.NaN })
+        foreach (double size in new[] { 0, 0.99, double.NaN, Inf })
+            Assert.Throws<ArgumentOutOfRangeException>("size", () => Selection.Tournament(size));
+        foreach (double deviations in new[] { 0, -1, double.NaN, Inf })
+            Assert.Throws<ArgumentOutOfRangeException>("deviations", () => Selection.SigmaScaled(deviations));
+        Assert.Throws<ArgumentOutOfRangeException>("count", () => Selection.Best(0));
+        foreach (double fraction in new[] { 0, -1, 1.1, double.NaN })
             Assert.Throws<ArgumentOutOfRangeException>("fraction", () => Selection.Truncation(fraction));
     }
 
     /// <summary>Always the individual at a fixed index.</summary>
-    private sealed record FixedSelection(int Index) : ISelectionFactory, ISelection
+    private sealed record FixedSelection(int Index) : Selection
     {
-        public ISelection CreateSelector(int populationSize, int eliteCount) => this;
-        public int Select(in SelectionContext population, int child, int parent, ref Rng rng) => Index;
+        public override Selector CreateSelector(in SelectionSetup setup) => new Fixed(Index);
+
+        private sealed class Fixed(int index) : Selector
+        {
+            public override Parents Select(in SelectionContext population, int child, ref Rng rng) => new(index, index);
+        }
     }
 
     [Fact]
@@ -251,31 +430,53 @@ public class SelectionTests
     }
 
     /// <summary>Records the generation seen by Prepare and checks that Select sees the same one.</summary>
-    private sealed class GenerationProbe : ISelectionFactory, ISelection
+    private sealed record GenerationProbe(List<int> Seen) : Selection
     {
-        public List<int> Seen { get; } = [];
-        public ISelection CreateSelector(int populationSize, int eliteCount) => this;
-        public void Prepare(in SelectionContext population, ref Rng rng) => Seen.Add(population.Generation);
+        public override Selector CreateSelector(in SelectionSetup setup) => new Probe(Seen);
 
-        public int Select(in SelectionContext population, int child, int parent, ref Rng rng)
+        private sealed class Probe(List<int> seen) : Selector
         {
-            Assert.Equal(Seen[^1], population.Generation);
-            return 0;
+            public override void Prepare(in SelectionContext population, ref Rng rng) => seen.Add(population.Generation);
+
+            public override Parents Select(in SelectionContext population, int child, ref Rng rng)
+            {
+                Assert.Equal(seen[^1], population.Generation);
+                return new Parents(0, 1);
+            }
         }
     }
 
     [Fact]
     public void Selectors_see_the_current_generation()
     {
-        var probe = new GenerationProbe();
+        var probe = new GenerationProbe([]);
         GeneticAlgorithm.Create<Sphere>(new GaOptions { Selection = probe, PopulationSize = 50, Seed = 1 }).Run(3);
         Assert.Equal([0, 1, 2], probe.Seen);
+    }
+
+    private sealed record SetupProbe(List<SelectionSetup> Seen) : Selection
+    {
+        public override Selector CreateSelector(in SelectionSetup setup)
+        {
+            Seen.Add(setup);
+            return Tournament().CreateSelector(in setup);
+        }
+    }
+
+    [Fact]
+    public void Selections_are_told_what_stays_fixed()
+    {
+        var probe = new SetupProbe([]);
+        var options = new GaOptions { Selection = probe, PopulationSize = 4, EliteCount = 1, MaxGenerations = 70, Parallel = false };
+        _ = new GeneticAlgorithm<Sphere>(new TableProblem([1, 2, 3, 4]), options);
+        _ = new GeneticAlgorithm<Sphere>(new TableProblem([1, 2, 3, 4], [0, 0, 1, 1]), options);
+        Assert.Equal([new SelectionSetup(4, 3, false, 70), new SelectionSetup(4, 3, true, 70)], probe.Seen);
     }
 
     [Fact]
     public void Engines_sharing_options_do_not_share_selection_state()
     {
-        foreach (ISelectionFactory selection in All)
+        foreach (Selection selection in All)
         {
             var options = new GaOptions { Selection = selection, PopulationSize = 100, Seed = 3, EliteCount = 5 };
             var alone = GeneticAlgorithm.Create<Sphere>(options);

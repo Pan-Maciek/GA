@@ -25,7 +25,7 @@ public class CheckpointTests
     private static GaOptions Options(GaOptions o) => o with
     {
         Seed = 5, PopulationSize = 80, MaxGenerations = 100, EliteCount = 0, MutateDuplicates = true,
-        MutationRate = Rate.Stagnation(normal: 0.1f, stuck: 0.5f, after: 3), Selection = Selection.StochasticUniversalSampling,
+        MutationRate = Rate.Stagnation(normal: 0.1f, stuck: 0.5f, after: 3), Selection = Selection.Proportional(),
     };
 
     private static MemoryStream Save<T>(GeneticAlgorithm<T> ga) where T : IGenome<T>, allows ref struct

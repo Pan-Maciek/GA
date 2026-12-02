@@ -503,26 +503,40 @@ updated. Nothing is allocated, up to 64 copies. A hand-written genome must imple
 
 | `Selection = …` | Parents are drawn |
 |---|---|
-| `Selection.Tournament(size)` (default, size 3) | as the best of `size` random individuals |
-| `Selection.RouletteWheel` | in proportion to fitness, scaled so the worst individual weighs 0 |
-| `Selection.StochasticUniversalSampling` | like the roulette wheel, but with equally spaced pointers (less sampling noise) |
-| `Selection.Rank(pressure)` | by linear rank, from weight `2 - pressure` (worst) to `pressure` (best), `pressure` in [1, 2] (default 2); exact ties share an average weight; ignores score scale |
+| `Selection.Tournament(size)` (default, size 3) | as the best of `size` random individuals; 2.5 means 2 or 3, each half of the time |
+| `Selection.Tournament(size, replacement: false)` | the same, but everyone takes part equally often (less sampling noise, a serial shuffle per generation) |
 | `Selection.Truncation(fraction)` | uniformly from the best `fraction` (default 0.5) of the population |
-| `Selection.Elite` | uniformly from the `EliteCount` best; very greedy unless `EliteCount` is raised |
+| `Selection.Best(count)` | uniformly from the `count` best; very greedy when `count` is small |
+| `Selection.Rank(pressure)` | by linear rank, from weight `2 - pressure` (worst) to `pressure` (best), `pressure` in [1, 2] (default 2); exact ties share an average weight; ignores score scale |
+| `Selection.Proportional()` | in proportion to fitness, scaled so the worst individual weighs 0; sensitive to outliers |
+| `Selection.SigmaScaled(deviations)` | by distance from the mean in standard deviations: the mean weighs 1, `deviations` (default 2) below it 0; tames very good outliers, not very bad ones |
 
 ```csharp
-var ga = GeneticAlgorithm.Create<Rastrigin>(o => o with { Selection = Selection.Truncation(0.3f) });
+var ga = GeneticAlgorithm.Create<Rastrigin>(o => o with { Selection = Selection.Rank(1.8) });
 ```
 
-For a custom method implement `ISelectionFactory` (immutable parameters) and `ISelection` (per-engine state).
-`Prepare` runs once per generation; `Select` runs in parallel and returns a parent's index:
+The last three take a `Sampling`. `Sampling.Universal` (default) is stochastic universal sampling: everyone is first parent
+of its expected number of children, rounded up or down. With `Sampling.Independent` every child spins the wheel on its own,
+which is noisier; `Rank(2, Sampling.Independent)` selects like `Tournament(2)`, only slower.
+
+The two parents of a child are different individuals whenever the method allows it, because crossing an individual with
+itself only makes a copy. It still happens when one individual is the only candidate or has more than about half of the weight.
+
+For a custom method derive from `Selection` (immutable parameters) and `Selector` (state of one engine). `SelectionSetup` holds
+what stays fixed (`Population`, `Children`, `HasConstraints`, `MaxGenerations`), `SelectionContext` the current generation
+(`Scores`, `Violations`, `IsBetter`, `Generation`, and `WorstToBest`, sorted only when used). `Prepare` can be overridden and runs
+once per generation; `Select` runs in parallel and returns both parents of a child:
 
 ```csharp
-sealed record RandomSelection : ISelectionFactory, ISelection
+sealed record RandomSelection : Selection
 {
-    public ISelection CreateSelector(int populationSize, int eliteCount) => this; // stateless
-    public int Select(in SelectionContext population, int child, int parent, ref Rng rng)
-        => rng.NextInt(population.Scores.Length);
+    public override Selector CreateSelector(in SelectionSetup setup) => new Uniform();
+
+    private sealed class Uniform : Selector
+    {
+        public override Parents Select(in SelectionContext population, int child, ref Rng rng)
+            => new(rng.NextInt(population.Count), rng.NextInt(population.Count));
+    }
 }
 ```
 
@@ -538,7 +552,7 @@ default. With cheap fitness a generation takes up to about 15% longer. Duplicate
 or there are fewer distinct genomes than individuals. The elite and the initial population are never changed.
 
 Elitism is independent of the method: the `EliteCount` best are always copied over unchanged. With constraints,
-the wheel methods never give an infeasible genome a larger slice than a feasible one.
+the built-in weights never favour an infeasible genome over a feasible one.
 
 Every individual gets its own `Rng(seed, generation, index)`, with a separate stream for repair, so
 a run with the same seed is identical whether it runs in parallel or sequentially.

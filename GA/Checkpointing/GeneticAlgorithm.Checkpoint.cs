@@ -22,7 +22,7 @@ public partial class GeneticAlgorithm<TGenome>
 
     /// <summary>
     /// Writes the state of the run: population, scores, best individual, generation, seed and elapsed time. Not included are the
-    /// options, the problem's data and the state of a custom <see cref="ISelection"/> or <see cref="IRate"/>.
+    /// options, the problem's data and the state of a custom <see cref="Selector"/> or <see cref="IRate"/>.
     /// </summary>
     public void SaveCheckpoint(Stream stream)
     {

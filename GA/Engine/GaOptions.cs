@@ -33,8 +33,8 @@ public sealed record GaOptions
     /// </summary>
     public bool MutateDuplicates { get; init; }
 
-    /// <summary>How parents are chosen: one of the methods in <see cref="GA.Selection"/> or a custom <see cref="ISelectionFactory"/>.</summary>
-    public ISelectionFactory Selection { get; init; } = new TournamentSelection();
+    /// <summary>How parents are chosen: one of the methods of <see cref="GA.Selection"/>, e.g. <c>Selection.Rank(1.8)</c>, or a custom one.</summary>
+    public Selection Selection { get; init; } = Selection.Tournament();
 
     /// <summary>Seed for reproducible runs. Random when null.</summary>
     public ulong? Seed { get; init; }

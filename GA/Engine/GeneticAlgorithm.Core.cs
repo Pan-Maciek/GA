@@ -2,7 +2,7 @@
 namespace GA;
 
 /// <summary>
-/// Generational GA with configurable parent selection (<see cref="ISelectionFactory"/>) and elitism. Parents and children live in two
+/// Generational GA with configurable parent selection (<see cref="Selection"/>) and elitism. Parents and children live in two
 /// flat <see cref="PopulationStorage"/> buffers that are swapped every generation.
 /// </summary>
 /// <remarks>
@@ -19,7 +19,8 @@ public partial class GeneticAlgorithm<TGenome>
     private readonly ulong _seed;
     private readonly IRate _rate;
     private float _mutationRate;
-    private readonly ISelection _selector;
+    private readonly Selector _selector;
+    private readonly PopulationRanking _ranking;
     private GeometricSkip _mutationSkip;
     private readonly int[] _elite;
     private readonly Action<int, int> _initRange;
@@ -110,7 +111,8 @@ public partial class GeneticAlgorithm<TGenome>
         _parentA = Options.SkipUnchangedChildren ? new int[n] : [];
         _parentB = Options.SkipUnchangedChildren ? new int[n] : [];
         _bestStore = PopulationStorage.For<TGenome>(1);
-        _selector = Options.Selection.CreateSelector(n, _elite.Length)
+        _ranking = new PopulationRanking(_constrained);
+        _selector = Options.Selection.CreateSelector(new SelectionSetup(n, n - _elite.Length, _constrained, Options.MaxGenerations))
             ?? throw new ArgumentException("CreateSelector returned null.", nameof(GaOptions.Selection));
         _initRange = InitRange;
         _breedRange = BreedRange;

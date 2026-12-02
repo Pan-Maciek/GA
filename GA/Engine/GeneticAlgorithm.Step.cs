@@ -18,6 +18,7 @@ public partial class GeneticAlgorithm<TGenome>
 
         // Children use indices below PopulationSize of this stream, so the last index is free.
         var rng = new Rng(_seed, (ulong)Generation, ulong.MaxValue);
+        _ranking.Invalidate();
         _selector.Prepare(CreateSelectionContext(), ref rng);
         if (_hashes.Length == 0)
         {
@@ -79,17 +80,16 @@ public partial class GeneticAlgorithm<TGenome>
         for (int i = start; i < end; i++)
         {
             var rng = new Rng(_seed, (ulong)Generation, (ulong)i);
-            int pa = selector.Select(in population, i - elite, 0, ref rng);
-            int pb = pa;
+            var (pa, pb) = selector.Select(in population, i - elite, ref rng);
             TGenome child = _next.View<TGenome>(i);
 
             if (rng.NextFloat() < crossoverRate)
             {
-                pb = selector.Select(in population, i - elite, 1, ref rng);
                 TGenome.Crossover(_current.View<TGenome>(pa), _current.View<TGenome>(pb), child, ref rng);
             }
             else
             {
+                pb = pa;
                 _current.CopyTo(pa, _next, i);
             }
 

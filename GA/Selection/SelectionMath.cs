@@ -1,4 +1,3 @@
-
 namespace GA;
 
 /// <summary>Non-generic building blocks of the selection methods. None of them allocates.</summary>
@@ -15,15 +14,30 @@ internal static class SelectionMath
         return va != vb ? va < vb : scores[a] > scores[b];
     }
 
-    /// <summary>
-    /// Fills <paramref name="wheel"/> with cumulative weights; the last entry is the (always positive) total.
-    /// </summary>
+    /// <summary>Fills <paramref name="wheel"/> with the cumulative weights of <paramref name="weighting"/>; the last entry is the (always positive) total.</summary>
+    public static void BuildWheel(IWeighting weighting, in SelectionContext population, double[] wheel)
+    {
+        Array.Clear(wheel);
+        weighting.Fill(in population, wheel);
+        double total = 0;
+        for (int i = 0; i < wheel.Length; i++)
+        {
+            if (wheel[i] > 0) total += wheel[i]; // false for NaN
+            wheel[i] = total;
+        }
+        if (!double.IsFinite(total)) throw new InvalidOperationException($"The sum of the weights of {weighting.GetType().Name} is not finite.");
+        if (total > 0) return;
+        for (int i = 0; i < wheel.Length; i++) wheel[i] = i + 1; // nothing to tell individuals apart
+    }
+
+    /// <summary>Weights that grow linearly with the score.</summary>
     /// <remarks>
-    /// Scores are scaled to [0, 1] between the worst and the best. When violations differ, with f the infeasible
-    /// fraction of the population, feasible individuals weigh f + scaled score and infeasible ones f * closeness to
-    /// feasibility. No infeasible individual outweighs a feasible one, and the wheel changes smoothly as f goes to 0.
+    /// Scores are scaled to [0, 1] between the worst and the best or, with <paramref name="deviations"/>, so that the mean is 1 and that
+    /// many standard deviations below it 0. When violations differ, with f the infeasible fraction of the population, feasible
+    /// individuals weigh f + scaled score and infeasible ones f * closeness to feasibility. No infeasible individual outweighs a
+    /// feasible one, and the weights change smoothly as f goes to 0.
     /// </remarks>
-    public static void BuildWheel(ReadOnlySpan<double> scores, ReadOnlySpan<double> violations, double[] wheel)
+    public static void FillByScore(ReadOnlySpan<double> scores, ReadOnlySpan<double> violations, Span<double> weights, double? deviations)
     {
         int n = scores.Length;
         double minViolation = double.PositiveInfinity, maxViolation = 0; // max over finite values
@@ -55,81 +69,40 @@ internal static class SelectionMath
         double range = max * 0.5 - min * 0.5;
         double violationRange = maxViolation - minViolation;
 
-        double total = 0;
+        // weight = offset + slope * (score scaled to [0, 1])
+        double offset = 0, slope = 1;
+        if (deviations is double limit && range > 0)
+        {
+            double sum = 0, squares = 0;
+            int count = 0;
+            for (int i = 0; i < n; i++)
+            {
+                if ((mixed && violations[i] > 0) || !double.IsFinite(scores[i])) continue;
+                double x = (scores[i] * 0.5 - min * 0.5) / range;
+                sum += x;
+                squares += x * x;
+                count++;
+            }
+            double mean = sum / count;
+            slope = 1 / (limit * Math.Sqrt(Math.Max(squares / count - mean * mean, double.Epsilon)));
+            offset = 1 - mean * slope;
+        }
+
         for (int i = 0; i < n; i++)
         {
-            double weight, v = violations[i];
+            double v = violations[i], s = scores[i];
             if (mixed && v > 0)
             {
-                weight = !double.IsFinite(v) ? 0
+                weights[i] = !double.IsFinite(v) ? 0
                     : violationRange > 0 ? f * ((maxViolation - v) / violationRange)
                     : f;
             }
             else
             {
-                double s = scores[i];
-                weight = f + (anyInfinite ? (double.IsPositiveInfinity(s) ? 1 : 0)
+                weights[i] = f + (anyInfinite ? (double.IsPositiveInfinity(s) ? 1 : 0)
                     : !double.IsFinite(s) ? 0
-                    : range > 0 ? (s * 0.5 - min * 0.5) / range
+                    : range > 0 ? Math.Max(0, offset + slope * ((s * 0.5 - min * 0.5) / range))
                     : 1);
-            }
-            total += weight;
-            wheel[i] = total;
-        }
-        if (total > 0) return;
-        for (int i = 0; i < n; i++) wheel[i] = i + 1; // nothing to tell individuals apart (e.g. all scores -infinity)
-    }
-
-    /// <summary>
-    /// Fills <paramref name="wheel"/> with cumulative linear-ranking weights: <c>2 - pressure</c> for the worst position up to
-    /// <paramref name="pressure"/> for the best, equal individuals sharing the average of their positions' weights.
-    /// <paramref name="order"/> is scratch space. The last entry is the total, the population size.
-    /// </summary>
-    public static void BuildRankWheel(ReadOnlySpan<double> scores, ReadOnlySpan<double> violations, double pressure, int[] order, double[] wheel)
-    {
-        int n = scores.Length;
-        for (int i = 0; i < n; i++) order[i] = i;
-        SortWorstFirst(scores, violations, order);
-
-        double low = 2 - pressure, step = n > 1 ? (2 * pressure - 2) / (n - 1) : 0;
-        for (int p = 0; p < n;)
-        {
-            int first = order[p], q = p + 1;
-            while (q < n && violations[order[q]] == violations[first] && scores[order[q]] == scores[first]) q++;
-            double weight = n > 1 ? low + step * (p + q - 1) * 0.5 : 1; // the weight at the mean position of the tie
-            for (int k = p; k < q; k++) wheel[order[k]] = weight;
-            p = q;
-        }
-        double total = 0;
-        for (int i = 0; i < n; i++)
-        {
-            total += wheel[i];
-            wheel[i] = total;
-        }
-    }
-
-    /// <summary>Heapsort of <paramref name="order"/> from the worst to the best individual: in place, no allocation, and safe even when scores are NaN.</summary>
-    private static void SortWorstFirst(ReadOnlySpan<double> scores, ReadOnlySpan<double> violations, int[] order)
-    {
-        int n = order.Length;
-        for (int root = n / 2 - 1; root >= 0; root--) SiftDown(scores, violations, order, root, n);
-        for (int end = n - 1; end > 0; end--)
-        {
-            (order[0], order[end]) = (order[end], order[0]);
-            SiftDown(scores, violations, order, 0, end);
-        }
-
-        // Max-heap whose largest element is the best individual, so the best ends up last.
-        static void SiftDown(ReadOnlySpan<double> scores, ReadOnlySpan<double> violations, int[] order, int root, int count)
-        {
-            while (true)
-            {
-                int child = 2 * root + 1;
-                if (child >= count) return;
-                if (child + 1 < count && Better(scores, violations, order[child + 1], order[child])) child++;
-                if (!Better(scores, violations, order[child], order[root])) return;
-                (order[root], order[child]) = (order[child], order[root]);
-                root = child;
             }
         }
     }
@@ -138,8 +111,23 @@ internal static class SelectionMath
     public static int Spin(double[] wheel, ref Rng rng)
     {
         double total = wheel[^1];
-        double point = Math.Min(rng.NextDouble() * total, Math.BitDecrement(total));
-        // First entry above the point: zero-width slices can never be hit.
+        return Find(wheel, rng.NextDouble() * total);
+    }
+
+    /// <summary>Like <see cref="Spin"/>, as if slice <paramref name="excluded"/> were cut out. Returns it only when nothing else has weight.</summary>
+    public static int SpinExcept(double[] wheel, int excluded, ref Rng rng)
+    {
+        double start = excluded > 0 ? wheel[excluded - 1] : 0, end = wheel[excluded];
+        double rest = start + (wheel[^1] - end);
+        if (!(rest > 0)) return excluded;
+        double point = Math.Min(rng.NextDouble() * rest, Math.BitDecrement(rest));
+        return Find(wheel, point < start ? point : end + (point - start));
+    }
+
+    /// <summary>First entry above the point: zero-width slices can never be hit.</summary>
+    private static int Find(double[] wheel, double point)
+    {
+        point = Math.Min(point, Math.BitDecrement(wheel[^1]));
         int lo = 0, hi = wheel.Length - 1;
         while (lo < hi)
         {
@@ -170,6 +158,22 @@ internal static class SelectionMath
         {
             int j = rng.NextInt(i + 1);
             (items[i], items[j]) = (items[j], items[i]);
+        }
+    }
+
+    /// <summary>
+    /// Swaps partners so that nobody is paired with itself, keeping how often everyone is selected. A few random tries per
+    /// conflict: some stay when one individual dominates both lists.
+    /// </summary>
+    public static void SeparatePairs(ReadOnlySpan<int> first, Span<int> second, ref Rng rng)
+    {
+        for (int i = 0; i < first.Length; i++)
+        {
+            for (int tries = 0; tries < 16 && first[i] == second[i]; tries++)
+            {
+                int j = rng.NextInt(first.Length);
+                if (second[j] != first[i] && second[i] != first[j]) (second[i], second[j]) = (second[j], second[i]);
+            }
         }
     }
 

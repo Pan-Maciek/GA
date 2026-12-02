@@ -1,17 +1,20 @@
-
 namespace GA;
 
-/// <summary>What a selection method sees of the current generation.</summary>
+/// <summary>What a selection method sees of the current generation. What never changes is in <see cref="SelectionSetup"/>.</summary>
 public readonly ref struct SelectionContext
 {
-    internal SelectionContext(ReadOnlySpan<double> scores, ReadOnlySpan<double> violations, ReadOnlySpan<int> elite, bool hasConstraints, int generation)
+    private readonly PopulationRanking _ranking;
+
+    internal SelectionContext(ReadOnlySpan<double> scores, ReadOnlySpan<double> violations, PopulationRanking ranking, int generation)
     {
         Scores = scores;
         Violations = violations;
-        Elite = elite;
-        HasConstraints = hasConstraints;
+        _ranking = ranking;
         Generation = generation;
     }
+
+    /// <summary>Number of individuals.</summary>
+    public int Count => Scores.Length;
 
     /// <summary>Canonical scores: higher is better, also for minimisation problems.</summary>
     public ReadOnlySpan<double> Scores { get; }
@@ -19,11 +22,12 @@ public readonly ref struct SelectionContext
     /// <summary>Total constraint violations; 0 = feasible.</summary>
     public ReadOnlySpan<double> Violations { get; }
 
-    /// <summary>Indices of the <see cref="GaOptions.EliteCount"/> best individuals, best first.</summary>
-    public ReadOnlySpan<int> Elite { get; }
-
-    /// <summary>When false every violation is 0 and comparing <see cref="Scores"/> is enough.</summary>
-    public bool HasConstraints { get; }
+    /// <summary>
+    /// Indices of all individuals from the worst to the best, by the feasibility rules; ties are in no particular order. Sorted on first use in
+    /// a generation, so it costs nothing when unused. Read it in <see cref="Selector.Prepare"/>, not first in
+    /// <see cref="Selector.Select"/>, where the other threads would wait for the sort.
+    /// </summary>
+    public ReadOnlySpan<int> WorstToBest => _ranking.Get(Scores, Violations);
 
     /// <summary>Generations completed so far: 0 while the first children are bred. For methods that change over time.</summary>
     public int Generation { get; }

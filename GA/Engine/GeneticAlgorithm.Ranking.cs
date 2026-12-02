@@ -2,7 +2,7 @@ namespace GA;
 
 public partial class GeneticAlgorithm<TGenome>
 {
-    private SelectionContext CreateSelectionContext() => new(_scores, _violations, _elite, _constrained, Generation);
+    private SelectionContext CreateSelectionContext() => new(_scores, _violations, _ranking, Generation);
 
     /// <summary>Fills <see cref="_elite"/> with the indices of the top individuals (best first).</summary>
     private void SelectElite()

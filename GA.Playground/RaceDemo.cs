@@ -148,11 +148,11 @@ public sealed class RacePage : RunPage
 {
     private const int Lanes = 4, CityCount = 60;
 
-    private static readonly (string Name, ISelectionFactory Selection)[] Selections =
+    private static readonly (string Name, Selection Selection)[] Selections =
     [
-        ("Tournament (2)", Selection.Tournament(2)), ("Tournament (7)", Selection.Tournament(7)), ("Roulette wheel", Selection.RouletteWheel),
-        ("Stochastic universal", Selection.StochasticUniversalSampling), ("Rank", Selection.Rank()), ("Truncation (30%)", Selection.Truncation(0.3f)),
-        ("Elite only", Selection.Elite),
+        ("Tournament (2)", Selection.Tournament(2)), ("Tournament (7)", Selection.Tournament(7)), ("Roulette wheel", Selection.Proportional(Sampling.Independent)),
+        ("Stochastic universal", Selection.Proportional()), ("Rank", Selection.Rank()), ("Truncation (30%)", Selection.Truncation(0.3f)),
+        ("Truncation (2%)", Selection.Truncation(0.02)), ("Sigma scaled", Selection.SigmaScaled()),
     ];
 
     private static readonly (string Name, Func<float, IRate> Create)[] Rates =
