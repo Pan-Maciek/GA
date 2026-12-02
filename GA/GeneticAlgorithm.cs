@@ -69,6 +69,7 @@ public class GeneticAlgorithm<TGenome>
     private readonly bool _constrained;
     private readonly ulong _seed;
     private readonly float _mutationRate;
+    private readonly int _tournamentSize;
     private readonly GeometricSkip _mutationSkip;
     private readonly int[] _elite;
     private readonly Action<int, int> _initRange;
@@ -121,6 +122,7 @@ public class GeneticAlgorithm<TGenome>
         _mutationRate = Options.MutationRate ?? 1f / Math.Max(1, TGenome.GeneCount);
         _mutationSkip = new GeometricSkip(_mutationRate);
         _elite = new int[Options.EliteCount];
+        _tournamentSize = Options.TournamentSize;
 
         int n = Options.PopulationSize;
         _current = PopulationStorage.For<TGenome>(n);
@@ -285,9 +287,20 @@ public class GeneticAlgorithm<TGenome>
     private int Tournament(ref Rng rng)
     {
         var scores = _scores;
-        var violations = _violations;
         int best = rng.NextInt(scores.Length);
-        for (int k = 1; k < Options.TournamentSize; k++)
+        int size = _tournamentSize;
+        if (!_constrained)
+        {
+            // Every violation is 0: skip that array, random reads into it would double the cache footprint.
+            for (int k = 1; k < size; k++)
+            {
+                int c = rng.NextInt(scores.Length);
+                if (scores[c] > scores[best]) best = c;
+            }
+            return best;
+        }
+        var violations = _violations;
+        for (int k = 1; k < size; k++)
         {
             int c = rng.NextInt(scores.Length);
             if (Better(scores, violations, c, best)) best = c;

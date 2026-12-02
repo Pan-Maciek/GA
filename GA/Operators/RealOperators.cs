@@ -15,8 +15,10 @@ public static class RealOperators
         where T : unmanaged, IBinaryFloatingPointIeee754<T>
     {
         double lo = double.CreateTruncating(min), hi = double.CreateTruncating(max);
+        Rng r = rng; // see Blend
         for (int i = 0; i < genes.Length; i++)
-            genes[i] = ToDomain(Lerp(lo, hi, rng.NextDouble()), min, max);
+            genes[i] = ToDomain(Lerp(lo, hi, r.NextDouble()), min, max);
+        rng = r;
     }
 
     public static void Gaussian<T>(Span<T> genes, T min, T max, T sigma, float rate, ref Rng rng)
@@ -105,14 +107,18 @@ public static class RealOperators
         where T : unmanaged, IBinaryFloatingPointIeee754<T>
     {
         double al = double.CreateTruncating(alpha);
+        Rng r = rng; // a local copy stays in registers; through the ref every draw is a chain of stores and reloads
         for (int i = 0; i < child.Length; i++)
         {
             double x = double.CreateTruncating(a[i]), y = double.CreateTruncating(b[i]);
-            double lo = Math.Min(x, y), hi = Math.Max(x, y);
+            // Native min/max are one instruction each. The operand order makes a NaN in either parent reach lo or hi,
+            // so it propagates like Math.Min/Max would; only the sign of a zero can differ.
+            double lo = double.MinNative(x, y), hi = double.MaxNative(y, x);
             // Uniform on [lo - alpha*w, hi + alpha*w], expressed as a position relative to [lo, hi].
-            double t = rng.NextDouble() * (1.0 + 2.0 * al) - al;
+            double t = r.NextDouble() * (1.0 + 2.0 * al) - al;
             child[i] = ToDomain(Lerp(lo, hi, t), min, max);
         }
+        rng = r;
     }
 
     /// <summary>Simulated binary crossover (one child, randomly one of the SBX pair per gene).</summary>
@@ -120,6 +126,7 @@ public static class RealOperators
         where T : unmanaged, IBinaryFloatingPointIeee754<T>
     {
         double exponent = 1.0 / (double.CreateTruncating(eta) + 1.0);
+        Rng r = rng; // see Blend
         for (int i = 0; i < child.Length; i++)
         {
             T va = a[i], vb = b[i];
@@ -129,8 +136,8 @@ public static class RealOperators
                 continue;
             }
             // Bits [11..63] give a uniform double in [0, 1); disjoint bit 0 picks between the SBX pair.
-            ulong raw = rng.NextUInt64();
-            double u = (raw >> 11) * (1.0 / (1UL << 53));
+            ulong raw = r.NextUInt64();
+            double u = (long)(raw >> 11) * (1.0 / (1UL << 53));
             double beta = u <= 0.5
                 ? Math.Pow(2.0 * u, exponent)
                 : Math.Pow(1.0 / (2.0 * (1.0 - u)), exponent);
@@ -140,6 +147,7 @@ public static class RealOperators
             double mid = x * 0.5 + y * 0.5, halfDiff = x * 0.5 - y * 0.5;
             child[i] = ToDomain(halfDiff == 0 ? mid : mid + beta * halfDiff, min, max);
         }
+        rng = r;
     }
 
     /// <summary>

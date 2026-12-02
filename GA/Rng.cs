@@ -38,11 +38,11 @@ public struct Rng
 
     /// <summary>Uniform in [0, 1).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public float NextFloat() => (NextUInt64() >> 40) * (1.0f / (1 << 24));
+    public float NextFloat() => (long)(NextUInt64() >> 40) * (1.0f / (1 << 24)); // long: see NextDouble
 
     /// <summary>Uniform in [0, 1).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public double NextDouble() => (NextUInt64() >> 11) * (1.0 / (1UL << 53));
+    public double NextDouble() => (long)(NextUInt64() >> 11) * (1.0 / (1UL << 53)); // signed: one instruction; ulong -> double needs a branchy sequence before AVX-512
 
     /// <summary>Uniform in [0, exclusiveMax).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -123,7 +123,7 @@ public readonly struct GeometricSkip
     {
         if (_mode != 0) return _mode == 1 ? 0 : Never;
         // Uniform on the 2^52 odd multiples of 2^-53 in (0, 1): exact in IEEE-754 double, never 0 or 1.
-        double u = ((rng.NextUInt64() >> 11) | 1UL) * (1.0 / (1UL << 53));
+        double u = (long)((rng.NextUInt64() >> 11) | 1UL) * (1.0 / (1UL << 53));
         double skip = Math.Log(u) * _invLog;
         // Catches NaN, +Inf and anything that would not fit an int.
         if (!(skip < Never) || skip < 0) return Never;
