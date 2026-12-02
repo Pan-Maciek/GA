@@ -312,6 +312,7 @@ public sealed partial class SplatProblem
     }
 
     [Fitness(Goal.Minimize)]
+    [SkipLocalsInit]
     public float MeanSquaredError(SplatScene g)
     {
         Span<float> canvas = stackalloc float[Pixels];
@@ -320,6 +321,7 @@ public sealed partial class SplatProblem
     }
 
     [Fitness(Goal.Minimize)]
+    [SkipLocalsInit]
     public float MeanSquaredErrorCompact(CompactSplatScene g)
     {
         Span<float> canvas = stackalloc float[Pixels];
