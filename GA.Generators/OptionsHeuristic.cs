@@ -65,7 +65,7 @@ internal sealed record OptionsHeuristic(
         yield return ("", $"U = {Units} mutable units ({RealScalars + IntegerScalars} scalars + {EnumGenes} enums + {Bits} bits)");
         yield return ("PopulationSize", $"{PopulationSize} = 10 × D = {10 * Variables}, rounded up to a multiple of 10, clamped to [{MinPopulation}, {MaxPopulation}]");
         yield return ("EliteCount", $"{EliteCount} = 1% of the population, at least 1");
-        yield return ("TournamentSize", $"{TournamentSize} = 2 below 200 individuals (keeps diversity), 3 from 200 up");
+        yield return ("Selection", $"Tournament({TournamentSize}) = size 2 below 200 individuals (keeps diversity), 3 from 200 up");
         yield return ("MutationRate", $"{Text.Number(MutationRate)} = 1 / U: one mutated unit per child on average");
         yield return ("CrossoverRate", $"{Text.Number(CrossoverRate)} = usual value for generational GAs");
         yield return ("MaxGenerations", $"{MaxGenerations} = 50 × D = {50 * Variables}, rounded up to a multiple of 100, clamped to [{MinGenerations}, {MaxGenerationsCap}]");

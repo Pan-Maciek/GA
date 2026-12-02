@@ -16,7 +16,8 @@ public sealed record GaOptions
     /// <summary>Number of best individuals copied unchanged into the next generation. Must be less than <see cref="PopulationSize"/>.</summary>
     public int EliteCount { get; init; } = 2;
 
-    public int TournamentSize { get; init; } = 3;
+    /// <summary>How parents are chosen: one of the methods in <see cref="GA.Selection"/> or a custom <see cref="ISelection"/>.</summary>
+    public ISelection Selection { get; init; } = new TournamentSelection();
 
     /// <summary>Seed for reproducible runs. Random when null.</summary>
     public ulong? Seed { get; init; }
@@ -50,7 +51,7 @@ public static class GeneticAlgorithm
 }
 
 /// <summary>
-/// Generational GA with tournament selection and elitism. Parents and children live in two
+/// Generational GA with configurable parent selection (<see cref="ISelection"/>) and elitism. Parents and children live in two
 /// flat <see cref="PopulationStorage"/> buffers that are swapped every generation.
 /// </summary>
 /// <remarks>
@@ -69,7 +70,7 @@ public class GeneticAlgorithm<TGenome>
     private readonly bool _constrained;
     private readonly ulong _seed;
     private readonly float _mutationRate;
-    private readonly int _tournamentSize;
+    private readonly IParentSelector _selector;
     private readonly GeometricSkip _mutationSkip;
     private readonly int[] _elite;
     private readonly Action<int, int> _initRange;
@@ -106,10 +107,10 @@ public class GeneticAlgorithm<TGenome>
         Options = options ?? problem.CreateOptions();
         ArgumentOutOfRangeException.ThrowIfNegative(Options.MaxGenerations, nameof(GaOptions.MaxGenerations));
         ArgumentOutOfRangeException.ThrowIfLessThan(Options.PopulationSize, 1, nameof(GaOptions.PopulationSize));
-        ArgumentOutOfRangeException.ThrowIfLessThan(Options.TournamentSize, 1, nameof(GaOptions.TournamentSize));
         ArgumentOutOfRangeException.ThrowIfNegative(Options.EliteCount, nameof(GaOptions.EliteCount));
         // At least one slot must be bred, otherwise the population can never change.
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(Options.EliteCount, Options.PopulationSize, nameof(GaOptions.EliteCount));
+        ArgumentNullException.ThrowIfNull(Options.Selection, nameof(GaOptions.Selection));
         if (Options.MutationRate is float mutationRate) ThrowIfNotProbability(mutationRate, nameof(GaOptions.MutationRate));
         ThrowIfNotProbability(Options.CrossoverRate, nameof(GaOptions.CrossoverRate));
         if (Options.MaxDegreeOfParallelism is int maxDegree)
@@ -122,7 +123,6 @@ public class GeneticAlgorithm<TGenome>
         _mutationRate = Options.MutationRate ?? 1f / Math.Max(1, TGenome.GeneCount);
         _mutationSkip = new GeometricSkip(_mutationRate);
         _elite = new int[Options.EliteCount];
-        _tournamentSize = Options.TournamentSize;
 
         int n = Options.PopulationSize;
         _current = PopulationStorage.For<TGenome>(n);
@@ -131,6 +131,8 @@ public class GeneticAlgorithm<TGenome>
         _nextScores = new double[n];
         _violations = new double[n];
         _nextViolations = new double[n];
+        _selector = Options.Selection.CreateSelector(n, _elite.Length)
+            ?? throw new ArgumentException("CreateSelector returned null.", nameof(GaOptions.Selection));
         _initRange = InitRange;
         _breedRange = BreedRange;
         int effectiveDegree = Options.Parallel
@@ -215,6 +217,9 @@ public class GeneticAlgorithm<TGenome>
             _nextViolations[k] = _violations[_elite[k]];
         }
 
+        // Children use indices below PopulationSize of this stream, so the last index is free.
+        var rng = new Rng(_seed, (ulong)Generation, ulong.MaxValue);
+        _selector.Prepare(CreateSelectionContext(), ref rng);
         ForRange(elite, PopulationSize, _breedRange);
 
         (_current, _next) = (_next, _current);
@@ -245,15 +250,18 @@ public class GeneticAlgorithm<TGenome>
     private void BreedRange(int start, int end)
     {
         float crossoverRate = Options.CrossoverRate;
+        var selector = _selector;
+        var population = CreateSelectionContext();
+        int elite = _elite.Length;
         for (int i = start; i < end; i++)
         {
             var rng = new Rng(_seed, (ulong)Generation, (ulong)i);
-            int pa = Tournament(ref rng);
+            int pa = selector.Select(in population, i - elite, 0, ref rng);
             TGenome child = _next.View<TGenome>(i);
 
             if (rng.NextFloat() < crossoverRate)
             {
-                int pb = Tournament(ref rng);
+                int pb = selector.Select(in population, i - elite, 1, ref rng);
                 TGenome.Crossover(_current.View<TGenome>(pa), _current.View<TGenome>(pb), child, ref rng);
             }
             else
@@ -272,41 +280,7 @@ public class GeneticAlgorithm<TGenome>
     /// <summary>Rng stream for repairing generation <paramref name="generation"/>; disjoint from the breeding streams (0, 1, ...) and initialisation (ulong.MaxValue).</summary>
     private static ulong RepairStream(int generation) => ulong.MaxValue - 1 - (ulong)generation;
 
-    /// <summary>
-    /// Deb's feasibility rules: lower total violation wins; equal violation (e.g. both feasible) falls back to the score.
-    /// Without constraints every violation is 0, so this is a plain score comparison.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool Better(double[] scores, double[] violations, int a, int b)
-    {
-        double va = violations[a], vb = violations[b];
-        return va != vb ? va < vb : scores[a] > scores[b];
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private int Tournament(ref Rng rng)
-    {
-        var scores = _scores;
-        int best = rng.NextInt(scores.Length);
-        int size = _tournamentSize;
-        if (!_constrained)
-        {
-            // Every violation is 0: skip that array, random reads into it would double the cache footprint.
-            for (int k = 1; k < size; k++)
-            {
-                int c = rng.NextInt(scores.Length);
-                if (scores[c] > scores[best]) best = c;
-            }
-            return best;
-        }
-        var violations = _violations;
-        for (int k = 1; k < size; k++)
-        {
-            int c = rng.NextInt(scores.Length);
-            if (Better(scores, violations, c, best)) best = c;
-        }
-        return best;
-    }
+    private SelectionContext CreateSelectionContext() => new(_scores, _violations, _elite, _constrained, Generation);
 
     /// <summary>Fills <see cref="_elite"/> with the indices of the top individuals (best first).</summary>
     private void SelectElite()
@@ -316,9 +290,9 @@ public class GeneticAlgorithm<TGenome>
         int filled = 0;
         for (int i = 0; i < _scores.Length; i++)
         {
-            if (filled == k && !Better(_scores, _violations, i, _elite[k - 1])) continue;
+            if (filled == k && !SelectionMath.Better(_scores, _violations, i, _elite[k - 1])) continue;
             int pos = filled < k ? filled++ : k - 1;
-            while (pos > 0 && Better(_scores, _violations, i, _elite[pos - 1]))
+            while (pos > 0 && SelectionMath.Better(_scores, _violations, i, _elite[pos - 1]))
             {
                 _elite[pos] = _elite[pos - 1];
                 pos--;
@@ -331,7 +305,7 @@ public class GeneticAlgorithm<TGenome>
     {
         int best = 0;
         for (int i = 1; i < _scores.Length; i++)
-            if (Better(_scores, _violations, i, best)) best = i;
+            if (SelectionMath.Better(_scores, _violations, i, best)) best = i;
         _bestIndex = best;
     }
 

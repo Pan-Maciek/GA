@@ -148,7 +148,7 @@ Selection follows **Deb's feasibility rules**:
 2. Two infeasible genomes are ranked by total violation.
 3. Two feasible genomes are ranked by fitness.
 
-These rules apply to tournaments, elitism and `Best`, so there is no penalty weight to tune.
+These rules apply to tournaments, truncation, elitism and `Best`, so there is no penalty weight to tune.
 `BestIsFeasible`, `BestViolation`, `GetViolation(i)` and `Violations` report feasibility. Use constraints
 for limits a genome can break and still be worth comparing, and repair when fixing a genome is cheap and
 always possible. Hand-written `IProblem<T>` implementations get no-op defaults for both.
@@ -165,7 +165,7 @@ from its complexity:
 |---|---|
 | `PopulationSize` | 10 × D, rounded up to 10, clamped to [50, 1000] |
 | `EliteCount` | 1% of the population, at least 1 |
-| `TournamentSize` | 2 below 200 individuals, 3 from 200 up |
+| `Selection` | `Selection.Tournament(size)`: size 2 below 200 individuals, 3 from 200 up |
 | `MutationRate` | 1 / U (one mutated unit per child on average) |
 | `CrossoverRate` | 0.9 |
 | `MaxGenerations` | 50 × D, rounded up to 100, clamped to [200, 5000] |
@@ -208,10 +208,37 @@ Like the Regex source generator, the output is meant to be read:
 ### Engine
 `GeneticAlgorithm<TGenome>` is generational and double-buffered:
 
-- tournament selection (by feasibility first when the problem has constraints)
+- parent selection chosen with `Selection` (see below; by feasibility first when the problem has constraints)
 - elitism (`EliteCount`, default 2)
 - crossover probability (`CrossoverRate`, default 0.9)
 - parallel breeding and evaluation
+
+| `Selection = …` | Parents are drawn |
+|---|---|
+| `Selection.Tournament(size)` (default, size 3) | as the best of `size` random individuals |
+| `Selection.RouletteWheel` | in proportion to fitness, scaled so the worst individual weighs 0 |
+| `Selection.StochasticUniversalSampling` | like the roulette wheel, but with equally spaced pointers (less sampling noise) |
+| `Selection.Truncation(fraction)` | uniformly from the best `fraction` (default 0.5) of the population |
+| `Selection.Elite` | uniformly from the `EliteCount` best; very greedy unless `EliteCount` is raised |
+
+```csharp
+var ga = GeneticAlgorithm.Create<Rastrigin>(o => o with { Selection = Selection.Truncation(0.3f) });
+```
+
+For a custom method implement `ISelection` (immutable parameters) and `IParentSelector` (per-engine state).
+`Prepare` runs once per generation; `Select` runs in parallel and returns a parent's index:
+
+```csharp
+sealed record RandomSelection : ISelection, IParentSelector
+{
+    public IParentSelector CreateSelector(int populationSize, int eliteCount) => this; // stateless
+    public int Select(in SelectionContext population, int child, int parent, ref Rng rng)
+        => rng.NextInt(population.Scores.Length);
+}
+```
+
+Elitism is independent of the method: the `EliteCount` best are always copied over unchanged. With constraints,
+the two wheel methods never give an infeasible genome a larger slice than a feasible one.
 
 Every individual gets its own `Rng(seed, generation, index)`, with a separate stream for repair, so
 a run with the same seed is identical whether it runs in parallel or sequentially.

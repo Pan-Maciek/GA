@@ -432,7 +432,7 @@ internal static class Emitter
         w.Open();
         w.Line($"PopulationSize = {o.PopulationSize},");
         w.Line($"EliteCount = {o.EliteCount},");
-        w.Line($"TournamentSize = {o.TournamentSize},");
+        w.Line($"Selection = global::GA.Selection.Tournament({o.TournamentSize}),");
         w.Line($"MutationRate = {Literal(o.MutationRate, "float")},");
         w.Line($"CrossoverRate = {Literal(o.CrossoverRate, "float")},");
         w.Line($"MaxGenerations = {o.MaxGenerations},");

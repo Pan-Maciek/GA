@@ -250,7 +250,7 @@ public sealed partial class SplatProblem
     {
         PopulationSize = 2048,
         EliteCount = 16,
-        TournamentSize = 4,
+        Selection = Selection.Tournament(4),
         MaxGenerations = 400,
     };
 
@@ -259,7 +259,7 @@ public sealed partial class SplatProblem
     {
         PopulationSize = 1024,
         EliteCount = 8,
-        TournamentSize = 3,
+        Selection = Selection.Tournament(3),
         MaxGenerations = 250,
     };
 
@@ -644,7 +644,7 @@ public static class SplatStressTest
         {
             PopulationSize = 2048,
             EliteCount = 16,
-            TournamentSize = 4,
+            Selection = Selection.Tournament(4),
             CrossoverRate = 0.92f,
             Seed = 20261202UL,
             Parallel = true,
@@ -703,7 +703,7 @@ public static class SplatStressTest
             {
                 PopulationSize = islandPop,
                 EliteCount = 6,
-                TournamentSize = 4,
+                Selection = Selection.Tournament(4),
                 // Diversify mutation pressure across the ring (exploration vs exploitation islands)
                 MutationRate = 0.008f + 0.003f * (idx % 4),
                 CrossoverRate = 0.90f,

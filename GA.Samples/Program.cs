@@ -79,7 +79,7 @@ SplatStressTest.RunAll(stressSeconds);
 
 static void Describe(GaOptions o) => Console.WriteLine(
     $"  options: population {o.PopulationSize}, max {o.MaxGenerations} generations, mutation {o.MutationRate:G3}, " +
-    $"elite {o.EliteCount}, tournament {o.TournamentSize}");
+    $"elite {o.EliteCount}, {o.Selection}");
 
 static void Run(string title, Action body)
 {
