@@ -633,8 +633,8 @@ internal static class Emitter
         void Describe(GeneModel g, int offset) => text.Append(string.Join("|",
             g.Name, g.Kind, g.Storage, g.ValueStorage, g.ElementType, offset.ToString(CultureInfo.InvariantCulture),
             g.Length.ToString(CultureInfo.InvariantCulture), g.Count.ToString(CultureInfo.InvariantCulture),
-            BitConverter.DoubleToInt64Bits(g.Min).ToString(CultureInfo.InvariantCulture), BitConverter.DoubleToInt64Bits(g.Max).ToString(CultureInfo.InvariantCulture),
-            g.IntegerMin.ToString(CultureInfo.InvariantCulture), g.IntegerMax.ToString(CultureInfo.InvariantCulture),
+            BitConverter.DoubleToInt64Bits(g.Domain.Min).ToString(CultureInfo.InvariantCulture), BitConverter.DoubleToInt64Bits(g.Domain.Max).ToString(CultureInfo.InvariantCulture),
+            g.Domain.IntegerMin.ToString(CultureInfo.InvariantCulture), g.Domain.IntegerMax.ToString(CultureInfo.InvariantCulture),
             g.Gray, string.Join(",", g.EnumMembers))).Append('\n');
     }
 
@@ -749,8 +749,8 @@ internal static class Emitter
             {
                 double steps = Math.Pow(2, g.Count) - 1;
                 string resolution = g.IsInteger
-                    ? Number(Math.Max(1, (g.Max - g.Min) / steps))
-                    : Number((g.Max - g.Min) / steps);
+                    ? Number(Math.Max(1, (g.Domain.Max - g.Domain.Min) / steps))
+                    : Number((g.Domain.Max - g.Domain.Min) / steps);
                 lines.Add(("Encoding", $"{g.Count}-bit fixed point{(g.Gray ? ", Gray-coded" : "")}; step ≈ {resolution}"));
             }
             if (g.Kind == GeneKind.Bool) lines.Add(("Encoding", "1 bit per flag"));
@@ -894,14 +894,15 @@ internal static class Emitter
         ? "{ " + string.Join(", ", p.Gene.EnumMembers.Select(MemberName)) + " }"
         : p.Gene.Kind == GeneKind.Bool ? "{ false, true }"
         : p.Gene.Kind == GeneKind.Permutation ? $"permutations of 0..{p.Gene.Length - 1}"
-        : $"[{Number(p.Gene.Min)}, {Number(p.Gene.Max)}]";
+        : p.Gene.IsInteger ? $"[{Text.Integer(p.Gene.Domain.IntegerMin)}, {Text.Integer(p.Gene.Domain.IntegerMax)}]"
+        : $"[{Number(p.Gene.Domain.Min)}, {Number(p.Gene.Domain.Max)}]";
 
     private static string MemberName(string fullyQualified) => fullyQualified.Substring(fullyQualified.LastIndexOf('.') + 1).TrimStart('@');
 
     private static string MutationText(Placed p, bool brief)
     {
         var op = p.Gene.Mutation;
-        double range = p.Gene.Max - p.Gene.Min;
+        double range = p.Gene.Domain.Max - p.Gene.Domain.Min;
         return op.Kind switch
         {
             OpKind.Gaussian => brief
@@ -972,9 +973,7 @@ internal static class Emitter
     private static string BitArgs(Placed p)
     {
         var g = p.Gene;
-        return g.IsInteger
-            ? $"this.__bits, {p.Offset}, {g.Count}, {Integer(g.IntegerMin)}, {Integer(g.IntegerMax)}, {Bool(g.Gray)}"
-            : $"this.__bits, {p.Offset}, {g.Count}, {Literal(g.Min, g.ElementType)}, {Literal(g.Max, g.ElementType)}, {Bool(g.Gray)}";
+        return $"this.__bits, {p.Offset}, {g.Count}, {Bounds(g)}, {Bool(g.Gray)}";
     }
 
     /// <summary>Reads a non-Span gene's value straight from storage (usable from readonly members).</summary>
@@ -1083,8 +1082,8 @@ internal static class Emitter
             GeneKind.Binary or GeneKind.Bool => $"global::GA.BitOperators.Randomize(genome.__bits, {p.Offset}, {g.Count}, ref rng);",
             GeneKind.EnumSpan => $"global::GA.EnumOperators.Randomize<{g.ElementType}>({p.ItemsOf("genome")}, {MembersField(p)}, ref rng);",
             GeneKind.Permutation => $"global::GA.PermutationOperators.Randomize({p.ScalarsOf("genome")}, ref rng);",
-            GeneKind.Integer => $"global::GA.IntegerOperators.RandomUniform<{t}>({p.ScalarsOf("genome")}, {Min(p)}, {Max(p)}, ref rng);",
-            _ => $"global::GA.RealOperators.RandomUniform<{t}>({p.ScalarsOf("genome")}, {Min(p)}, {Max(p)}, ref rng);",
+            GeneKind.Integer => $"global::GA.IntegerOperators.RandomUniform<{t}>({p.ScalarsOf("genome")}, {Bounds(p.Gene)}, ref rng);",
+            _ => $"global::GA.RealOperators.RandomUniform<{t}>({p.ScalarsOf("genome")}, {Bounds(p.Gene)}, ref rng);",
         };
     }
 
@@ -1276,10 +1275,10 @@ internal static class Emitter
             OpKind.Inversion or OpKind.Swap or OpKind.Insertion or OpKind.Scramble =>
                 $"global::GA.SequenceOperators.{op.Kind}<{g.ElementType}>({p.ItemsOf("genome")}, {rateOrSkip}, ref rng);",
             OpKind.BitFlip => $"global::GA.BitOperators.Flip(genome.__bits, {p.Offset}, {g.Count}, {rateOrSkip}, ref rng);",
-            OpKind.Gaussian => $"global::GA.RealOperators.Gaussian<{t}>({span}, {Min(p)}, {Max(p)}, {Literal(op.Parameter, t)}, {rateOrSkip}, ref rng);",
-            OpKind.RandomReset => $"global::GA.{family}.RandomReset<{t}>({span}, {Min(p)}, {Max(p)}, {rateOrSkip}, ref rng);",
-            OpKind.Creep => $"global::GA.IntegerOperators.Creep<{t}>({span}, {Min(p)}, {Max(p)}, {Long(op.Parameter)}, {rateOrSkip}, ref rng);",
-            OpKind.CustomMutation => $"__Mutate<{op.CustomType}, {t}>({span}, {Min(p)}, {Max(p)}, {rateOrSkip}, ref rng);",
+            OpKind.Gaussian => $"global::GA.RealOperators.Gaussian<{t}>({span}, {Bounds(p.Gene)}, {Literal(op.Parameter, t)}, {rateOrSkip}, ref rng);",
+            OpKind.RandomReset => $"global::GA.{family}.RandomReset<{t}>({span}, {Bounds(p.Gene)}, {rateOrSkip}, ref rng);",
+            OpKind.Creep => $"global::GA.IntegerOperators.Creep<{t}>({span}, {Bounds(p.Gene)}, {Long(op.Parameter)}, {rateOrSkip}, ref rng);",
+            OpKind.CustomMutation => $"__Mutate<{op.CustomType}, {t}>({span}, {Bounds(p.Gene)}, {rateOrSkip}, ref rng);",
             _ => $"// unsupported mutation {op.Kind}",
         };
     }
@@ -1312,9 +1311,9 @@ internal static class Emitter
         {
             OpKind.Uniform or OpKind.SinglePoint or OpKind.TwoPoint => $"global::GA.CrossoverOperators.{op.Kind}<{t}>({spans}, ref rng);",
             OpKind.Arithmetic => $"global::GA.{family}.Arithmetic<{t}>({spans}, ref rng);",
-            OpKind.Blend => $"global::GA.RealOperators.Blend<{t}>({spans}, {Min(p)}, {Max(p)}, {Literal(op.Parameter, t)}, ref rng);",
-            OpKind.Sbx => $"global::GA.RealOperators.Sbx<{t}>({spans}, {Min(p)}, {Max(p)}, {Literal(op.Parameter, t)}, ref rng);",
-            OpKind.CustomCrossover => $"__Crossover<{op.CustomType}, {t}>({spans}, {Min(p)}, {Max(p)}, ref rng);",
+            OpKind.Blend => $"global::GA.RealOperators.Blend<{t}>({spans}, {Bounds(p.Gene)}, {Literal(op.Parameter, t)}, ref rng);",
+            OpKind.Sbx => $"global::GA.RealOperators.Sbx<{t}>({spans}, {Bounds(p.Gene)}, {Literal(op.Parameter, t)}, ref rng);",
+            OpKind.CustomCrossover => $"__Crossover<{op.CustomType}, {t}>({spans}, {Bounds(p.Gene)}, ref rng);",
             _ => $"// unsupported crossover {op.Kind}",
         };
     }
@@ -1382,11 +1381,16 @@ internal static class Emitter
 
     // ---- literals -------------------------------------------------------------------------
 
-    private static string Min(Placed p) => p.Gene.Kind == GeneKind.Integer ? Integer(p.Gene.IntegerMin) : Literal(p.Gene.Min, p.Scalar);
-    private static string Max(Placed p) => p.Gene.Kind == GeneKind.Integer ? Integer(p.Gene.IntegerMax) : Literal(p.Gene.Max, p.Scalar);
-
-    /// <summary>An integer literal; as a constant argument it converts to the gene's scalar type, which it fits (GA028).</summary>
-    private static string Integer(decimal value) => value.ToString("F0", CultureInfo.InvariantCulture);
+    /// <summary>
+    /// The bounds of an integer, real or binary gene as two arguments. Integer literals are constants that convert to
+    /// the gene's scalar type, which they fit (GA028).
+    /// </summary>
+    private static string Bounds(GeneModel g)
+    {
+        if (g.IsInteger) return $"{Text.Integer(g.Domain.IntegerMin)}, {Text.Integer(g.Domain.IntegerMax)}";
+        string type = g.ValueStorage.Keyword();
+        return $"{Literal(g.Domain.Min, type)}, {Literal(g.Domain.Max, type)}";
+    }
 
     /// <summary>
     /// A C# literal of the given scalar type. The parser guarantees finite values that fit the type

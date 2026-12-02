@@ -46,6 +46,10 @@ internal sealed record AccessorsModel(string Modifiers, string? GetModifiers, st
     public bool HasSetter => SetKeyword is not null;
 }
 
+/// <summary>The inclusive bounds of every scalar of a gene.</summary>
+/// <param name="IntegerMin">The exact bounds of an integer [Domain] (0 for other genes): a double is exact only up to 2^53.</param>
+internal readonly record struct GeneDomain(double Min, double Max, decimal IntegerMin = 0, decimal IntegerMax = 0);
+
 internal sealed record GeneModel(
     string Name,
     AccessorsModel Accessors,
@@ -58,15 +62,12 @@ internal sealed record GeneModel(
     Storage ValueStorage,  // the scalar type of its values and bounds (Int32 for enum indices)
     int Length,            // items for Span<T> genes, 1 otherwise
     int Count,             // scalars in the storage (or bits for Storage.Bits)
-    double Min,
-    double Max,
+    GeneDomain Domain,
     bool Gray,
     OpModel Mutation,
     OpModel Crossover,
     EquatableArray<string> EnumMembers = default, // enum genes: the declared values (fully qualified, distinct), in index order
-    double MutationRateFactor = 1, // effective mutation rate = min(1, rate * factor); 0 = never mutated
-    decimal IntegerMin = 0,        // integer genes: the exact bounds (a double is exact only up to 2^53)
-    decimal IntegerMax = 0)
+    double MutationRateFactor = 1) // effective mutation rate = min(1, rate * factor); 0 = never mutated
 {
     /// <summary>Values are whole numbers: integer genes, binary-encoded ints and enum indices.</summary>
     public bool IsInteger => ValueStorage.IsInteger();
@@ -251,6 +252,9 @@ internal static class Text
         int dot = name.LastIndexOf('.');
         return dot < 0 ? name : name.Substring(dot + 1);
     }
+
+    /// <summary>All digits of a whole number.</summary>
+    public static string Integer(decimal value) => value.ToString("F0", CultureInfo.InvariantCulture);
 
     /// <summary>A number for generated comments and docs.</summary>
     public static string Number(double value) => value.ToString("G4", CultureInfo.InvariantCulture);

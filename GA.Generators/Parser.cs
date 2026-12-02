@@ -817,12 +817,13 @@ internal static class Parser
         }
 
         bool isInteger = valueStorage.IsInteger();
-        var domain = ParseDomain(domainAttr, valueStorage, name, location, diagnostics); // validated before anything is computed from it
+        var parsedDomain = ParseDomain(domainAttr, valueStorage, name, location, diagnostics); // validated before anything is computed from it
+        var domain = parsedDomain.GetValueOrDefault();
 
         if (isBinary)
         {
             // Explicit Bits (even 0) is validated; only an absent Bits argument means "choose for me".
-            int resolvedBits = bits ?? (isInteger && domain.Valid ? BitsFor((ulong)(domain.IntegerMax - domain.IntegerMin)) : 16);
+            int resolvedBits = bits ?? (isInteger && parsedDomain is not null ? BitsFor((ulong)(domain.IntegerMax - domain.IntegerMin)) : 16);
             int maxBits = valueStorage is Storage.Int64 or Storage.UInt64 ? 64 : 52;
             if (resolvedBits < 1 || resolvedBits > maxBits)
                 Report(diagnostics, Diagnostics.InvalidBinaryGene, location, name, $"Bits must be between 1 and {maxBits}");
@@ -857,14 +858,11 @@ internal static class Parser
             valueStorage,
             length,
             isBinary ? bits!.Value : scalarsPerItem * length,
-            domain.Min,
-            domain.Max,
+            domain,
             gray,
             mutation,
             crossover,
-            MutationRateFactor: factor,
-            IntegerMin: domain.IntegerMin,
-            IntegerMax: domain.IntegerMax);
+            MutationRateFactor: factor);
     }
 
     private static bool IsBitSet(ITypeSymbol type) => type is INamedTypeSymbol named && FullName(named) == BitSetType;
@@ -918,7 +916,7 @@ internal static class Parser
             name, Accessors(property, ct), shape,
             property.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
             ElementType: "bool", ElementIsScalar: true, GeneKind.Bool, Storage.Bits, ValueStorage: Storage.Bits,
-            Length: count, Count: count, Min: 0, Max: 1, Gray: false, mutation, crossover, MutationRateFactor: factor);
+            Length: count, Count: count, new(0, 1), Gray: false, mutation, crossover, MutationRateFactor: factor);
     }
 
     // ---- structs with operators per field ----------------------------------------------------
@@ -1018,12 +1016,12 @@ internal static class Parser
                 var innerAt = new List<int>();
                 int fieldSize, fieldAlignment;
 
-                GeneModel Field(GeneKind kind, Storage storage, string elementType, bool isScalar, int count, DomainValues domain, List<string>? members) => new(
+                GeneModel Field(GeneKind kind, Storage storage, string elementType, bool isScalar, int count, GeneDomain domain, List<string>? members) => new(
                     prefix + fieldName, new AccessorsModel("", null, null, ""), GeneShape.Value, elementType, elementType, isScalar, kind, storage,
-                    ValueStorage: storage, Length: repeat, Count: count, domain.Min, domain.Max, Gray: false,
+                    ValueStorage: storage, Length: repeat, Count: count, domain, Gray: false,
                     ParseOperator(fullName, attributes, true, kind, GeneShape.Value, storage, compilation, location, diagnostics),
                     ParseOperator(fullName, attributes, false, kind, GeneShape.Value, storage, compilation, location, diagnostics),
-                    members ?? (EquatableArray<string>)default, IntegerMin: domain.IntegerMin, IntegerMax: domain.IntegerMax);
+                    members ?? (EquatableArray<string>)default);
 
                 bool isBool = field.Type.SpecialType == SpecialType.System_Boolean;
                 if (isBool || field.Type.TypeKind == TypeKind.Enum)
@@ -1038,7 +1036,7 @@ internal static class Parser
                     var members = isBool ? new List<string> { "false", "true" } : EnumMembers((INamedTypeSymbol)field.Type);
                     if (members.Count == 0) Invalid($"enum '{field.Type.ToDisplayString()}' of field '{fullName}' declares no members");
                     if (domainAttribute is not null) Invalid($"[Domain] does not apply to the {(isBool ? "bool" : "enum")} field '{fullName}'");
-                    inner.Add(Field(GeneKind.EnumSpan, storage, field.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), false, repeat, new(0, members.Count - 1, 0, 0, true), members));
+                    inner.Add(Field(GeneKind.EnumSpan, storage, field.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), false, repeat, new(0, members.Count - 1), members));
                     innerAt.Add(0);
                     fieldAlignment = storage.Size();
                     fieldSize = repeat * fieldAlignment;
@@ -1050,7 +1048,7 @@ internal static class Parser
                         Report(diagnostics, Diagnostics.UnsupportedStructLayout, location, name, structType.ToDisplayString(), TooLarge);
                         return (1, 1);
                     }
-                    var domain = ParseDomain(domainAttribute, scalar, fullName, location, diagnostics);
+                    var domain = ParseDomain(domainAttribute, scalar, fullName, location, diagnostics).GetValueOrDefault();
                     inner.Add(Field(scalar.IsInteger() ? GeneKind.Integer : GeneKind.Real, scalar,
                         field.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), TryScalarStorage(field.Type, out _), repeat * count, domain, null));
                     innerAt.Add(0);
@@ -1365,8 +1363,7 @@ internal static class Parser
             ValueStorage: Storage.Int32,
             Length: isSpan ? length : 1,
             Count: isSpan ? length : BitsFor((ulong)(members.Count - 1)),
-            Min: 0,
-            Max: members.Count - 1,
+            new(0, members.Count - 1),
             Gray: false,
             mutation,
             crossover,
@@ -1439,8 +1436,7 @@ internal static class Parser
             ValueStorage: Storage.Int32,
             Length: length,
             Count: length,
-            Min: 0,
-            Max: length - 1,
+            new(0, length - 1),
             Gray: false,
             mutation,
             crossover,
@@ -1456,37 +1452,38 @@ internal static class Parser
         return candidates.First(c => c.Limits() is var (lowest, highest) && min >= lowest && max <= highest);
     }
 
-    /// <param name="IntegerMin">The exact bounds of an integer domain (0 for reals): a double is exact only up to 2^53.</param>
-    /// <param name="Valid">False when it was reported, or when the compiler reports its arguments.</param>
-    private readonly record struct DomainValues(double Min, double Max, decimal IntegerMin, decimal IntegerMax, bool Valid);
-
-    /// <summary>Reads and validates a [Domain], or supplies the default one ([-1, 1] for reals, none for integers).</summary>
-    private static DomainValues ParseDomain(AttributeData? attribute, Storage storage, string name, LocationInfo? location, List<DiagnosticInfo> diagnostics)
+    /// <summary>
+    /// Reads and validates a [Domain], or supplies the default one ([-1, 1] for reals, none for integers).
+    /// Null when it was reported, or when the compiler reports its arguments.
+    /// </summary>
+    private static GeneDomain? ParseDomain(AttributeData? attribute, Storage storage, string name, LocationInfo? location, List<DiagnosticInfo> diagnostics)
     {
         bool isInteger = storage.IsInteger();
         if (attribute is null)
         {
-            if (!isInteger) return new(-1, 1, 0, 0, true);
+            if (!isInteger) return new(-1, 1);
             Report(diagnostics, Diagnostics.IntegerGeneRequiresDomain, location, name);
-            return default;
+            return null;
         }
         // An argument that failed to bind is already a compiler error; don't add a second one.
         var arguments = attribute.ConstructorArguments;
-        if (arguments.Length != 2 || TryGetDouble(arguments[0]) is not { } min || TryGetDouble(arguments[1]) is not { } max) return default;
+        if (arguments.Length != 2 || TryGetDouble(arguments[0]) is not { } min || TryGetDouble(arguments[1]) is not { } max) return null;
         decimal? exactMin = TryGetInteger(arguments[0]), exactMax = TryGetInteger(arguments[1]);
+        string minText = exactMin is { } wholeMin ? Text.Integer(wholeMin) : Format(min);
+        string maxText = exactMax is { } wholeMax ? Text.Integer(wholeMax) : Format(max);
 
         bool ordered = exactMin is { } lo && exactMax is { } hi ? lo <= hi : min <= max;
         if (!IsFinite(min) || !IsFinite(max) || !ordered)
         {
-            Report(diagnostics, Diagnostics.InvalidDomain, location, name, Format(min), Format(max));
-            return default;
+            Report(diagnostics, Diagnostics.InvalidDomain, location, name, minText, maxText);
+            return null;
         }
         if (DomainProblem(storage, min, max, exactMin, exactMax) is { } problem)
         {
-            Report(diagnostics, Diagnostics.DomainNotRepresentable, location, name, Format(min), Format(max), storage.Keyword(), problem);
-            return default;
+            Report(diagnostics, Diagnostics.DomainNotRepresentable, location, name, minText, maxText, storage.Keyword(), problem);
+            return null;
         }
-        return new(min, max, isInteger ? exactMin!.Value : 0, isInteger ? exactMax!.Value : 0, true);
+        return isInteger ? new(min, max, exactMin!.Value, exactMax!.Value) : new(min, max);
     }
 
     /// <summary>Why a finite, ordered domain cannot be used for the given scalar type, or null when it can.</summary>
@@ -1495,12 +1492,13 @@ internal static class Parser
         switch (storage)
         {
             case var _ when storage.IsInteger():
-                var (lowest, highest) = storage.Limits();
-                string range = $"bounds must be within [{lowest.ToString(CultureInfo.InvariantCulture)}, {highest.ToString(CultureInfo.InvariantCulture)}]";
-                if (min < (double)lowest || max > (double)highest) return range;
                 if (Math.Floor(min) != min || Math.Floor(max) != max)
                     return "bounds of integer genes must be whole numbers";
-                return exactMin is { } lo && exactMax is { } hi && lo >= lowest && hi <= highest ? null : range;
+                // A whole bound without an exact value is beyond every integer type; comparing null is false.
+                var (lowest, highest) = storage.Limits();
+                return exactMin >= lowest && exactMax <= highest
+                    ? null
+                    : $"bounds must be within [{Text.Integer(lowest)}, {Text.Integer(highest)}]";
             case Storage.Single:
                 if (Math.Abs(min) > float.MaxValue || Math.Abs(max) > float.MaxValue)
                     return $"bounds must be within ±{Format(float.MaxValue)}";

@@ -21,8 +21,7 @@ public static class BitCodec
         if (sh + count > 64)
         {
             int rem = 64 - sh;
-            ulong hiMask = mask >> rem;
-            bits[w + 1] = (bits[w + 1] & ~hiMask) | (value >> rem);
+            bits[w + 1] = (bits[w + 1] & ~(mask >> rem)) | (value >> rem);
         }
     }
 
@@ -42,7 +41,7 @@ public static class BitCodec
     }
 
     public static T DecodeReal<T>(ReadOnlySpan<ulong> bits, int offset, int count, T min, T max, bool gray)
-        where T : unmanaged, System.Numerics.IBinaryFloatingPointIeee754<T>
+        where T : unmanaged, IBinaryFloatingPointIeee754<T>
     {
         ulong raw = Read(bits, offset, count);
         if (gray) raw = FromGray(raw);
@@ -51,56 +50,36 @@ public static class BitCodec
     }
 
     public static void EncodeReal<T>(Span<ulong> bits, int offset, int count, T min, T max, bool gray, T value)
-        where T : unmanaged, System.Numerics.IBinaryFloatingPointIeee754<T>
+        where T : unmanaged, IBinaryFloatingPointIeee754<T>
     {
         double lo = double.CreateTruncating(min), hi = double.CreateTruncating(max), v = double.CreateTruncating(value);
-        double t = 0;
-        if (hi > lo) // also false for min == max and NaN bounds, which would give 0 / 0
-        {
-            double width = hi - lo;
-            t = double.IsFinite(width) ? (v - lo) / width : (v * 0.5 - lo * 0.5) / (hi * 0.5 - lo * 0.5);
-            t = double.IsNaN(t) ? 0 : Math.Clamp(t, 0.0, 1.0);
-        }
+        // Halved so the width cannot overflow. The comparison is false for an empty domain and NaN bounds; a NaN value encodes as min.
+        double t = hi > lo ? (v * 0.5 - lo * 0.5) / (hi * 0.5 - lo * 0.5) : 0;
+        t = Math.Min(double.MaxNumber(t, 0), 1);
         ulong raw = (ulong)Math.Round(t * MaxValue(count));
         Write(bits, offset, count, gray ? ToGray(raw) : raw);
     }
 
-    private const int DoubleBits = 52; // codes up to this size are scaled in double, wider ones in exact 128-bit arithmetic
-
     public static T DecodeInteger<T>(ReadOnlySpan<ulong> bits, int offset, int count, T min, T max, bool gray)
-        where T : unmanaged, System.Numerics.IBinaryInteger<T>
+        where T : unmanaged, IBinaryInteger<T>
     {
         ulong raw = Read(bits, offset, count);
         if (gray) raw = FromGray(raw);
         if (max <= min) return min;
-        ulong width = Distance(min, max), steps = MaxValue(count), step;
-        if (count <= DoubleBits)
-        {
-            double scaled = Math.Round(raw * (double)width / steps);
-            step = scaled >= width ? width : (ulong)scaled;
-        }
-        else
-        {
-            step = Scale(raw, width, steps);
-        }
+        ulong step = Scale(raw, Distance(min, max), MaxValue(count));
         return T.CreateTruncating(unchecked(ulong.CreateTruncating(min) + step));
     }
 
     public static void EncodeInteger<T>(Span<ulong> bits, int offset, int count, T min, T max, bool gray, T value)
-        where T : unmanaged, System.Numerics.IBinaryInteger<T>
+        where T : unmanaged, IBinaryInteger<T>
     {
-        ulong raw = 0;
-        if (max > min)
-        {
-            ulong step = Distance(min, T.Clamp(value, min, max)), width = Distance(min, max), steps = MaxValue(count);
-            raw = count <= DoubleBits ? (ulong)Math.Round((double)step * steps / width) : Scale(step, steps, width);
-        }
+        ulong raw = max > min ? Scale(Distance(min, T.Clamp(value, min, max)), MaxValue(count), Distance(min, max)) : 0;
         Write(bits, offset, count, gray ? ToGray(raw) : raw);
     }
 
     /// <summary>to - from for from &lt;= to, also when it overflows a signed type.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ulong Distance<T>(T from, T to) where T : unmanaged, System.Numerics.IBinaryInteger<T>
+    private static ulong Distance<T>(T from, T to) where T : unmanaged, IBinaryInteger<T>
         => unchecked(ulong.CreateTruncating(to) - ulong.CreateTruncating(from));
 
     /// <summary>value * numerator / denominator, rounded to nearest; value &lt;= denominator, so the result fits.</summary>
@@ -108,5 +87,5 @@ public static class BitCodec
         numerator == denominator ? value : (ulong)(((UInt128)value * numerator + denominator / 2) / denominator);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ulong MaxValue(int count) => count == 64 ? ulong.MaxValue : (1UL << count) - 1;
+    private static ulong MaxValue(int count) => ulong.MaxValue >> (64 - count);
 }
