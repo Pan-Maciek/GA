@@ -91,6 +91,17 @@ Run("Travelling salesman, 30 cities on a circle (minimize tour length; optimum i
     Console.WriteLine($"  {ga.Best.ToString()}");
 });
 
+// Nested genomes: a Car contains an Engine and four Wheels, each with its own genes; their operators run inside the car's.
+Run("Car with an engine and four wheels (minimize distance from the target; optimum is 0)", () =>
+{
+    var ga = new GeneticAlgorithm<Car>(new CarProblem(), o => o with { Seed = 8 });
+    Describe(ga.Options);
+    ga.Run(stop: g => g.BestFitness < 1e-3, cts.Token);
+    var car = ga.Best;
+    Console.WriteLine($"  distance = {ga.BestFitness:E2} after {ga.Generation} generations");
+    Console.WriteLine($"  {car.ToString()}");
+});
+
 Console.CancelKeyPress -= onCancel; // the stress test has no token: let Ctrl+C end the process
 if (cts.IsCancellationRequested) return;
 SplatStressTest.RunAll(stressSeconds);

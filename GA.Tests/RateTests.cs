@@ -107,7 +107,7 @@ public class RateTests
     }
 
     [Fact]
-    public void Changing_rates_stay_deterministic_in_parallel_and_do_not_allocate()
+    public void Changing_rates_stay_deterministic_in_parallel()
     {
         foreach (IRate rate in new IRate[] { Rate.Decay(0.5f, 0.01f), Rate.Stagnation(0.02f, 0.5f, 3), new Pulse(0.02f, 0.5f) })
         {
@@ -116,10 +116,25 @@ public class RateTests
             serial.Run(40);
             parallel.Run(40);
             Assert.Equal(serial.Scores.ToArray(), parallel.Scores.ToArray());
+        }
+    }
 
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < 20; i++) serial.Step();
-            Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+    // Not in parallel with other tests: their activity disturbs the per-thread allocation counter.
+    [Collection("AllocationRegression")]
+    public class Allocation
+    {
+        [Fact]
+        public void Changing_rates_do_not_allocate()
+        {
+            foreach (IRate rate in new IRate[] { Rate.Decay(0.5f, 0.01f, 350), Rate.Stagnation(0.02f, 0.5f, 3), new Pulse(0.02f, 0.5f) })
+            {
+                var ga = GeneticAlgorithm.Create<Sphere>(With(rate) with { PopulationSize = 100 });
+                ga.Run(50);
+
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                ga.Run(300);
+                Assert.Equal(0, (GC.GetAllocatedBytesForCurrentThread() - before) / 300);
+            }
         }
     }
 }

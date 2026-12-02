@@ -46,7 +46,7 @@ For problems with no data, put `[Fitness]` directly on the genome and use
 |---|---|
 | `GA` | Runtime: attributes, `IGenome<T>` / `IProblem<T>`, operators, `Rng`, `GeneticAlgorithm<T>` |
 | `GA.Generators` | Incremental source generator (netstandard2.0), shipped inside the GA package |
-| `GA.Samples` | Point spreading, Rastrigin, curve fitting, plus constraint and repair samples: backpack (all three; a greedy starting pack via `[Initialize]`), tin can (`[Constraint]` only), team split (`[Repair]` with an `Rng`), and a travelling salesman problem on a circle with a known optimum (`[PermutationGene]`). Generated code lands in `obj/.../generated` |
+| `GA.Samples` | Point spreading, Rastrigin, curve fitting, plus constraint and repair samples: backpack (all three; a greedy starting pack via `[Initialize]`), tin can (`[Constraint]` only), team split (`[Repair]` with an `Rng`), a travelling salesman problem on a circle with a known optimum (`[PermutationGene]`), and a car made of an engine and four wheels with known targets (nested genomes). Generated code lands in `obj/.../generated` |
 | `GA.Tests` | Generator diagnostics, bit operators, engine determinism and correctness |
 | `GA.Benchmarks` | BenchmarkDotNet: a whole generation (`EngineBenchmarks`), and each operator, record copies and evaluation on their own (`OperatorBenchmarks`) |
 
@@ -80,7 +80,7 @@ individual i at byte i * RecordSize:
 ```
 
 All of an individual's genes are therefore adjacent in memory, and copying an individual is one
-block copy. To the engine a record is just `RecordSize` bytes; only the generated genome knows what
+block copy (nested genomes follow the lanes, see below). To the engine a record is just `RecordSize` bytes; only the generated genome knows what
 is inside. The view holds a single `ref byte` to its record, and the generator bakes every lane's byte
 offset in as a constant, so a gene access is a fixed offset from that reference with no bounds
 checks. Each gene gets a contiguous range in its lane, so an operator runs one tight loop over a span.
@@ -95,6 +95,8 @@ because tournament selection reads them at random indices.
 | Binary scalar | `[BinaryGene(Bits = 12), Domain(0, 1)] public partial float Ratio { get; set; }` |
 | Enum | `[Gene] public partial Direction Heading { get; set; }` |
 | Permutation | `[PermutationGene(Length = 30)] public partial Span<int> Tour { get; }` |
+| Nested genome | `[Gene] public partial Engine Engine { get; }` |
+| Nested genomes | `[Gene(Length = 4)] public partial GenomeSpan<Wheel> Wheels { get; }` |
 
 `T` can be `float`, `double`, `int`, or any struct whose fields all share one of those types, for
 example `record struct Point(float X, float Y)`. Nested structs are fine too. A `Span<Point>` is just
@@ -118,6 +120,52 @@ its crossovers and mutations keep it one, so no repair or penalty is needed for 
 or assignments. Writing duplicates or out-of-range values through the span breaks that promise: a crossover then
 either throws (`IndexOutOfRangeException` or `InvalidOperationException`) or returns a child that is not a permutation
 either. It never writes out of bounds or hangs. A permutation gene has `MutationRateFactor` like the other genes.
+
+### Nested genomes
+A genome can contain other genomes, so a car is built from an engine and four wheels that each keep their own genes,
+domains and operators:
+
+```csharp
+[Genome] public readonly ref partial struct Engine { [Gene, Domain(50, 400)] public partial ref float Power { get; } }
+[Genome] public readonly ref partial struct Wheel  { [Gene, Domain(1.5, 3.5)] public partial ref float Pressure { get; } }
+
+[Genome]
+public readonly ref partial struct Car
+{
+    [Gene, Domain(0.2, 0.5)] public partial ref float Drag { get; }
+    [Gene] public partial Engine Engine { get; }                          // one nested genome
+    [Gene(Length = 4)] public partial GenomeSpan<Wheel> Wheels { get; }   // several
+}
+
+double total = car.Engine.Power;
+foreach (var wheel in car.Wheels) total += wheel.Pressure;     // or car.Wheels[i]; Length is 4
+```
+
+A `Span` of ref structs is impossible, so several children are a `GenomeSpan<T>`: `Length`, a bounds-checked indexer that
+returns a view (an `IndexOutOfRangeException` outside `[0, Length)`), and `foreach`, all without allocating. Nested
+genomes are views like any other: writes go straight to the parent's record.
+
+- **Storage.** The parent's own lanes keep their layout at the start of the record. The nested blocks follow in
+  declaration order, each a contiguous child record (`Length` of them for a `GenomeSpan`), and the generator bakes their
+  offsets in as constants. The record size is the sum: own lanes + every child's `RecordSize` x its `Length`. Children can
+  nest further, to any depth up to 32, and a genome may consist only of nested genomes.
+- **Operators.** The parent's `Randomize`, `Mutate` (both overloads) and `Crossover` call the child's generated ones on
+  each nested view, after the parent's own genes and in declaration order. A child therefore keeps its own per-gene
+  operators, custom operators and `MutationRateFactor`s. Nothing is chosen at the nested gene: operator attributes and
+  `[Domain]` on it are errors (GA012, GA045).
+- **Rate factor.** `[Gene(MutationRateFactor = 0.5)]` on a nested gene gives the child (every child of a `GenomeSpan`)
+  the rate `min(1, MutationRate x factor)`, which the child's genes then scale further by their own factors. With 0 the
+  child is never mutated, but crossover still applies.
+- **Complexity.** D and U (and so `PopulationSize`, `MaxGenerations` and the default mutation rate) include every child
+  in full, once per child: a `GenomeSpan<Wheel>` of 4 counts as 4 wheels. A child's own `[Fitness]` and `[Options]` are
+  ignored (only the parent's problem scores a car). The parent's `ToString` prints each child with the child's `ToString`.
+- **Same project.** The generator needs the child's source, so a child must be declared in the same project (assembly)
+  as its parent, and must itself be a usable `[Genome]`. A genome that contains itself, directly or through other
+  genomes, is rejected (GA046): its record would be infinite.
+- **Invalid nested genes** become throwing stubs, like other invalid genes. A child's own diagnostics are reported on the
+  child only, and a child with an invalid gene of its own is still usable as a child (the invalid gene takes no space).
+
+The generated layout table lists the nested members with their byte range and size, and each accessor has `<remarks>`.
 
 ### Problem: data and objective
 A `sealed partial class` holds the data and one `[Fitness]` method per genome type it can evaluate.
@@ -198,7 +246,7 @@ from its complexity:
   counts once regardless of its bit count.
 - **U**: mutable units, meaning scalars, enum genes and the bits of binary genes. What the mutation rate applies to.
 
-A permutation gene of n items is n decision variables (D) but exactly **one** mutable unit (U): a mutation
+Nested genomes add their children's D and U, times each `Length`. A permutation gene of n items is n decision variables (D) but exactly **one** mutable unit (U): a mutation
 rearranges it at most once per child. A real or integer `Span` gene with a sequence mutation (below) counts the same
 way: its scalars are in D, and the whole gene is one unit. The default mutation rate 1 / U then means one
 rearrangement per child on average.
@@ -377,7 +425,7 @@ a run with the same seed is identical whether it runs in parallel or sequentiall
 | GA004 / GA005 | Gene must be a `partial` instance property; `[Gene]` and `[BinaryGene]` are exclusive |
 | GA006 / GA007 / GA008 | Invalid gene shape (e.g. `Span<T>` without `Length`) or operator parameter (e.g. non-finite σ), unsupported type, invalid binary gene (e.g. `Bits` outside 1-52) |
 | GA009 | Invalid domain (Min > Max or not finite) |
-| GA011 / GA012 / GA013 | Duplicate operator, operator not applicable to the gene (e.g. Gaussian mutation or uniform crossover on a permutation gene; OX / PMX / CX on anything else; a sequence mutation on a `ref`, value, binary or enum gene), bad custom operator type |
+| GA011 / GA012 / GA013 | Duplicate operator, operator not applicable to the gene (e.g. Gaussian mutation or uniform crossover on a permutation gene; OX / PMX / CX on anything else; a sequence mutation on a `ref`, value, binary or enum gene; any operator on a nested genome), bad custom operator type |
 | GA014 / GA015 / GA016 | Problem without fitness, two fitness methods for one genome, bad fitness signature |
 | GA017 (warning) | Genome fitness method should be `readonly` |
 | GA018 / GA019 | Member name reserved for generated code; genome without genes |
@@ -395,6 +443,8 @@ a run with the same seed is identical whether it runs in parallel or sequentiall
 | GA035 / GA036 | Invalid `[Constraint]` / `[Repair]` / `[Initialize]` signature; it takes a genome the problem has no `[Fitness]` method for |
 | GA037 / GA038 | More than one `[Repair]` (or `[Initialize]`) method for a genome; `[Constraint]` / `[Repair]` / `[Initialize]` declared on a genome instead of a problem |
 | GA042 | `MutationRateFactor` is negative, NaN or infinite |
+| GA045 | Invalid nested genome gene: a setter, `ref` or `Span` shape; `GenomeSpan` without `Length >= 1`; `Length` on a single child; `[BinaryGene]`, `[PermutationGene]` or `[Domain]` on it; a child that is not a usable `[Genome]` or comes from another assembly; a record beyond 1 GiB |
+| GA046 | A genome contains itself directly or through other genomes, or nests more than 32 levels deep |
 | GA044 | Invalid permutation gene: not a get-only `partial Span<int>`, `Length` below 1, or combined with `[Gene]`, `[BinaryGene]` or `[Domain]` |
 
 Invalid genes still get a throwing stub (and an invalid genome `[Fitness]` a throwing `DefaultProblem`),

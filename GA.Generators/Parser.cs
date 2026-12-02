@@ -20,6 +20,7 @@ internal static class Parser
     private const string GeneAttribute = "GA.GeneAttribute";
     private const string BinaryGeneAttribute = "GA.BinaryGeneAttribute";
     private const string PermutationGeneAttribute = "GA.PermutationGeneAttribute";
+    private const string GenomeSpanType = "GA.GenomeSpan`1";
     private const string DomainAttribute = "GA.DomainAttribute";
     private const string FitnessAttribute = "GA.FitnessAttribute";
     private const string OptionsAttribute = "GA.OptionsAttribute";
@@ -95,6 +96,30 @@ internal static class Parser
             !IsPrimaryDeclaration(symbol, syntax, GenomeAttribute, ct))
             return null;
 
+        return ParseGenome(symbol, syntax, new ParseContext(context.SemanticModel.Compilation), ct);
+    }
+
+    /// <summary>What one parse shares between a genome and the children it nests: the compilation, the children parsed so far, the depth.</summary>
+    private sealed class ParseContext(Compilation compilation)
+    {
+        public Compilation Compilation { get; } = compilation;
+        public Dictionary<INamedTypeSymbol, GenomeModel?> Children { get; } = new(SymbolEqualityComparer.Default);
+        public int Depth;
+
+        /// <summary>Set when a genome below was cut short for being nested too deeply, so its model cannot be trusted or cached.</summary>
+        public bool Truncated;
+    }
+
+    /// <summary>Nesting deeper than this is reported (GA046) rather than followed, so the generator can never overflow its stack.</summary>
+    private const int MaxNestingDepth = 32;
+
+    /// <summary>
+    /// Parses a genome's declaration. Also used for the children of nested genes, whose model supplies the parent's
+    /// layout and complexity; the diagnostics of such a child are discarded (the child reports them itself).
+    /// </summary>
+    private static GenomeModel ParseGenome(INamedTypeSymbol symbol, TypeDeclarationSyntax syntax, ParseContext context, CancellationToken ct)
+    {
+        var compilation = context.Compilation;
         var diagnostics = new List<DiagnosticInfo>();
         var genomeLocation = LocationInfo.From(syntax.Identifier.GetLocation());
 
@@ -120,6 +145,8 @@ internal static class Parser
                 SelfEvaluating: false, HasToString: false, Array.Empty<GeneModel>(), Array.Empty<StubModel>(), null, null, diagnostics);
 
         var genes = new List<GeneModel>();
+        var nested = new List<NestedModel>();
+        var nestedProperties = new List<IPropertySymbol>();
         var stubs = new List<StubModel>();
         var fitnessMethods = new List<IMethodSymbol>();
         var optionsMethods = new List<IMethodSymbol>();
@@ -138,8 +165,9 @@ internal static class Parser
             {
                 case IPropertySymbol property:
                     anyGene |= IsGene(property);
-                    var gene = TryParseGene(property, context.SemanticModel.Compilation, diagnostics, ct);
+                    var gene = TryParseGene(property, symbol, context, diagnostics, ct, out var nestedGene);
                     if (gene is not null) genes.Add(gene);
+                    else if (nestedGene is not null) { nested.Add(nestedGene); nestedProperties.Add(property); }
                     else if (IsStubCandidate(property)) stubs.Add(Stub(property, ct));
                     break;
                 case IMethodSymbol { Name: "ToString", Parameters.Length: 0, IsStatic: false }:
@@ -158,6 +186,14 @@ internal static class Parser
                     if (HasAttribute(m, attribute))
                         Report(diagnostics, Diagnostics.ConstraintOnGenome, LocationInfo.Of(m), label, m.Name, symbol.Name);
             }
+        }
+
+        // The record must stay addressable with an int, with room to spare for the population.
+        if (nested.Count > 0 && Layout.RecordSize(genes, nested) > int.MaxValue / 2)
+        {
+            Report(diagnostics, Diagnostics.InvalidNestedGene, genomeLocation, symbol.Name, "the nested genomes make the record larger than 1 GiB");
+            foreach (var property in nestedProperties) stubs.Add(Stub(property, ct));
+            nested.Clear();
         }
 
         // A gene that failed to parse has its own diagnostic; "no genes" would only add noise.
@@ -186,7 +222,7 @@ internal static class Parser
         // clashing with a generated one (GA018) makes the generated members, and so the interface, unusable.
         bool implementsInterface = !diagnostics.Any(d => d.Descriptor.Id == Diagnostics.ReservedMemberName.Id);
         return new GenomeModel(ns, containing, symbol.Name, hintName, Fatal: false, implementsInterface,
-            SelfEvaluating: fitnessMethods.Count > 0, hasToString, genes, stubs, fitness, options, diagnostics);
+            SelfEvaluating: fitnessMethods.Count > 0, hasToString, genes, stubs, fitness, options, diagnostics, nested);
     }
 
     /// <summary>Parses a [Problem] class; null for every annotated partial declaration but the first.</summary>
@@ -459,8 +495,12 @@ internal static class Parser
         return containing;
     }
 
-    private static GeneModel? TryParseGene(IPropertySymbol property, Compilation compilation, List<DiagnosticInfo> diagnostics, CancellationToken ct)
+    private static GeneModel? TryParseGene(
+        IPropertySymbol property, INamedTypeSymbol declaring, ParseContext context, List<DiagnosticInfo> diagnostics, CancellationToken ct,
+        out NestedModel? nestedGene)
     {
+        nestedGene = null;
+        var compilation = context.Compilation;
         var geneAttr = GetAttribute(property, GeneAttribute);
         var binaryAttr = GetAttribute(property, BinaryGeneAttribute);
         var domainAttr = GetAttribute(property, DomainAttribute);
@@ -484,6 +524,12 @@ internal static class Parser
         if (property.IsStatic || !property.IsPartialDefinition || property.PartialImplementationPart is not null)
         {
             Report(diagnostics, Diagnostics.GeneMustBePartialProperty, location, name);
+            return null;
+        }
+        // A property whose type is a genome (or a GenomeSpan of them) nests that genome; it takes no other kind of gene.
+        if (NestedShape(property, out var nestedElement) != NestedKind.None)
+        {
+            nestedGene = ParseNestedGene(property, nestedElement, declaring, context, location, diagnostics, errorsBefore, ct);
             return null;
         }
         if (permutationAttr is not null)
@@ -639,6 +685,217 @@ internal static class Parser
             mutation,
             crossover,
             MutationRateFactor: factor);
+    }
+
+    // ---- nested genomes -------------------------------------------------------------------
+
+    private enum NestedKind { None, Single, GenomeSpan, Span }
+
+    /// <summary>Whether the property's type nests genomes, and the genome type it names (null when it names none).</summary>
+    private static NestedKind NestedShape(IPropertySymbol property, out ITypeSymbol? element)
+    {
+        element = null;
+        var type = property.Type;
+        if (type is INamedTypeSymbol { IsGenericType: true, TypeArguments.Length: 1 } generic)
+        {
+            string? definition = FullName(generic.OriginalDefinition);
+            if (definition == GenomeSpanType)
+            {
+                element = generic.TypeArguments[0];
+                return NestedKind.GenomeSpan;
+            }
+            if (definition == "System.Span`1" && HasAttribute(generic.TypeArguments[0], GenomeAttribute))
+            {
+                element = generic.TypeArguments[0];
+                return NestedKind.Span;
+            }
+        }
+        if (type.TypeKind != TypeKind.Error && HasAttribute(type, GenomeAttribute))
+        {
+            element = type;
+            return NestedKind.Single;
+        }
+        return NestedKind.None;
+    }
+
+    /// <summary>
+    /// A nested genome gene: <c>[Gene] partial Engine Engine { get; }</c> or
+    /// <c>[Gene(Length = 4)] partial GenomeSpan&lt;Wheel&gt; Wheels { get; }</c>. The child's layout and complexity are read from
+    /// the child's own model, which is parsed with the code that parses it for its own generated half.
+    /// </summary>
+    private static NestedModel? ParseNestedGene(
+        IPropertySymbol property, ITypeSymbol? element, INamedTypeSymbol declaring, ParseContext context,
+        LocationInfo? location, List<DiagnosticInfo> diagnostics, int errorsBefore, CancellationToken ct)
+    {
+        string name = property.Name;
+        void Invalid(string reason) => Report(diagnostics, Diagnostics.InvalidNestedGene, location, name, reason);
+
+        var kind = NestedShape(property, out _);
+        bool isSpan = kind == NestedKind.GenomeSpan;
+
+        int length = 0;
+        bool lengthGiven = false;
+        double factor = 1;
+        foreach (var attribute in property.GetAttributes())
+        {
+            string? attributeName = FullName(attribute.AttributeClass);
+            if (attributeName is not (GeneAttribute or BinaryGeneAttribute or PermutationGeneAttribute)) continue;
+            foreach (var named in attribute.NamedArguments)
+            {
+                switch (named.Key)
+                {
+                    case "Length": lengthGiven = true; if (TryGet(named.Value, out int l)) length = l; break;
+                    case "MutationRateFactor": if (TryGetDouble(named.Value) is { } f) factor = f; break;
+                }
+            }
+        }
+
+        if (HasAttribute(property, BinaryGeneAttribute)) Invalid("[BinaryGene] does not apply; the child declares its own genes");
+        if (HasAttribute(property, PermutationGeneAttribute)) Invalid("[PermutationGene] does not apply; the child declares its own genes");
+        if (HasAttribute(property, DomainAttribute)) Invalid("[Domain] does not apply; the genes of the child declare their own domains");
+
+        if (property.ReturnsByRef || property.ReturnsByRefReadonly)
+            Invalid("must not return by 'ref'; declare 'partial Child Name { get; }' or 'partial GenomeSpan<Child> Name { get; }'");
+        else if (property.SetMethod is not null)
+            Invalid("must be get-only: a nested genome is a view into the parent's record and cannot be assigned");
+        if (kind == NestedKind.Span)
+            Invalid("a Span cannot hold genomes; declare 'partial GenomeSpan<Child> Name { get; }' with Length");
+        else if (isSpan)
+        {
+            if (length < 1) Invalid("GenomeSpan<T> genes require Length >= 1");
+        }
+        else if (lengthGiven)
+            Invalid("Length is only valid for GenomeSpan<T> genes; a single nested genome has none");
+        if (!isSpan) length = 1;
+
+        if (!IsFinite(factor) || factor < 0)
+            Report(diagnostics, Diagnostics.InvalidMutationRateFactor, location, name, Format(factor));
+
+        // The creation operators of the child are the only operators: nothing can be chosen here.
+        foreach (var attribute in property.GetAttributes())
+            if (Operators.ContainsKey(FullName(attribute.AttributeClass) ?? ""))
+                Report(diagnostics, Diagnostics.OperatorNotApplicable, location, attribute.AttributeClass!.Name, "nested", name);
+
+        if (element is not INamedTypeSymbol child || child.TypeKind == TypeKind.Error)
+            return null; // the compiler reports the missing type
+
+        GenomeModel? childModel = null;
+        if (!HasAttribute(child, GenomeAttribute))
+            Invalid($"'{child.ToDisplayString()}' is not a [Genome]");
+        else if (!SymbolEqualityComparer.Default.Equals(child.ContainingAssembly, context.Compilation.Assembly))
+            Invalid($"genome '{child.ToDisplayString()}' comes from another assembly; a nested genome must be declared in the same project, because the generator needs its source");
+        else if (FindPath(child, declaring, ct) is { } path)
+            Report(diagnostics, Diagnostics.RecursiveGenome, location, name, declaring.Name, string.Join(" -> ", new[] { declaring.Name }.Concat(path)));
+        else if (context.Depth >= MaxNestingDepth)
+        {
+            context.Truncated = true;
+            Report(diagnostics, Diagnostics.RecursiveGenome, location, name, declaring.Name, $"nested more than {MaxNestingDepth} levels deep");
+        }
+        else
+        {
+            childModel = ChildModel(child, context, out bool tooDeep, ct);
+            if (tooDeep)
+            {
+                // Somewhere below, the nesting went past the limit: this gene holds a genome that cannot be built.
+                Report(diagnostics, Diagnostics.RecursiveGenome, location, name, declaring.Name, $"nested more than {MaxNestingDepth} levels deep");
+                childModel = null;
+            }
+            // The child's own diagnostics say why it is unusable; repeating them here would only be noise.
+            else if (childModel is null || childModel.Fatal || !childModel.ImplementsInterface)
+            {
+                Invalid($"'{child.ToDisplayString()}' is not a usable genome (see the diagnostics on it)");
+                childModel = null;
+            }
+        }
+
+        if (CountErrors(diagnostics) > errorsBefore || childModel is null) return null;
+
+        long childSize = Layout.RecordSize(childModel.Genes, childModel.Nested);
+        if (childSize * length > int.MaxValue / 2)
+        {
+            Invalid("Length is too large");
+            return null;
+        }
+        return new NestedModel(
+            name,
+            Accessors(property, ct),
+            property.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+            child.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+            isSpan,
+            length,
+            factor,
+            (int)childSize,
+            OptionsHeuristic.Compute(childModel.Genes, childModel.Nested));
+    }
+
+    /// <summary>
+    /// The model of a child genome (cached per parse): the same parser as for its own generated half. A model cut short by
+    /// the nesting limit is neither cached nor trusted (<paramref name="tooDeep"/>): its size would depend on where it is nested.
+    /// </summary>
+    private static GenomeModel? ChildModel(INamedTypeSymbol child, ParseContext context, out bool tooDeep, CancellationToken ct)
+    {
+        tooDeep = false;
+        if (context.Children.TryGetValue(child, out var cached)) return cached;
+        GenomeModel? model = null;
+        bool outer = context.Truncated;
+        context.Truncated = false;
+        foreach (var reference in child.DeclaringSyntaxReferences)
+        {
+            if (reference.GetSyntax(ct) is TypeDeclarationSyntax declaration && IsPrimaryDeclaration(child, declaration, GenomeAttribute, ct))
+            {
+                context.Depth++;
+                try { model = ParseGenome(child, declaration, context, ct); }
+                finally { context.Depth--; }
+                break;
+            }
+        }
+        tooDeep = context.Truncated;
+        context.Truncated |= outer;
+        if (!tooDeep) context.Children[child] = model;
+        return model;
+    }
+
+    /// <summary>
+    /// The shortest chain of nested genomes from <paramref name="start"/> down to <paramref name="target"/> (both included), or
+    /// null when <paramref name="start"/> does not contain <paramref name="target"/>. Iterative with a visited set, so cycles
+    /// anywhere and very deep nesting cannot overflow the stack.
+    /// </summary>
+    private static List<string>? FindPath(INamedTypeSymbol start, INamedTypeSymbol target, CancellationToken ct)
+    {
+        var assembly = target.ContainingAssembly;
+        var parents = new Dictionary<INamedTypeSymbol, INamedTypeSymbol?>(SymbolEqualityComparer.Default) { [start] = null };
+        var queue = new Queue<INamedTypeSymbol>();
+        queue.Enqueue(start);
+        while (queue.Count > 0)
+        {
+            ct.ThrowIfCancellationRequested();
+            var current = queue.Dequeue();
+            if (SymbolEqualityComparer.Default.Equals(current, target))
+            {
+                var path = new List<string>();
+                for (INamedTypeSymbol? t = current; t is not null; t = parents[t]) path.Insert(0, t.Name);
+                return path;
+            }
+            foreach (var next in NestedChildrenOf(current, assembly))
+                if (!parents.ContainsKey(next))
+                {
+                    parents[next] = current;
+                    queue.Enqueue(next);
+                }
+        }
+        return null;
+    }
+
+    /// <summary>The genomes of this assembly that a genome nests, as declared (valid or not).</summary>
+    private static IEnumerable<INamedTypeSymbol> NestedChildrenOf(INamedTypeSymbol genome, IAssemblySymbol assembly)
+    {
+        foreach (var property in genome.GetMembers().OfType<IPropertySymbol>())
+        {
+            if (!HasAttribute(property, GeneAttribute) || NestedShape(property, out var element) == NestedKind.None) continue;
+            if (element is INamedTypeSymbol type && HasAttribute(type, GenomeAttribute) &&
+                SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, assembly))
+                yield return type;
+        }
     }
 
     /// <summary>

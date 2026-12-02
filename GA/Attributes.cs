@@ -23,6 +23,12 @@ public sealed class GenomeAttribute : Attribute;
 /// operators (random reset to another member, uniform crossover of whole values) only ever produce declared values.
 /// </para>
 /// <para>
+/// <c>T</c> may also be another <see cref="GenomeAttribute"/> struct declared in the same project: <c>partial Engine Engine { get; }</c>
+/// nests one genome, <c>[Gene(Length = 4)] partial GenomeSpan&lt;Wheel&gt; Wheels { get; }</c> several. The child lives inside the
+/// parent's record and the parent's operators call the child's own, so it takes no <see cref="DomainAttribute"/> and no operator
+/// attributes; only <see cref="MutationRateFactor"/>, which scales the rate passed to the child, applies.
+/// </para>
+/// <para>
 /// A <c>Span&lt;T&gt;</c> gene of real or integer kind may use a sequence mutation (<see cref="InversionMutationAttribute"/>,
 /// <see cref="SwapMutationAttribute"/>, <see cref="InsertionMutationAttribute"/>, <see cref="ScrambleMutationAttribute"/>)
 /// instead of a per-scalar one; it then counts as one mutable unit. Permutations use <see cref="PermutationGeneAttribute"/>.
@@ -31,7 +37,7 @@ public sealed class GenomeAttribute : Attribute;
 [AttributeUsage(AttributeTargets.Property, Inherited = false)]
 public sealed class GeneAttribute : Attribute
 {
-    /// <summary>Number of items for <c>Span&lt;T&gt;</c> genes.</summary>
+    /// <summary>Number of items for <c>Span&lt;T&gt;</c> genes, and of genomes for <c>GenomeSpan&lt;T&gt;</c> genes.</summary>
     public int Length { get; set; }
 
     /// <summary>

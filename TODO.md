@@ -62,12 +62,10 @@ Status: items 2 (docs), 3, 4, 5, 6, 7, 9, 12 and 16 are implemented in the workt
   returned `StopReason`. Cancellation takes effect after the current generation.
 - **10. Pluggable replacement.** Postponed until NSGA-II needs it.
 - [ ] **11. Rates that change during a run.** Implemented: `Rate.Fixed`, `Rate.Decay`, `Rate.Stagnation` or a custom `IRate`.
-- [ ] **13. Nested genomes.** In progress. `[Gene] partial Engine Engine { get; }` for one, and
-  `[Gene(Length = 4)] partial GenomeSpan<Wheel> Wheels { get; }` for several (a `Span` of ref structs is impossible).
-  Each child is a contiguous block inside the parent's record, and the parent's Randomize / Mutate / Crossover call the
-  child's generated ones, so a child keeps its own operators. D and U are summed. `MutationRateFactor` scales the whole
-  child. The child's `[Fitness]` and `[Options]` are ignored. Children must be declared in the same project. Ids
-  GA045-GA047. Genomes without children keep the same generated code.
+- [ ] **13. Nested genomes.** Implemented: `[Gene] partial Engine Engine { get; }` and
+  `[Gene(Length = 4)] partial GenomeSpan<Wheel> Wheels { get; }`, with the `Car` sample. Each child is a contiguous block
+  in the parent's record and keeps its own operators; D and U are summed. Children must be in the same project (GA045),
+  and a genome cannot contain itself (GA046).
 - [ ] **17. Skip unchanged children.** Saves about 4% of evaluations at the default rates.
 - [ ] **19. Uniform crossover bias, tournaments without replacement.**
 

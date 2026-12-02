@@ -167,4 +167,12 @@ internal static class Diagnostics
     public static readonly DiagnosticDescriptor InvalidPermutationGene = Error(
         "GA044", "Invalid permutation gene",
         "Permutation gene '{0}': {1}");
+
+    public static readonly DiagnosticDescriptor InvalidNestedGene = Error(
+        "GA045", "Invalid nested genome gene",
+        "Nested genome gene '{0}': {1}");
+
+    public static readonly DiagnosticDescriptor RecursiveGenome = Error(
+        "GA046", "Genome contains itself",
+        "Nested genome gene '{0}' makes genome '{1}' contain itself ({2})");
 }

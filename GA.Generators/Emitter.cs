@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
+using static GA.Generators.Layout;
 using static GA.Generators.Text;
 
 namespace GA.Generators;
@@ -20,31 +21,6 @@ internal static class Emitter
     private const string AggressiveInlining = "[global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]";
     private const int BernoulliThreshold = 8; // matches GeometricSkip.BernoulliThreshold
 
-    /// <param name="Size">Bytes per element: one scalar, or one 64-bit word of the bit lane.</param>
-    private sealed record LaneInfo(Lane Lane, string Field, int Size)
-    {
-        public string Type => Lane.Keyword();
-        public string Span => $"global::System.Span<{Type}>";
-        public string Display => Lane == Generators.Lane.Bits ? "bits" : Type;
-
-        /// <summary>Elements the lane needs in a record to hold <paramref name="count"/> scalars (or bits).</summary>
-        public int Elements(int count) => Lane == Generators.Lane.Bits ? (count + 63) / 64 : count;
-    }
-
-    private static readonly Dictionary<Lane, LaneInfo> Lanes = new()
-    {
-        [Lane.Single] = new(Lane.Single, "__singles", 4),
-        [Lane.Double] = new(Lane.Double, "__doubles", 8),
-        [Lane.Int32] = new(Lane.Int32, "__ints", 4),
-        [Lane.Bits] = new(Lane.Bits, "__bits", 8),
-    };
-
-    /// <summary>Order of the lane accessors in the generated code.</summary>
-    private static readonly Lane[] LaneOrder = [Lane.Single, Lane.Double, Lane.Int32, Lane.Bits];
-
-    /// <summary>Order of the lanes inside a record: by alignment, so none needs padding.</summary>
-    private static readonly Lane[] RecordOrder = [Lane.Double, Lane.Bits, Lane.Single, Lane.Int32];
-
     /// <summary>A gene together with its offset inside its lane.</summary>
     private sealed record Placed(GeneModel Gene, int Offset)
     {
@@ -55,18 +31,31 @@ internal static class Emitter
         public bool InBits => Gene.Lane == Generators.Lane.Bits;
     }
 
+    /// <summary>A nested genome together with the byte offset of its block inside the record.</summary>
+    private sealed record PlacedNested(NestedModel Nested, int Offset)
+    {
+        public int Size => Nested.ChildRecordSize * Nested.Length;
+        public string Range => $"[{Offset}, {Offset + Size})";
+
+        /// <summary>Expression for the view over child <paramref name="index"/> (an expression of type int, or null for the only child) of <paramref name="instance"/>.</summary>
+        public string View(string instance, string? index = null) =>
+            $"{Nested.ChildType}.Create(ref global::System.Runtime.CompilerServices.Unsafe.Add(ref {instance}.__data, " +
+            (index is null ? Offset.ToString(CultureInfo.InvariantCulture) : $"{Offset} + {index} * {Nested.ChildRecordSize}") + "))";
+    }
+
     public static string Emit(GenomeModel model)
     {
         // ---- layout: genes are packed per lane in declaration order -----------------------
-        var offsets = LaneOrder.ToDictionary(l => l, _ => 0);
-        var placed = new List<Placed>();
-        foreach (var gene in model.Genes)
-        {
-            placed.Add(new Placed(gene, offsets[gene.Lane]));
-            offsets[gene.Lane] += gene.Count;
-        }
+        var laneOffsets = Place(model.Genes, out var offsets);
+        var placed = model.Genes.Select((gene, i) => new Placed(gene, laneOffsets[i])).ToList();
         var usedLanes = LaneOrder.Where(l => offsets[l] > 0).ToList();
-        var heuristic = OptionsHeuristic.Compute(model.Genes);
+        var heuristic = OptionsHeuristic.Compute(model.Genes, model.Nested);
+        var byteOffsets = RecordOffsets(offsets);
+        int ownSize = OwnSize(offsets, byteOffsets);
+        // Nested genomes follow the own lanes, one contiguous block each, in declaration order.
+        var nestedOffsets = NestedOffsets(ownSize, model.Nested);
+        var nested = model.Nested.Select((n, i) => new PlacedNested(n, nestedOffsets[i])).ToList();
+        int recordSize = ownSize + (int)model.Nested.Sum(BlockSize);
         // Mutable units: what the mutation rate applies to (an enum gene is one unit, whatever its bit count).
         int geneCount = heuristic.Units;
 
@@ -77,7 +66,7 @@ internal static class Emitter
         // valid; they are only left out when they would clash with user members (GA018).
         bool complete = model.ImplementsInterface;
         string genomeInterface = model.SelfEvaluating ? "ISelfEvaluatingGenome" : "IGenome";
-        EmitLayoutComment(w, model, placed, offsets, heuristic);
+        EmitLayoutComment(w, model, placed, nested, offsets, heuristic, ownSize);
         w.Line(GeneratedCode);
         w.Line(complete
             ? $"ref partial struct {model.Name} : global::GA.{genomeInterface}<{model.Name}>"
@@ -85,9 +74,7 @@ internal static class Emitter
         w.Open();
 
         // ---- storage ----------------------------------------------------------------------
-        // The record layout lives only here: lanes ordered by alignment (double, bit words, float, int).
-        var byteOffsets = RecordOffsets(offsets);
-        int recordSize = RecordSize(offsets, byteOffsets);
+        // The record layout lives only in Layout.cs: lanes ordered by alignment (double, bit words, float, int), then the nested genomes.
         w.Line("// This individual's record in the population buffer: every lane lives at a fixed byte offset from here.");
         w.Line("private readonly ref byte __data;");
         w.Line();
@@ -111,6 +98,12 @@ internal static class Emitter
             EmitGeneDocs(w, p, geneCount);
             EmitAccessor(w, p);
         }
+        foreach (var n in nested)
+        {
+            w.Line();
+            EmitNestedDocs(w, n, geneCount);
+            EmitNestedAccessor(w, n);
+        }
         foreach (var stub in model.Stubs)
         {
             w.Line();
@@ -125,10 +118,10 @@ internal static class Emitter
         {
             w.Line();
             w.Line("/// <summary>Size in bytes of one individual's record in the population buffer.</summary>");
-            w.Line($"/// <remarks>{RecordSummary(offsets, byteOffsets, recordSize)}</remarks>");
+            w.Line($"/// <remarks>{RecordSummary(offsets, byteOffsets, ownSize, nested, recordSize)}</remarks>");
             var structGenes = placed.Where(p => !p.Gene.ElementIsScalar && !p.InBits)
                 .GroupBy(p => p.Gene.ElementType).Select(g => g.First()).ToList();
-            if (structGenes.Count == 0)
+            if (structGenes.Count == 0 && nested.Count == 0)
             {
                 w.Line($"public static int RecordSize => {recordSize};");
             }
@@ -141,12 +134,20 @@ internal static class Emitter
                 w.Line(AggressiveInlining);
                 w.Line("get");
                 w.Open();
-                w.Line("// Gene items are reinterpreted as runs of scalars: their size must be exactly that of their fields.");
+                if (structGenes.Count > 0)
+                    w.Line("// Gene items are reinterpreted as runs of scalars: their size must be exactly that of their fields.");
                 foreach (var p in structGenes)
                 {
                     int perItem = p.Gene.Count / Math.Max(1, p.Gene.Length);
                     w.Line($"if (global::System.Runtime.CompilerServices.Unsafe.SizeOf<{p.Gene.ElementType}>() != {perItem} * sizeof({p.Lane.Type}))");
                     w.Line($"    throw new global::System.InvalidOperationException(\"{TypeName(p.Gene.ElementType)} must be {perItem} contiguous {p.Lane.Type} values to be used as a gene item; it has a non-default struct layout.\");");
+                }
+                if (nested.Count > 0)
+                    w.Line("// Nested blocks sit at offsets baked in from each child's size; asking the child also runs its own layout checks.");
+                foreach (var childType in nested.Select(n => n.Nested).GroupBy(n => n.ChildType).Select(g => g.First()))
+                {
+                    w.Line($"if ({childType.ChildType}.RecordSize != {childType.ChildRecordSize})");
+                    w.Line($"    throw new global::System.InvalidOperationException(\"{TypeName(childType.ChildType)} changed size: it must be {childType.ChildRecordSize} bytes.\");");
                 }
                 w.Line($"return {recordSize};");
                 w.Close();
@@ -157,9 +158,11 @@ internal static class Emitter
             w.Line(placed.Any(p => p.Gene.IsSequenceMutated)
                 ? "/// <summary>Independently mutable units: scalars, bits of binary genes, and one per enum, permutation or sequence-mutated gene.</summary>"
                 : "/// <summary>Independently mutable units: scalars, bits of binary genes, and one per enum gene.</summary>");
+            if (nested.Count > 0)
+                w.Line("/// <remarks>Includes the units of every nested genome, once per child.</remarks>");
             w.Line($"public static int GeneCount => {geneCount};");
 
-            EmitRecommendedOptions(w, heuristic);
+            EmitRecommendedOptions(w, heuristic, nested);
 
             w.Line();
             w.Line("/// <summary>Creates a view over one individual's record in the population buffer. Nothing is copied.</summary>");
@@ -178,9 +181,14 @@ internal static class Emitter
                     : $"// {p.Gene.Name}: {Where(p)}, uniform in {Domain(p)}.");
                 w.Line(RandomizeCall(p));
             }
+            foreach (var n in nested)
+            {
+                w.Line($"// {n.Nested.Name}: {NestedWhere(n)}, nested genome: its own Randomize.");
+                EmitNestedCall(w, n, i => $"{n.Nested.ChildType}.Randomize({n.View("genome", i)}, ref rng);");
+            }
             w.Close();
 
-            EmitMutate(w, model.Name, placed);
+            EmitMutate(w, model.Name, placed, nested);
 
             w.Line();
             w.Line("/// <summary>Writes a child of <paramref name=\"a\"/> and <paramref name=\"b\"/> into <paramref name=\"child\"/>, gene by gene.</summary>");
@@ -191,6 +199,11 @@ internal static class Emitter
             {
                 w.Line($"// {p.Gene.Name}: {Where(p)}, {CrossoverText(p, brief: true)}.");
                 w.Line(CrossoverCall(p));
+            }
+            foreach (var n in nested)
+            {
+                w.Line($"// {n.Nested.Name}: {NestedWhere(n)}, nested genome: its own Crossover.");
+                EmitNestedCall(w, n, i => $"{n.Nested.ChildType}.Crossover({n.View("a", i)}, {n.View("b", i)}, {n.View("child", i)}, ref rng);");
             }
             w.Close();
 
@@ -220,7 +233,7 @@ internal static class Emitter
 
             EmitOperatorTrampolines(w, placed);
 
-            if (!model.HasToString) EmitToString(w, model.Name, placed);
+            if (!model.HasToString) EmitToString(w, model.Name, placed, nested);
         }
 
         w.Close();
@@ -440,7 +453,7 @@ internal static class Emitter
                $"Calls {target} <c>{options.MethodName}()</c>; the generated <c>{Xml(genome)}.RecommendedOptions</c> are not used.");
     }
 
-    private static void EmitRecommendedOptions(CodeWriter w, OptionsHeuristic o)
+    private static void EmitRecommendedOptions(CodeWriter w, OptionsHeuristic o, List<PlacedNested> nested)
     {
         w.Line();
         w.Line("/// <summary>GA parameters derived from this genome's complexity; used when no options are given.</summary>");
@@ -448,6 +461,8 @@ internal static class Emitter
         w.Line("/// <code>");
         foreach (var (key, value) in o.Explain())
             w.Line($"/// {key.PadRight(15)} {Xml(value)}");
+        if (nested.Count > 0)
+            w.Line($"/// {"Nested".PadRight(15)} {Xml("D and U include " + string.Join(", ", nested.Select(n => n.Nested.IsSpan ? $"{n.Nested.Name} × {n.Nested.Length}" : n.Nested.Name)) + ": each child counts in full")}");
         w.Line("/// </code>");
         w.Line("/// Customise per problem with an <c>[Options]</c> method, e.g. <c>defaults with { PopulationSize = 1000 }</c>,");
         w.Line("/// or per run with <c>new GeneticAlgorithm&lt;T&gt;(problem, o =&gt; o with { Seed = 1 })</c>.");
@@ -463,27 +478,8 @@ internal static class Emitter
         w.Close(";");
     }
 
-    /// <summary>Byte offset of each lane inside a record, in <see cref="RecordOrder"/>.</summary>
-    private static Dictionary<Lane, int> RecordOffsets(Dictionary<Lane, int> counts)
-    {
-        var offsets = new Dictionary<Lane, int>();
-        int offset = 0;
-        foreach (var lane in RecordOrder)
-        {
-            offsets[lane] = offset;
-            offset += Lanes[lane].Elements(counts[lane]) * Lanes[lane].Size;
-        }
-        return offsets;
-    }
-
-    /// <summary>Record size in bytes: the end of the last lane rounded up to 8, so every record stays 8-byte aligned.</summary>
-    private static int RecordSize(Dictionary<Lane, int> counts, Dictionary<Lane, int> byteOffsets)
-    {
-        var last = Lanes[RecordOrder[RecordOrder.Length - 1]];
-        return (byteOffsets[last.Lane] + last.Elements(counts[last.Lane]) * last.Size + 7) & ~7;
-    }
-
-    private static string RecordSummary(Dictionary<Lane, int> counts, Dictionary<Lane, int> byteOffsets, int recordSize)
+    private static string RecordSummary(
+        Dictionary<Lane, int> counts, Dictionary<Lane, int> byteOffsets, int ownSize, List<PlacedNested> nested, int recordSize)
     {
         var parts = new List<string>();
         foreach (var lane in RecordOrder)
@@ -493,12 +489,15 @@ internal static class Emitter
             string what = lane == Lane.Bits ? $"{counts[lane]} bits in {Plural(n, "ulong")}" : $"{n} {Lanes[lane].Type}";
             parts.Add($"{what} at byte {byteOffsets[lane]}");
         }
+        foreach (var n in nested)
+            parts.Add($"nested {n.Nested.Name} at byte {n.Offset} ({n.Size} bytes)");
         return parts.Count == 0 ? "Empty record." : $"{string.Join(", ", parts)}; {recordSize} bytes in all (padded to a multiple of 8).";
     }
 
     // ---- documentation --------------------------------------------------------------------
 
-    private static void EmitLayoutComment(CodeWriter w, GenomeModel model, List<Placed> placed, Dictionary<Lane, int> offsets, OptionsHeuristic heuristic)
+    private static void EmitLayoutComment(
+        CodeWriter w, GenomeModel model, List<Placed> placed, List<PlacedNested> nested, Dictionary<Lane, int> offsets, OptionsHeuristic heuristic, int ownSize)
     {
         var rows = placed.Select(p => new[] { p.Lane.Display, p.Range, p.Gene.Name, TypeText(p) }).ToList();
         var header = new[] { "Lane", "Range", "Gene", "Type" };
@@ -513,9 +512,24 @@ internal static class Emitter
         w.Line("//");
         w.Line(Row(header));
         foreach (var r in rows) w.Line(Row(r));
+        if (nested.Count > 0)
+        {
+            // The nested genomes follow the own lanes (bytes [0, ownSize)), one contiguous block of child records each.
+            var nestedRows = nested.Select(n => new[] { "bytes " + n.Range, n.Nested.Name, NestedTypeText(n) }).ToList();
+            var nestedHeader = new[] { "Block", "Gene", "Type" };
+            var nestedWidths = Enumerable.Range(0, nestedHeader.Length)
+                .Select(i => Math.Max(nestedHeader[i].Length, nestedRows.Max(r => r[i].Length))).ToArray();
+            string NestedRow(string[] cells) => "//   " + string.Join("   ", cells.Select((c, i) => c.PadRight(nestedWidths[i]))).TrimEnd();
+            w.Line("//");
+            w.Line($"//   Nested genomes follow the own lanes (bytes [0, {ownSize}) of the record), each a block of child records:");
+            w.Line(NestedRow(nestedHeader));
+            foreach (var r in nestedRows) w.Line(NestedRow(r));
+        }
         w.Line("//");
         w.Line($"//   Totals: {offsets[Lane.Single]} float, {offsets[Lane.Double]} double, {offsets[Lane.Int32]} int, " +
                $"{offsets[Lane.Bits]} bits ({Plural(Lanes[Lane.Bits].Elements(offsets[Lane.Bits]), "ulong word")}) = {heuristic.Units} mutable units.");
+        if (nested.Count > 0)
+            w.Line($"//   The units above and the recommended options include the nested genomes, each counted once per child.");
         w.Line($"//   Recommended options: {heuristic.Summary}.");
         w.Line(model.Fitness is { } f
             ? $"//   Fitness: {f.MethodName}(), {(f.Minimize ? "minimized" : "maximized")}; GeneticAlgorithm.Create<{model.Name}>() uses it."
@@ -584,6 +598,60 @@ internal static class Emitter
         w.Line("/// </code>");
         w.Line("/// </remarks>");
     }
+
+    private static string NestedTypeText(PlacedNested n)
+    {
+        string child = ShortName(n.Nested.ChildType);
+        return n.Nested.IsSpan
+            ? $"GenomeSpan<{child}>, {n.Nested.Length} × {child} ({n.Nested.ChildRecordSize} bytes each, {n.Size} in all)"
+            : $"{child} ({n.Size} bytes)";
+    }
+
+    private static string NestedWhere(PlacedNested n) => $"bytes {n.Range}";
+
+    private static void EmitNestedDocs(CodeWriter w, PlacedNested n, int geneCount)
+    {
+        var g = n.Nested;
+        string child = ShortName(g.ChildType);
+        int variables = g.Child.Variables * g.Length, units = g.Child.Units * g.Length;
+        var lines = new List<(string Key, string Value)>
+        {
+            ("Gene", $"nested genome, {NestedTypeText(n)}"),
+            ("Storage", $"{NestedWhere(n)} of the record"),
+            ("Complexity", $"{variables} decision variables, {units} mutable units (counted once per child)"),
+            ("Operators", $"Randomize, Mutate and Crossover call {child}'s own generated ones on {(g.IsSpan ? "each child" : "the child")}, so its per-gene operators and rate factors apply"),
+        };
+        if (g.MutationRateFactor != 1)
+            lines.Add(("", g.MutationRateFactor == 0
+                ? "MutationRateFactor = 0: never mutated (crossover still applies)"
+                : $"MutationRateFactor = {Number(g.MutationRateFactor)}: {child} is mutated with rate min(1, mutation rate × {Number(g.MutationRateFactor)}) (default 1 / {geneCount})"));
+        w.Line("/// <remarks>");
+        w.Line($"/// <para>A view into the parent's record: {(g.IsSpan ? "each child" : "the child")} reads and writes the parent's own bytes, nothing is copied.</para>");
+        w.Line("/// <code>");
+        foreach (var (key, value) in lines)
+            w.Line($"/// {key.PadRight(10)} {Xml(value)}");
+        w.Line("/// </code>");
+        w.Line("/// </remarks>");
+    }
+
+    private static void EmitNestedAccessor(CodeWriter w, PlacedNested n)
+    {
+        var g = n.Nested;
+        var a = g.Accessors;
+        string get = g.IsSpan
+            ? $"new global::GA.GenomeSpan<{g.ChildType}>(ref global::System.Runtime.CompilerServices.Unsafe.Add(ref this.__data, {n.Offset}), {g.Length})"
+            : n.View("this");
+        w.Line($"{a.Modifiers} {g.PropertyType} {g.Name}");
+        w.Open();
+        if (a.GetModifiers is not null) w.Line(Accessor(a.GetModifiers, "get", get));
+        w.Close();
+    }
+
+    /// <summary>A statement (one line) running <paramref name="call"/> on the child, or on each child of a span in a loop.</summary>
+    private static string NestedCall(PlacedNested n, Func<string?, string> call) =>
+        n.Nested.IsSpan ? $"for (int i = 0; i < {n.Nested.Length}; i++) {call("i")}" : call(null);
+
+    private static void EmitNestedCall(CodeWriter w, PlacedNested n, Func<string?, string> call) => w.Line(NestedCall(n, call));
 
     private static string TypeText(Placed p)
     {
@@ -834,10 +902,10 @@ internal static class Emitter
         }
     }
 
-    private static void EmitMutate(CodeWriter w, string modelName, List<Placed> placed)
+    private static void EmitMutate(CodeWriter w, string modelName, List<Placed> placed, List<PlacedNested> nested)
     {
         var factors = new List<double>();
-        var steps = BuildMutationSteps(placed, factors);
+        var steps = BuildMutationSteps(placed, nested, factors);
         bool anyUsesSkip = steps.Any(s => s.UsesSkip);
 
         if (anyUsesSkip)
@@ -874,7 +942,7 @@ internal static class Emitter
         }
     }
 
-    private static List<MutationStep> BuildMutationSteps(List<Placed> placed, List<double> factors)
+    private static List<MutationStep> BuildMutationSteps(List<Placed> placed, List<PlacedNested> nested, List<double> factors)
     {
         // Group contiguous bit-flip (binary) genes in the bit lane so a whole run flips in a single pass.
         var bitFlipRuns = new Dictionary<Placed, List<Placed>>();
@@ -938,6 +1006,22 @@ internal static class Emitter
                 $"// {p.Gene.Name}: {Where(p)}, {MutationText(p, brief: true)}{FactorSuffix(factor)}.",
                 MutationCall(p, skipGene ? SkipName(factors, factor) : RateName(factors, factor)),
                 skipGene, factor));
+        }
+
+        // Nested genomes come last. Each child mutates itself with the skip (scaled by the factor, if any); the child's own
+        // Mutate overloads agree with each other, so a child never needs the plain rate.
+        foreach (var n in nested)
+        {
+            double factor = n.Nested.MutationRateFactor;
+            string comment = $"// {n.Nested.Name}: {NestedWhere(n)}, nested genome: its own Mutate{FactorSuffix(factor)}.";
+            if (factor == 0)
+            {
+                steps.Add(new MutationStep(comment, null, false, 0));
+                continue;
+            }
+            if (factor != 1 && !factors.Contains(factor)) factors.Add(factor);
+            string skip = SkipName(factors, factor);
+            steps.Add(new MutationStep(comment, NestedCall(n, i => $"{n.Nested.ChildType}.Mutate({n.View("genome", i)}, {skip}, ref rng);"), true, factor));
         }
         return steps;
     }
@@ -1007,7 +1091,7 @@ internal static class Emitter
         };
     }
 
-    private static void EmitToString(CodeWriter w, string name, List<Placed> placed)
+    private static void EmitToString(CodeWriter w, string name, List<Placed> placed, List<PlacedNested> nested)
     {
         w.Line();
         w.Line("/// <summary>Formats every gene with the invariant culture, e.g. for logging the best individual.</summary>");
@@ -1023,6 +1107,15 @@ internal static class Emitter
             w.Line(p.Gene.Shape == GeneShape.Span
                 ? $"sb.Append(\"{sep}{p.Gene.Name} = [\"); __AppendJoin(sb, {SpanExpression(p)}); sb.Append(']');"
                 : $"sb.Append(\"{sep}{p.Gene.Name} = \").Append(__Format({ValueExpression(p)}));");
+        }
+        for (int i = 0; i < nested.Count; i++)
+        {
+            var n = nested[i];
+            string sep = placed.Count + i == 0 ? "" : ", ";
+            if (n.Nested.IsSpan)
+                w.Line($"sb.Append(\"{sep}{n.Nested.Name} = [\"); for (int i = 0; i < {n.Nested.Length}; i++) {{ if (i > 0) sb.Append(\", \"); sb.Append({n.View("this", "i")}.ToString()); }} sb.Append(']');");
+            else
+                w.Line($"sb.Append(\"{sep}{n.Nested.Name} = \").Append({n.View("this")}.ToString());");
         }
         w.Line("sb.Append(\" }\");");
         w.Line("return sb.ToString();");

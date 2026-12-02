@@ -27,7 +27,35 @@ internal sealed record OptionsHeuristic(
     public int Variables => RealScalars + IntegerScalars + EnumGenes + BinaryGenes + PermutationItems;
     public int Units => RealScalars + IntegerScalars - SequenceScalars + EnumGenes + Bits + PermutationGenes + SequenceGenes;
 
-    public static OptionsHeuristic Compute(IEnumerable<GeneModel> genes)
+    /// <summary>
+    /// The counts of a genome with nested genomes: its own genes plus every child's counts times the child's length.
+    /// The child's counts come from the same function applied to the child's model, so the two cannot disagree.
+    /// </summary>
+    public static OptionsHeuristic Compute(IEnumerable<GeneModel> genes, IEnumerable<NestedModel> nested)
+    {
+        var own = Counts(genes);
+        foreach (var n in nested)
+            own = own.Plus(n.Child, n.Length);
+        return Derive(own);
+    }
+
+    public static OptionsHeuristic Compute(IEnumerable<GeneModel> genes) => Derive(Counts(genes));
+
+    /// <summary>This genome's counts plus <paramref name="times"/> times <paramref name="other"/>'s.</summary>
+    private OptionsHeuristic Plus(OptionsHeuristic other, int times) => this with
+    {
+        RealScalars = RealScalars + other.RealScalars * times,
+        IntegerScalars = IntegerScalars + other.IntegerScalars * times,
+        EnumGenes = EnumGenes + other.EnumGenes * times,
+        BinaryGenes = BinaryGenes + other.BinaryGenes * times,
+        Bits = Bits + other.Bits * times,
+        PermutationItems = PermutationItems + other.PermutationItems * times,
+        PermutationGenes = PermutationGenes + other.PermutationGenes * times,
+        SequenceGenes = SequenceGenes + other.SequenceGenes * times,
+        SequenceScalars = SequenceScalars + other.SequenceScalars * times,
+    };
+
+    private static OptionsHeuristic Counts(IEnumerable<GeneModel> genes)
     {
         int real = 0, integer = 0, enums = 0, binary = 0, bits = 0, permutationItems = 0, permutations = 0, sequences = 0, sequenceScalars = 0;
         foreach (var g in genes)
@@ -46,7 +74,12 @@ internal sealed record OptionsHeuristic(
                 sequenceScalars += g.Count;
             }
         }
-        var counts = new OptionsHeuristic(real, integer, enums, binary, bits, permutationItems, permutations, sequences, sequenceScalars, 0, 0, 0, 0, 0, 0);
+        return new OptionsHeuristic(real, integer, enums, binary, bits, permutationItems, permutations, sequences, sequenceScalars, 0, 0, 0, 0, 0, 0);
+    }
+
+    /// <summary>Fills in the recommended options from the counts.</summary>
+    private static OptionsHeuristic Derive(OptionsHeuristic counts)
+    {
         int d = Math.Max(1, counts.Variables);
         int u = Math.Max(1, counts.Units);
 

@@ -72,6 +72,27 @@ internal sealed record GeneModel(
     public bool IsSequenceMutated => Mutation.Kind is OpKind.Inversion or OpKind.Swap or OpKind.Insertion or OpKind.Scramble;
 }
 
+/// <summary>
+/// A nested genome: <c>[Gene] partial Engine Engine { get; }</c> (one) or <c>[Gene(Length = 4)] partial GenomeSpan&lt;Wheel&gt; Wheels { get; }</c>.
+/// Everything the parent needs from the child is baked in here (record size and complexity counts, read by the parser
+/// from the child's own model with the same layout and heuristic code as the child's generated code), so the model is
+/// a plain value and a change to the child that matters to the parent changes this model.
+/// </summary>
+/// <param name="ChildType">Fully qualified type of the child genome.</param>
+/// <param name="IsSpan">A <c>GenomeSpan&lt;T&gt;</c> of <see cref="Length"/> children rather than a single one.</param>
+/// <param name="ChildRecordSize">Bytes of one child record (including the child's own nested genomes).</param>
+/// <param name="Child">The child's complexity (D and U counts); the parent counts it <see cref="Length"/> times.</param>
+internal sealed record NestedModel(
+    string Name,
+    AccessorsModel Accessors,
+    string PropertyType,
+    string ChildType,
+    bool IsSpan,
+    int Length,
+    double MutationRateFactor,
+    int ChildRecordSize,
+    OptionsHeuristic Child);
+
 /// <summary>An invalid gene: implemented as a throwing stub so its diagnostic is not buried in cascading errors.</summary>
 internal sealed record StubModel(string Name, AccessorsModel Accessors, string RefKind, string PropertyType);
 
@@ -120,7 +141,8 @@ internal sealed record GenomeModel(
     EquatableArray<StubModel> Stubs,
     FitnessModel? Fitness,
     OptionsModel? Options,
-    EquatableArray<DiagnosticInfo> Diagnostics);
+    EquatableArray<DiagnosticInfo> Diagnostics,
+    EquatableArray<NestedModel> Nested = default); // nested genomes: their blocks follow the own lanes in a record
 
 internal sealed record LocationInfo(string FilePath, TextSpan Span, LinePositionSpan LineSpan)
 {
