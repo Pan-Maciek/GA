@@ -122,12 +122,20 @@ public static class RealOperators
         double exponent = 1.0 / (double.CreateTruncating(eta) + 1.0);
         for (int i = 0; i < child.Length; i++)
         {
-            double u = rng.NextDouble();
+            T va = a[i], vb = b[i];
+            if (va == vb)
+            {
+                child[i] = Clamp(va, min, max);
+                continue;
+            }
+            // Bits [11..63] give a uniform double in [0, 1); disjoint bit 0 picks between the SBX pair.
+            ulong raw = rng.NextUInt64();
+            double u = (raw >> 11) * (1.0 / (1UL << 53));
             double beta = u <= 0.5
                 ? Math.Pow(2.0 * u, exponent)
                 : Math.Pow(1.0 / (2.0 * (1.0 - u)), exponent);
-            if ((rng.NextUInt64() & 1) != 0) beta = -beta;
-            double x = double.CreateTruncating(a[i]), y = double.CreateTruncating(b[i]);
+            if ((raw & 1) != 0) beta = -beta;
+            double x = double.CreateTruncating(va), y = double.CreateTruncating(vb);
             // 0.5 * ((1 + beta) * x + (1 - beta) * y), rearranged so it cannot overflow to Inf - Inf.
             double mid = x * 0.5 + y * 0.5, halfDiff = x * 0.5 - y * 0.5;
             child[i] = ToDomain(halfDiff == 0 ? mid : mid + beta * halfDiff, min, max);

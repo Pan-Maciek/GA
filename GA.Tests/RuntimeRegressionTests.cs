@@ -223,6 +223,26 @@ public class RealDomainTests
     }
 
     [Fact]
+    public void Sbx_short_circuits_equal_genes_and_clamps_to_domain()
+    {
+        double[] a = [0.25, 10.0, -10.0, 0.5];
+        double[] b = [0.25, 10.0, -10.0, -0.5];
+        var child = new double[4];
+
+        var rng = new Rng(123);
+        var expectedRng = rng;
+        expectedRng.NextUInt64(); // only element 3 differs, so only one draw should be consumed
+
+        RealOperators.Sbx<double>(a, b, child, -1.0, 1.0, 15.0, ref rng);
+
+        Assert.Equal(0.25, child[0]);
+        Assert.Equal(1.0, child[1]);   // clamped from 10.0
+        Assert.Equal(-1.0, child[2]);  // clamped from -10.0
+        Assert.InRange(child[3], -1.0, 1.0);
+        Assert.Equal(expectedRng.NextUInt64(), rng.NextUInt64());
+    }
+
+    [Fact]
     public void Binary_reals_handle_the_widest_domains()
     {
         var bits = new ulong[1];
