@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 
 namespace GA;
 
@@ -64,6 +65,7 @@ public class GeneticAlgorithm<TGenome>
     private readonly int[] _elite;
     private readonly Action<int, int> _initRange;
     private readonly Action<int, int> _breedRange;
+    private readonly ParallelChunkRunner? _runner;
 
     private PopulationStorage _current;
     private PopulationStorage _next;
@@ -119,6 +121,8 @@ public class GeneticAlgorithm<TGenome>
         _nextViolations = new double[n];
         _initRange = InitRange;
         _breedRange = BreedRange;
+        if (Options.Parallel && Environment.ProcessorCount > 1)
+            _runner = new ParallelChunkRunner(Environment.ProcessorCount - 1);
 
         ForRange(0, n, _initRange);
         UpdateBest();
@@ -309,25 +313,111 @@ public class GeneticAlgorithm<TGenome>
     {
         int count = end - start;
         if (count <= 0) return;
-        if (!Options.Parallel || count <= ChunkSize)
+        if (_runner is null || count <= ChunkSize)
         {
             body(start, end);
             return;
         }
-        ForRangeParallel(start, end, body);
+        _runner.Run(start, end, ChunkSize, body);
+    }
+}
+
+/// <summary>
+/// Reusable zero-allocation work-stealing chunk runner over <see cref="ThreadPool.UnsafeQueueUserWorkItem(IThreadPoolWorkItem, bool)"/>.
+/// Avoids <see cref="Parallel.For(int, int, Action{int})"/>'s per-generation closure/replicator allocations and per-chunk clock polling.
+/// </summary>
+internal sealed class ParallelChunkRunner
+{
+    private readonly Worker[] _workers;
+    private readonly SemaphoreSlim _done = new(0, 1);
+    private Action<int, int>? _body;
+    private int _start;
+    private int _end;
+    private int _chunkSize;
+    private int _chunks;
+    private int _nextChunk;
+    private int _remainingParticipants;
+    private Exception? _exception;
+
+    public ParallelChunkRunner(int maxWorkers)
+    {
+        if (maxWorkers <= 0)
+        {
+            _workers = [];
+            return;
+        }
+        _workers = new Worker[maxWorkers];
+        for (int i = 0; i < maxWorkers; i++)
+            _workers[i] = new Worker(this);
     }
 
-    /// <summary>
-    /// Kept out of <see cref="ForRange"/>: a lambda capturing parameters makes the compiler allocate its closure at
-    /// method entry, which would cost the serial path an allocation per generation.
-    /// </summary>
-    private static void ForRangeParallel(int start, int end, Action<int, int> body)
+    public void Run(int start, int end, int chunkSize, Action<int, int> body)
     {
-        int chunks = (end - start + ChunkSize - 1) / ChunkSize;
-        System.Threading.Tasks.Parallel.For(0, chunks, c =>
+        int chunks = (end - start + chunkSize - 1) / chunkSize;
+        int workerCount = Math.Min(chunks - 1, _workers.Length);
+        if (workerCount <= 0)
         {
-            int s = start + c * ChunkSize;
-            body(s, Math.Min(s + ChunkSize, end));
-        });
+            body(start, end);
+            return;
+        }
+
+        _body = body;
+        _start = start;
+        _end = end;
+        _chunkSize = chunkSize;
+        _chunks = chunks;
+        _nextChunk = 0;
+        _exception = null;
+        Volatile.Write(ref _remainingParticipants, workerCount + 1);
+
+        for (int i = 0; i < workerCount; i++)
+            ThreadPool.UnsafeQueueUserWorkItem(_workers[i], preferLocal: false);
+
+        DrainChunks(isCaller: true);
+
+        if (_exception is Exception ex)
+        {
+            _exception = null;
+            _body = null;
+            ExceptionDispatchInfo.Capture(ex).Throw();
+        }
+    }
+
+    private void DrainChunks(bool isCaller)
+    {
+        var body = _body!;
+        int start = _start, end = _end, chunkSize = _chunkSize, chunks = _chunks;
+        try
+        {
+            while (true)
+            {
+                int c = Interlocked.Increment(ref _nextChunk) - 1;
+                if ((uint)c >= (uint)chunks) break;
+                int s = start + c * chunkSize;
+                body(s, Math.Min(s + chunkSize, end));
+            }
+        }
+        catch (Exception ex)
+        {
+            Volatile.Write(ref _nextChunk, chunks);
+            Interlocked.CompareExchange(ref _exception, ex, null);
+        }
+        finally
+        {
+            int left = Interlocked.Decrement(ref _remainingParticipants);
+            if (isCaller)
+            {
+                if (left != 0) _done.Wait();
+            }
+            else if (left == 0)
+            {
+                _done.Release();
+            }
+        }
+    }
+
+    private sealed class Worker(ParallelChunkRunner owner) : IThreadPoolWorkItem
+    {
+        public void Execute() => owner.DrainChunks(isCaller: false);
     }
 }

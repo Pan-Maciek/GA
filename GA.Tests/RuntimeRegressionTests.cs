@@ -556,6 +556,10 @@ public class DoubleFitnessTests
     }
 }
 
+[CollectionDefinition("AllocationRegression", DisableParallelization = true)]
+public sealed class AllocationRegressionCollection;
+
+[Collection("AllocationRegression")]
 public class AllocationRegressionTests
 {
     /// <summary>
@@ -573,5 +577,47 @@ public class AllocationRegressionTests
         long perStep = (GC.GetAllocatedBytesForCurrentThread() - before) / 500;
 
         Assert.Equal(0, perStep);
+    }
+
+    [Fact]
+    public void Parallel_step_does_not_allocate()
+    {
+        var ga = GeneticAlgorithm.Create<Sphere>(o => o with { Seed = 1, PopulationSize = 1024, Parallel = true });
+        ga.Run(80); // Warm up ThreadPool queues and tiered JIT across worker threads
+
+        long threadBefore = GC.GetAllocatedBytesForCurrentThread();
+        long totalBefore = GC.GetTotalAllocatedBytes(precise: true);
+        ga.Run(400);
+        long threadPerStep = (GC.GetAllocatedBytesForCurrentThread() - threadBefore) / 400;
+        long totalPerStep = (GC.GetTotalAllocatedBytes(precise: true) - totalBefore) / 400;
+
+        Assert.Equal(0, threadPerStep);
+        // Process-wide total includes the runtime GateThread/VSTest heartbeat (~1 B/step); Parallel.For used >1 KB/step.
+        Assert.InRange(totalPerStep, 0, 16);
+    }
+
+    [Fact]
+    public void Parallel_step_propagates_problem_exceptions_cleanly()
+    {
+        var problem = new ThrowingProblem();
+        var ga = new GeneticAlgorithm<Sphere>(problem, new GaOptions { PopulationSize = 512, Seed = 2, Parallel = true });
+        problem.Fail = true;
+        Assert.Throws<InvalidOperationException>(() => ga.Step());
+
+        // Runner remains reusable once the failure condition is cleared.
+        problem.Fail = false;
+        ga.Step();
+        Assert.Equal(1, ga.Generation);
+    }
+
+    private sealed class ThrowingProblem : IProblem<Sphere>
+    {
+        public volatile bool Fail;
+        public Goal Goal => Goal.Minimize;
+        public void Evaluate(PopulationStorage population, Span<double> scores, int start, int end)
+        {
+            if (Fail && start >= 128) throw new InvalidOperationException("boom");
+            scores[start..end].Clear();
+        }
     }
 }
