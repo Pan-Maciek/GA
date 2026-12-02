@@ -78,7 +78,7 @@ One implementing agent at a time: every item touches the parser, layout and emit
 - [x] **27. All integer types.** `sbyte`, `byte`, `short`, `ushort`, `uint`, `long`, `ulong` next to `int`
   (`IntegerOperators` already handles them). `[Domain]` gets `(long, long)` and `(ulong, ulong)` constructors and the
   generator keeps integer bounds exact. A domain stays required. Not planned: `Half`, `decimal`, dates, `[Flags]`.
-- [ ] **28. Smaller-type suggestion.** Info diagnostic, not a warning, when an integer `Span` gene's domain fits a smaller
+- [x] **28. Smaller-type suggestion.** Info diagnostic, not a warning, when an integer `Span` gene's domain fits a smaller
   type and switching saves at least 64 bytes per record. Never for scalars or permutation genes. Id GA047. Needs 27.
 - [x] **29. `bool` genes and `BitSet`.** `[Gene] partial bool X { get; set; }` (1 bit) and
   `[Gene(Length = 200)] partial BitSet Selected { get; }` with an indexer, `Length`, `CountSet()`, `SetBits` and bulk
@@ -88,6 +88,7 @@ One implementing agent at a time: every item touches the parser, layout and emit
   picks another declared member. User code can write undeclared values through the span. Needs 27.
 - [ ] **31. Mixed-type structs**. `Span<Layer>` for `record struct Layer(int Units, float Dropout, ...)`,
   stored as contiguous items like nested genomes, with `[Domain]` and operators per field. Needs 26. Ids GA049-GA050.
+- [x] **32. `ReadOnlySpan<T>` genes**, and a suggestion (GA051) when a `Span<T>` gene is never written through.
 
 ## Later
 

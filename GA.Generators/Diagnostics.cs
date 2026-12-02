@@ -12,6 +12,17 @@ internal static class Diagnostics
     private static DiagnosticDescriptor Warning(string id, string title, string message) =>
         new(id, title, message, Category, DiagnosticSeverity.Warning, isEnabledByDefault: true);
 
+    private static DiagnosticDescriptor Info(string id, string title, string message, params string[] tags) =>
+        new(id, title, message, Category, DiagnosticSeverity.Info, isEnabledByDefault: true, customTags: tags);
+
+    public static readonly DiagnosticDescriptor SmallerIntegerType = Info(
+        "GA047", "Integer gene fits a smaller type",
+        "The domain of gene '{0}' fits {1}: Span<{1}> would save {2} bytes per individual");
+
+    public static readonly DiagnosticDescriptor GeneCanBeReadOnlySpan = Info(
+        "GA051", "Gene can be a ReadOnlySpan",
+        "Gene '{0}' is never written through: its type can be ReadOnly{1}", WellKnownDiagnosticTags.CompilationEnd);
+
     public static readonly DiagnosticDescriptor GenomeMustBeRefPartialStruct = Error(
         "GA001", "Genome must be a ref partial struct",
         "Genome '{0}' must be declared as 'ref partial struct'");

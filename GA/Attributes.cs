@@ -10,7 +10,7 @@ public sealed class GenomeAttribute : Attribute;
 /// <summary>
 /// A real or integer gene. Supported property shapes:
 /// <list type="bullet">
-/// <item><c>partial Span&lt;T&gt; Name { get; }</c> with <see cref="Length"/> set</item>
+/// <item><c>partial Span&lt;T&gt; Name { get; }</c> with <see cref="Length"/> set, or <c>ReadOnlySpan&lt;T&gt;</c> when your code only reads the gene</item>
 /// <item><c>partial ref T Name { get; }</c></item>
 /// <item><c>partial T Name { get; set; }</c></item>
 /// </list>

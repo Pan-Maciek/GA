@@ -44,6 +44,18 @@ public class GeneratorTests
         return new Result(generatorDiagnostics, errors, warnings, generated);
     }
 
+    /// <summary>The compilation of <paramref name="source"/> including the generated code.</summary>
+    internal static Compilation Compile(string source)
+    {
+        var parseOptions = new CSharpParseOptions(LanguageVersion.Preview);
+        var compilation = CSharpCompilation.Create("Test",
+            [CSharpSyntaxTree.ParseText("using System; using GA;\n" + source, parseOptions, path: "Source.cs")],
+            References, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        CSharpGeneratorDriver.Create([new GenomeGenerator().AsSourceGenerator()], parseOptions: parseOptions)
+            .RunGeneratorsAndUpdateCompilation(compilation, out var output, out _);
+        return output;
+    }
+
     private const string ValidSource = """
         namespace Demo;
         public record struct P(float X, float Y);

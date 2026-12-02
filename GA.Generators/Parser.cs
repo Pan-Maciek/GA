@@ -582,12 +582,7 @@ internal static class Parser
         ITypeSymbol element;
         if (property.ReturnsByRef) { shape = GeneShape.Ref; element = property.Type; }
         else if (property.ReturnsByRefReadonly) { shape = GeneShape.RefReadOnly; element = property.Type; }
-        else if (property.Type is INamedTypeSymbol { IsGenericType: true, TypeArguments.Length: 1 } named &&
-                 named.ConstructedFrom.ToDisplayString() == "System.Span<T>")
-        {
-            shape = GeneShape.Span;
-            element = named.TypeArguments[0];
-        }
+        else if (SpanElement(property.Type) is { } item) { shape = GeneShape.Span; element = item; }
         else { shape = GeneShape.Value; element = property.Type; }
 
         if (shape == GeneShape.Span)
@@ -679,6 +674,14 @@ internal static class Parser
         if (CountErrors(diagnostics) > errorsBefore) return null;
 
         bool scalar = TryScalarStorage(element, out _);
+        // A custom operator is written for the current type, so changing it is not a simple improvement.
+        if (kind == GeneKind.Integer && shape == GeneShape.Span && scalar && mutation.CustomType is null && crossover.CustomType is null)
+        {
+            var smaller = SmallestStorage(exactMin!.Value, exactMax!.Value);
+            long saved = (long)(storage.Size() - smaller.Size()) * length;
+            if (saved >= 64) // a cache line; less is not worth a suggestion
+                Report(diagnostics, Diagnostics.SmallerIntegerType, location, name, smaller.Keyword(), saved.ToString(CultureInfo.InvariantCulture));
+        }
         return new GeneModel(
             name,
             Accessors(property, ct),
@@ -706,8 +709,12 @@ internal static class Parser
     /// <summary>The property is a bool, a BitSet or (to point at BitSet) a Span of bools, in any shape.</summary>
     private static bool IsBoolGene(IPropertySymbol property) =>
         property.Type.SpecialType == SpecialType.System_Boolean || IsBitSet(property.Type) ||
-        property.Type is INamedTypeSymbol { IsGenericType: true, TypeArguments.Length: 1 } span &&
-        span.ConstructedFrom.ToDisplayString() == "System.Span<T>" && span.TypeArguments[0].SpecialType == SpecialType.System_Boolean;
+        SpanElement(property.Type)?.SpecialType == SpecialType.System_Boolean;
+
+    /// <summary>T when the type is <c>Span&lt;T&gt;</c> or <c>ReadOnlySpan&lt;T&gt;</c>, else null.</summary>
+    private static ITypeSymbol? SpanElement(ITypeSymbol type) =>
+        type is INamedTypeSymbol { IsGenericType: true, TypeArguments.Length: 1 } named &&
+        FullName(named.OriginalDefinition) is "System.Span`1" or "System.ReadOnlySpan`1" ? ((INamedTypeSymbol)type).TypeArguments[0] : null;
 
     /// <summary>
     /// <c>[Gene] partial bool Name { get; set; }</c> or <c>[Gene(Length = n)] partial BitSet Name { get; }</c>:
@@ -768,7 +775,7 @@ internal static class Parser
                 element = generic.TypeArguments[0];
                 return NestedKind.GenomeSpan;
             }
-            if (definition == "System.Span`1" && HasAttribute(generic.TypeArguments[0], GenomeAttribute))
+            if (definition is "System.Span`1" or "System.ReadOnlySpan`1" && HasAttribute(generic.TypeArguments[0], GenomeAttribute))
             {
                 element = generic.TypeArguments[0];
                 return NestedKind.Span;
@@ -1041,10 +1048,8 @@ internal static class Parser
 
         if (otherGeneAttribute) Invalid("cannot be combined with [Gene] or [BinaryGene]");
         if (hasDomain) Invalid("[Domain] does not apply; the values are always 0..Length-1");
-        if (property.ReturnsByRef || property.ReturnsByRefReadonly ||
-            property.Type is not INamedTypeSymbol { IsGenericType: true, TypeArguments.Length: 1 } span ||
-            span.ConstructedFrom.ToDisplayString() != "System.Span<T>" || span.TypeArguments[0].SpecialType != SpecialType.System_Int32)
-            Invalid("must be declared as 'partial Span<int> Name { get; }'");
+        if (property.ReturnsByRef || property.ReturnsByRefReadonly || SpanElement(property.Type)?.SpecialType != SpecialType.System_Int32)
+            Invalid("must be declared as 'partial Span<int> Name { get; }' (or ReadOnlySpan<int>)");
         else if (property.SetMethod is not null)
             Invalid("must be get-only: 'partial Span<int> Name { get; }'");
         if (length < 1) Invalid("requires Length >= 1");
@@ -1076,6 +1081,15 @@ internal static class Parser
             mutation,
             crossover,
             MutationRateFactor: factor);
+    }
+
+    /// <summary>The smallest integer type that holds the domain; unsigned when there are no negative values.</summary>
+    private static Storage SmallestStorage(decimal min, decimal max)
+    {
+        Storage[] candidates = min >= 0
+            ? [Storage.Byte, Storage.UInt16, Storage.UInt32, Storage.UInt64]
+            : [Storage.SByte, Storage.Int16, Storage.Int32, Storage.Int64];
+        return candidates.First(c => c.Limits() is var (lowest, highest) && min >= lowest && max <= highest);
     }
 
     /// <summary>Why a finite, ordered domain cannot be used for the given scalar type, or null when it can.</summary>

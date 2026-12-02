@@ -91,6 +91,7 @@ because tournament selection reads them at random indices.
 | Gene shape | Example |
 |---|---|
 | `Span<T>` with `Length` | `[Gene(Length = 32), Domain(-10, 10)] public partial Span<Point> Points { get; }` |
+| `ReadOnlySpan<T>`, when your code never writes the gene | `[Gene(Length = 32), Domain(-1, 1)] public partial ReadOnlySpan<float> Weights { get; }` |
 | `ref T` | `[Gene, Domain(0, 100)] public partial ref int Count { get; }` |
 | `T { get; set; }` | `[Gene, Domain(-1, 1)] public partial double Bias { get; set; }` |
 | Binary scalar | `[BinaryGene(Bits = 12), Domain(0, 1)] public partial float Ratio { get; set; }` |
@@ -467,7 +468,9 @@ a run with the same seed is identical whether it runs in parallel or sequentiall
 | GA042 | `MutationRateFactor` is negative, NaN or infinite |
 | GA045 | Invalid nested genome gene: a setter, `ref` or `Span` shape; `GenomeSpan` without `Length >= 1`; `Length` on a single child; `[BinaryGene]`, `[PermutationGene]` or `[Domain]` on it; a child that is not a usable `[Genome]` or comes from another assembly; a record beyond 1 GiB |
 | GA046 | A genome contains itself directly or through other genomes, or nests more than 32 levels deep |
+| GA047 (suggestion) | The domain of an integer `Span` gene fits a smaller type, which would save at least 64 bytes per individual |
 | GA048 | Invalid `bool` / `BitSet` gene: `[BinaryGene]`, `[Domain]`, `ref` or `Span<bool>` shape, missing `Length`, or a `BitSet` with a setter |
+| GA051 (suggestion) | No code in the project writes through a `Span<T>` gene, so it can be a `ReadOnlySpan<T>`. Found by an analyzer that looks at the whole project, so some IDEs show it only with full solution analysis on |
 | GA044 | Invalid permutation gene: not a get-only `partial Span<int>`, `Length` below 1, or combined with `[Gene]`, `[BinaryGene]` or `[Domain]` |
 
 Invalid genes still get a throwing stub (and an invalid genome `[Fitness]` a throwing `DefaultProblem`),

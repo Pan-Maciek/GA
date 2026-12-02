@@ -672,12 +672,13 @@ internal static class Emitter
         var g = p.Gene;
         string element = TypeName(g.ElementType);
         int perItem = p.InBits ? 0 : g.Count / Math.Max(1, g.Length);
+        string span = g.PropertyType.StartsWith("global::System.ReadOnlySpan<", StringComparison.Ordinal) ? "ReadOnlySpan" : "Span";
         string items = g.ElementIsScalar || p.InBits ? "" : $" ({perItem} {p.Scalar}s each)";
         return g.Shape switch
         {
-            GeneShape.Span when g.Kind == GeneKind.Permutation => $"Span<int>, permutation of 0..{g.Length - 1} (D = {g.Length}, U = 1)",
-            GeneShape.Span when g.IsSequenceMutated => $"Span<{element}>, {g.Length} × {element}{items} (U = 1)",
-            GeneShape.Span => $"Span<{element}>, {g.Length} × {element}{items}",
+            GeneShape.Span when g.Kind == GeneKind.Permutation => $"{span}<int>, permutation of 0..{g.Length - 1} (D = {g.Length}, U = 1)",
+            GeneShape.Span when g.IsSequenceMutated => $"{span}<{element}>, {g.Length} × {element}{items} (U = 1)",
+            GeneShape.Span => $"{span}<{element}>, {g.Length} × {element}{items}",
             GeneShape.BitSet => $"BitSet, {Plural(g.Count, "flag")}",
             _ when g.Kind == GeneKind.Bool => "bool (1 bit)",
             GeneShape.Ref => $"ref {element}{items}",
