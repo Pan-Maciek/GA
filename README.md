@@ -96,6 +96,7 @@ because tournament selection reads them at random indices.
 | `T { get; set; }` | `[Gene, Domain(-1, 1)] public partial double Bias { get; set; }` |
 | Binary scalar | `[BinaryGene(Bits = 12), Domain(0, 1)] public partial float Ratio { get; set; }` |
 | Enum | `[Gene] public partial Direction Heading { get; set; }` |
+| Enums | `[Gene(Length = 50)] public partial Span<Worker> Assignment { get; }` |
 | Flag | `[Gene] public partial bool Enabled { get; set; }` |
 | Flags | `[Gene(Length = 200)] public partial BitSet Selected { get; }` |
 | Permutation | `[PermutationGene(Length = 30)] public partial Span<int> Tour { get; }` |
@@ -115,8 +116,11 @@ An enum gene's values are the enum's declared members, so it takes no `[Domain]`
 *index* of a member in the bit block, using the fewest bits that fit them (4 members → 2 bits, 5 → 3).
 Members that share a value count once, and `[Flags]` combinations that aren't declared are never
 produced. Its operators only ever write a whole valid index, so the gene always holds a declared
-value. Setting an undeclared value such as `(Direction)42` throws. Enum genes are scalar
-`{ get; set; }` properties only; for several, declare several properties.
+value. Setting an undeclared value such as `(Direction)42` throws.
+
+Several enum values are a `Span<TEnum>` gene. It stores the values themselves, in the enum's underlying type, so an
+`enum Worker : byte` takes one byte per item. Every item is a decision variable and a mutable unit. The operators only write
+declared values, but your own code can write any value through the span; declare it as `ReadOnlySpan<TEnum>` to prevent that.
 
 A **binary gene** is Gray-coded by default, so neighbouring values differ in one bit. `[BinaryGene(Gray = false)]` uses
 regular binary coding instead, where one flipped bit can change the value by up to half the domain.
@@ -462,7 +466,7 @@ a run with the same seed is identical whether it runs in parallel or sequentiall
 | GA030 | Custom operator type is an interface or abstract class |
 | GA031 | `[Fitness]` genome is less accessible than its `[Problem]` class (the generated `IProblem<T>` would not compile) |
 | GA032 / GA033 | `[Domain]` on a property without `[Gene]` / `[BinaryGene]`; integer gene without `[Domain]` |
-| GA034 | Invalid enum gene: `[BinaryGene]`, `Span` / `ref` shape, `[Domain]`, or an enum with no members |
+| GA034 | Invalid enum gene: `[BinaryGene]`, `ref` shape, `[Domain]`, or an enum with no members |
 | GA035 / GA036 | Invalid `[Constraint]` / `[Repair]` / `[Initialize]` signature; it takes a genome the problem has no `[Fitness]` method for |
 | GA037 / GA038 | More than one `[Repair]` (or `[Initialize]`) method for a genome; `[Constraint]` / `[Repair]` / `[Initialize]` declared on a genome instead of a problem |
 | GA042 | `MutationRateFactor` is negative, NaN or infinite |

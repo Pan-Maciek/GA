@@ -84,7 +84,7 @@ One implementing agent at a time: every item touches the parser, layout and emit
   `[Gene(Length = 200)] partial BitSet Selected { get; }` with an indexer, `Length`, `CountSet()`, `SetBits` and bulk
   and/or/xor. A `BitSet` starts on its own word and its unused bits stay 0, so it works on whole words: popcnt/tzcnt through
   `BitOperations`, `Vector<T>` for bulk operations. The TeamSplit sample uses it. Id GA048.
-- [ ] **30. `Span<TEnum>` genes**. Stored as the enum's underlying type, items always move whole, mutation
+- [x] **30. `Span<TEnum>` genes**. Stored as the enum's underlying type, items always move whole, mutation
   picks another declared member. User code can write undeclared values through the span. Needs 27.
 - [ ] **31. Mixed-type structs**. `Span<Layer>` for `record struct Layer(int Units, float Dropout, ...)`,
   stored as contiguous items like nested genomes, with `[Domain]` and operators per field. Needs 26. Ids GA049-GA050.

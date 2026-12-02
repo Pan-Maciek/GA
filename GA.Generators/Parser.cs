@@ -88,6 +88,9 @@ internal static class Parser
         [GeneKind.Enum] = (
             [OpKind.RandomReset, OpKind.Uniform],
             new(OpKind.RandomReset, 0, null, true), new(OpKind.Uniform, 0, null, true)),
+        [GeneKind.EnumSpan] = (
+            [OpKind.RandomReset, OpKind.Uniform, OpKind.SinglePoint, OpKind.TwoPoint],
+            new(OpKind.RandomReset, 0, null, true), new(OpKind.Uniform, 0, null, true)),
         [GeneKind.Permutation] = (
             [OpKind.Inversion, OpKind.Swap, OpKind.Insertion, OpKind.Scramble, OpKind.OrderX, OpKind.Pmx, OpKind.CycleX],
             new(OpKind.Inversion, 0, null, true), new(OpKind.OrderX, 0, null, true)),
@@ -603,7 +606,7 @@ internal static class Parser
             Report(diagnostics, Diagnostics.InvalidMutationRateFactor, location, name, Format(factor));
 
         if (element.TypeKind == TypeKind.Enum)
-            return ParseEnumGene(property, (INamedTypeSymbol)element, shape, isBinary, domainAttr is not null, factor, location, compilation, diagnostics, errorsBefore, ct);
+            return ParseEnumGene(property, (INamedTypeSymbol)element, shape, isBinary, domainAttr is not null, length, factor, location, compilation, diagnostics, errorsBefore, ct);
 
         // ---- element type -> storage -------------------------------------------------------
         Storage storage;
@@ -972,17 +975,20 @@ internal static class Parser
     /// <summary>
     /// An enum gene: <c>[Gene] partial TEnum Name { get; set; }</c>. It stores the index of one of the enum's
     /// distinct declared values in the fewest bits that fit them; its operators only ever write whole,
-    /// valid indices, so the gene always holds a declared value.
+    /// valid indices, so the gene always holds a declared value. <c>Span&lt;TEnum&gt;</c> genes store the enum values themselves.
     /// </summary>
     private static GeneModel? ParseEnumGene(
-        IPropertySymbol property, INamedTypeSymbol enumType, GeneShape shape, bool isBinary, bool hasDomain, double factor,
+        IPropertySymbol property, INamedTypeSymbol enumType, GeneShape shape, bool isBinary, bool hasDomain, int length, double factor,
         LocationInfo? location, Compilation compilation, List<DiagnosticInfo> diagnostics, int errorsBefore, CancellationToken ct)
     {
         string name = property.Name;
         if (isBinary)
             Report(diagnostics, Diagnostics.InvalidEnumGene, location, name, "use [Gene]; enum genes are always stored in the fewest bits that fit their values");
-        if (shape != GeneShape.Value)
-            Report(diagnostics, Diagnostics.InvalidEnumGene, location, name, "must be declared as 'partial TEnum Name { get; set; }'");
+        bool isSpan = shape == GeneShape.Span; // stored as whole enum values instead of packed indices
+        if (!isSpan && shape != GeneShape.Value)
+            Report(diagnostics, Diagnostics.InvalidEnumGene, location, name, "must be declared as 'partial TEnum Name { get; set; }' or 'partial Span<TEnum> Name { get; }'");
+        if (isSpan && length > int.MaxValue / 2)
+            Report(diagnostics, Diagnostics.InvalidEnumGene, location, name, "Length is too large");
         if (hasDomain)
             Report(diagnostics, Diagnostics.InvalidEnumGene, location, name, "[Domain] does not apply; the values are the enum's declared members");
 
@@ -998,8 +1004,11 @@ internal static class Parser
         if (members.Count == 0)
             Report(diagnostics, Diagnostics.InvalidEnumGene, location, name, $"enum '{enumType.ToDisplayString()}' declares no members");
 
-        var mutation = ParseOperator(property, true, GeneKind.Enum, shape, Storage.Bits, compilation, location, diagnostics);
-        var crossover = ParseOperator(property, false, GeneKind.Enum, shape, Storage.Bits, compilation, location, diagnostics);
+        var kind = isSpan ? GeneKind.EnumSpan : GeneKind.Enum;
+        var storage = Storage.Bits;
+        if (isSpan) TryScalarStorage(enumType.EnumUnderlyingType!, out storage);
+        var mutation = ParseOperator(property, true, kind, shape, storage, compilation, location, diagnostics);
+        var crossover = ParseOperator(property, false, kind, shape, storage, compilation, location, diagnostics);
 
         if (CountErrors(diagnostics) > errorsBefore) return null;
 
@@ -1010,11 +1019,11 @@ internal static class Parser
             property.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
             enumType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
             ElementIsScalar: false,
-            GeneKind.Enum,
-            Storage.Bits,
+            kind,
+            storage,
             ValueStorage: Storage.Int32,
-            Length: 1,
-            Count: BitsFor((ulong)(members.Count - 1)),
+            Length: isSpan ? length : 1,
+            Count: isSpan ? length : BitsFor((ulong)(members.Count - 1)),
             Min: 0,
             Max: members.Count - 1,
             Gray: false,

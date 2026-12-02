@@ -219,7 +219,7 @@ public class GeneratorTests
         { "GA033", "[Genome] public ref partial struct G { [Gene] public partial ref int X { get; } }" },
         { "GA033", "[Genome] public ref partial struct G { [BinaryGene(Bits = 4)] public partial int X { get; set; } }" },
         { "GA034", "public enum E { A, B } [Genome] public ref partial struct G { [BinaryGene] public partial E X { get; set; } }" },
-        { "GA034", "public enum E { A, B } [Genome] public ref partial struct G { [Gene(Length = 3)] public partial Span<E> X { get; } }" },
+        { "GA034", "public enum E { A, B } [Genome] public ref partial struct G { [Gene(Length = 3), Domain(0, 1)] public partial Span<E> X { get; } }" },
         { "GA034", "public enum E { A, B } [Genome] public ref partial struct G { [Gene] public partial ref E X { get; } }" },
         { "GA034", "public enum E { A, B } [Genome] public ref partial struct G { [Gene, Domain(0, 1)] public partial E X { get; set; } }" },
         { "GA034", "public enum E { } [Genome] public ref partial struct G { [Gene] public partial E X { get; set; } }" },

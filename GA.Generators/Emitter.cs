@@ -673,7 +673,7 @@ internal static class Emitter
         string element = TypeName(g.ElementType);
         int perItem = p.InBits ? 0 : g.Count / Math.Max(1, g.Length);
         string span = g.PropertyType.StartsWith("global::System.ReadOnlySpan<", StringComparison.Ordinal) ? "ReadOnlySpan" : "Span";
-        string items = g.ElementIsScalar || p.InBits ? "" : $" ({perItem} {p.Scalar}s each)";
+        string items = g.ElementIsScalar || p.InBits || g.Kind == GeneKind.EnumSpan ? "" : $" ({perItem} {p.Scalar}s each)";
         return g.Shape switch
         {
             GeneShape.Span when g.Kind == GeneKind.Permutation => $"{span}<int>, permutation of 0..{g.Length - 1} (D = {g.Length}, U = 1)",
@@ -691,7 +691,7 @@ internal static class Emitter
 
     private static string Plural(int n, string noun) => $"{n} {noun}{(n == 1 ? "" : "s")}";
 
-    private static string Domain(Placed p) => p.Gene.Kind == GeneKind.Enum
+    private static string Domain(Placed p) => p.Gene.Kind is GeneKind.Enum or GeneKind.EnumSpan
         ? "{ " + string.Join(", ", p.Gene.EnumMembers.Select(MemberName)) + " }"
         : p.Gene.Kind == GeneKind.Bool ? "{ false, true }"
         : p.Gene.Kind == GeneKind.Permutation ? $"permutations of 0..{p.Gene.Length - 1}"
@@ -708,7 +708,7 @@ internal static class Emitter
             OpKind.Gaussian => brief
                 ? $"Gaussian σ = {Number(op.Parameter * range)}"
                 : $"Gaussian: x += N(0, σ), σ = {Number(op.Parameter)} × (max − min) = {Number(op.Parameter * range)}, clamped to the domain",
-            OpKind.RandomReset when p.Gene.Kind == GeneKind.Enum => brief ? "random reset" : "random reset: x = a different declared value, chosen uniformly",
+            OpKind.RandomReset when p.Gene.Kind is GeneKind.Enum or GeneKind.EnumSpan => brief ? "random reset" : "random reset: x = a different declared value, chosen uniformly",
             OpKind.RandomReset => brief ? "random reset" : "random reset: x = uniform random value from the domain",
             OpKind.Creep => brief
                 ? $"creep ±{Number(op.Parameter)}"
@@ -799,6 +799,8 @@ internal static class Emitter
     private static string Accessor(string? modifiers, string keyword, string body) =>
         $"{(string.IsNullOrEmpty(modifiers) ? "" : modifiers + " ")}{keyword} => {body};";
 
+    private static string MembersField(Placed p) => "__Values_" + p.Gene.Name;
+
     private static void EmitAccessor(CodeWriter w, Placed p)
     {
         var g = p.Gene;
@@ -824,6 +826,12 @@ internal static class Emitter
         if (a.GetModifiers is not null) w.Line(Accessor(a.GetModifiers, "get", get));
         if (a.HasSetter && set is not null) w.Line(Accessor(a.SetModifiers, a.SetKeyword!, set));
         w.Close();
+        if (g.Kind == GeneKind.EnumSpan)
+        {
+            w.Line();
+            w.Line($"// The declared values of {g.Name}: the only ones its operators write.");
+            w.Line($"private static readonly {g.ElementType}[] {MembersField(p)} = {{ {string.Join(", ", g.EnumMembers)} }};");
+        }
     }
 
     /// <summary>Writes the index of <c>value</c>; values that are not declared members (e.g. <c>(TEnum)42</c>) are rejected.</summary>
@@ -868,6 +876,7 @@ internal static class Emitter
         {
             GeneKind.Enum => $"global::GA.EnumOperators.Randomize(genome.__bits, {p.Offset}, {g.Count}, {g.EnumMembers.Length}, ref rng);",
             GeneKind.Binary or GeneKind.Bool => $"global::GA.BitOperators.Randomize(genome.__bits, {p.Offset}, {g.Count}, ref rng);",
+            GeneKind.EnumSpan => $"global::GA.EnumOperators.Randomize<{g.ElementType}>({p.ItemsOf("genome")}, {MembersField(p)}, ref rng);",
             GeneKind.Permutation => $"global::GA.PermutationOperators.Randomize({p.ScalarsOf("genome")}, ref rng);",
             GeneKind.Integer => $"global::GA.IntegerOperators.RandomUniform<{t}>({p.ScalarsOf("genome")}, {Min(p)}, {Max(p)}, ref rng);",
             _ => $"global::GA.RealOperators.RandomUniform<{t}>({p.ScalarsOf("genome")}, {Min(p)}, {Max(p)}, ref rng);",
@@ -1047,6 +1056,8 @@ internal static class Emitter
         string family = g.Kind == GeneKind.Integer ? "IntegerOperators" : "RealOperators";
         if (g.Kind == GeneKind.Enum)
             return $"global::GA.EnumOperators.Reset(genome.__bits, {p.Offset}, {g.Count}, {g.EnumMembers.Length}, {rateOrSkip}, ref rng);";
+        if (g.Kind == GeneKind.EnumSpan)
+            return $"global::GA.EnumOperators.Reset<{g.ElementType}>({p.ItemsOf("genome")}, {MembersField(p)}, {rateOrSkip}, ref rng);";
         return op.Kind switch
         {
             OpKind.Inversion or OpKind.Swap or OpKind.Insertion or OpKind.Scramble =>

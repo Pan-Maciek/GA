@@ -28,4 +28,43 @@ public static class EnumOperators
         ulong value = BitCodec.Read((rng.NextUInt64() & 1) == 0 ? a : b, offset, bitCount);
         BitCodec.Write(child, offset, bitCount, value);
     }
+
+    /// <summary>Fills a <c>Span&lt;TEnum&gt;</c> gene with declared values chosen uniformly.</summary>
+    public static void Randomize<T>(Span<T> genes, ReadOnlySpan<T> values, ref Rng rng) where T : unmanaged, Enum
+    {
+        for (int i = 0; i < genes.Length; i++) genes[i] = values[rng.NextInt(values.Length)];
+    }
+
+    /// <summary>Replaces each item, with probability <paramref name="rate"/>, by a different declared value chosen uniformly.</summary>
+    public static void Reset<T>(Span<T> genes, ReadOnlySpan<T> values, float rate, ref Rng rng) where T : unmanaged, Enum
+    {
+        if (genes.Length >= GeometricSkip.BernoulliThreshold)
+        {
+            Reset(genes, values, new GeometricSkip(rate), ref rng);
+            return;
+        }
+        if (values.Length < 2) return;
+        for (int i = 0; i < genes.Length; i++)
+            if (rng.NextDouble() < rate) genes[i] = Other(genes[i], values, ref rng);
+    }
+
+    /// <summary>Like the overload with a rate, using a precomputed <see cref="GeometricSkip"/>.</summary>
+    public static void Reset<T>(Span<T> genes, ReadOnlySpan<T> values, GeometricSkip skip, ref Rng rng) where T : unmanaged, Enum
+    {
+        if (genes.Length < GeometricSkip.BernoulliThreshold)
+        {
+            Reset(genes, values, skip.Rate, ref rng);
+            return;
+        }
+        if (values.Length < 2) return;
+        for (int i = skip.Next(ref rng); i < genes.Length; i += 1 + skip.Next(ref rng))
+            genes[i] = Other(genes[i], values, ref rng);
+    }
+
+    /// <summary>A uniform choice among the values other than <paramref name="current"/>: the last one stands in for it.</summary>
+    private static T Other<T>(T current, ReadOnlySpan<T> values, ref Rng rng) where T : unmanaged, Enum
+    {
+        T value = values[rng.NextInt(values.Length - 1)];
+        return EqualityComparer<T>.Default.Equals(value, current) ? values[^1] : value;
+    }
 }

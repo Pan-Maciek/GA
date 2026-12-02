@@ -52,7 +52,7 @@ public sealed class ReadOnlySpanAnalyzer : DiagnosticAnalyzer
 
             start.RegisterCompilationEndAction(end =>
             {
-                var locals = holders.ToLookup(h => h.Source, h => h.Local, SymbolEqualityComparer.Default);
+                var locals = holders.ToLookup<(ISymbol Source, ISymbol Local), ISymbol?, ISymbol>(h => h.Source, h => h.Local, SymbolEqualityComparer.Default);
                 foreach (var property in uses.Keys.OfType<IPropertySymbol>())
                 {
                     if (Total(property, uses, locals) != Use.Read) continue;

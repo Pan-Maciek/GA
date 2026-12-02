@@ -63,6 +63,7 @@ internal sealed record OptionsHeuristic(
             switch (g.Kind)
             {
                 case GeneKind.Enum: enums++; break; // one decision variable and one mutable unit, whatever its bit count
+                case GeneKind.EnumSpan: enums += g.Count; break; // every item is a variable and a unit
                 case GeneKind.Binary: binary++; bits += g.Count; break;
                 case GeneKind.Bool: binary += g.Count; bits += g.Count; break; // every flag is a variable and a unit
                 case GeneKind.Permutation: permutations++; permutationItems += g.Count; break; // n variables, one unit

@@ -21,6 +21,7 @@ public sealed class GenomeAttribute : Attribute;
 /// <c>T</c> may also be an enum, declared as <c>partial TEnum Name { get; set; }</c> without a domain: the gene
 /// stores the index of one of the enum's declared members in the fewest bits that fit them, and its
 /// operators (random reset to another member, uniform crossover of whole values) only ever produce declared values.
+/// <c>partial Span&lt;TEnum&gt; Name { get; }</c> with <see cref="Length"/> set stores the enum values themselves.
 /// </para>
 /// <para>
 /// Flags are <c>partial bool Name { get; set; }</c>, or <c>partial BitSet Name { get; }</c> with <see cref="Length"/> set,

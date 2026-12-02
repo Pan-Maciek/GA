@@ -15,7 +15,7 @@ namespace GA.Generators;
 internal enum Storage { Single, Double, SByte, Byte, Int16, UInt16, Int32, UInt32, Int64, UInt64, Bits }
 
 /// <summary>What a gene encodes; decides its storage, the operators it accepts and its defaults.</summary>
-internal enum GeneKind { Real, Integer, Binary, Enum, Permutation, Bool }
+internal enum GeneKind { Real, Integer, Binary, Enum, Permutation, Bool, EnumSpan }
 
 internal enum GeneShape { Span, Ref, RefReadOnly, Value, BitSet }
 
@@ -176,6 +176,7 @@ internal static class Text
         GeneKind.Binary => "binary",
         GeneKind.Permutation => "permutation",
         GeneKind.Bool => "bool",
+        GeneKind.EnumSpan => "enum span",
         _ => "enum",
     };
 
