@@ -97,6 +97,7 @@ because tournament selection reads them at random indices.
 | Binary scalar | `[BinaryGene(Bits = 12), Domain(0, 1)] public partial float Ratio { get; set; }` |
 | Enum | `[Gene] public partial Direction Heading { get; set; }` |
 | Enums | `[Gene(Length = 50)] public partial Span<Worker> Assignment { get; }` |
+| Structs with mixed fields | `[Gene(Length = 8)] public partial Span<Layer> Layers { get; }` |
 | Flag | `[Gene] public partial bool Enabled { get; set; }` |
 | Flags | `[Gene(Length = 200)] public partial BitSet Selected { get; }` |
 | Permutation | `[PermutationGene(Length = 30)] public partial Span<int> Tour { get; }` |
@@ -106,6 +107,17 @@ because tournament selection reads them at random indices.
 `T` can be `float`, `double`, any integer type from `sbyte` to `ulong`, or any struct whose fields all share one of those types, for
 example `record struct Point(float X, float Y)`. Nested structs are fine too. A `Span<Point>` is just
 a view over contiguous floats.
+
+A struct declared in the same project can also have **fields of different types**, with `[Domain]` and operators on the fields:
+
+```csharp
+public record struct Layer([Domain(1, 64)] int Units, [Domain(0, 0.5)] float Dropout, bool Bias, Activation Activation);
+```
+
+Fields can be numbers, `bool`, enums and other structs. The items are stored as they are, so `Span<Layer>` is still a direct
+view. Every field is bred on its own, so a child can get `Units` and `Dropout` of one item from different parents. The same
+happens when the fields share one type but one of them has its own `[Domain]` or operator. The gene itself then takes no
+`[Domain]` or operator. Operators run once per field and item, so for long lists a separate `Span` gene per field can be faster.
 
 The values a gene may take are set with `[Domain(min, max)]` (both inclusive), separately from the
 `[Gene]` / `[BinaryGene]` attribute that picks the representation. Real genes without `[Domain]` use
@@ -305,12 +317,12 @@ into the generated calls. Mutation rate is a runtime option (`GaOptions.Mutation
 | | Real | Integer | Binary, `bool`, `BitSet` | Enum | Permutation |
 |---|---|---|---|---|---|
 | Mutation | **`[GaussianMutation(σ)]`**, `[RandomResetMutation]`, `[Mutation<T>]`, sequence mutations (`Span` genes) | **`[RandomResetMutation]`**, `[CreepMutation(step)]`, `[Mutation<T>]`, sequence mutations (`Span` genes) | **bit flip** | **`[RandomResetMutation]`** (always to a different member) | **`[InversionMutation]`**, `[SwapMutation]`, `[InsertionMutation]`, `[ScrambleMutation]` |
-| Crossover | **`[BlendCrossover(α)]`**, `[SbxCrossover(η)]`, `[ArithmeticCrossover]`, `[UniformCrossover]`, `[SinglePointCrossover]`, `[TwoPointCrossover]`, `[Crossover<T>]` | **`[UniformCrossover]`**, `[ArithmeticCrossover]`, `[SinglePointCrossover]`, `[TwoPointCrossover]`, `[Crossover<T>]` | **`[UniformCrossover]`**, `[SinglePointCrossover]`, `[TwoPointCrossover]` | **`[UniformCrossover]`** (whole value from one parent) | **`[OrderCrossover]`** (OX1), `[PartiallyMappedCrossover]` (PMX), `[CycleCrossover]` (CX) |
+| Crossover | **`[BlendCrossover(α)]`**, `[SbxCrossover(η)]`, `[ArithmeticCrossover]`, `[UniformCrossover]`, `[SinglePointCrossover]`, `[TwoPointCrossover]`, `[Crossover<T>]` | **`[UniformCrossover]`**, `[ArithmeticCrossover]`, `[SinglePointCrossover]`, `[TwoPointCrossover]`, `[Crossover<T>]` | **`[UniformCrossover]`**, `[SinglePointCrossover]`, `[TwoPointCrossover]` | **`[UniformCrossover]`** (whole value from one parent); `Span<TEnum>` also `[SinglePointCrossover]`, `[TwoPointCrossover]` | **`[OrderCrossover]`** (OX1), `[PartiallyMappedCrossover]` (PMX), `[CycleCrossover]` (CX) |
 
 Defaults are in bold. Gaussian σ is relative to the domain width. Custom operators implement
 `IMutation<T>` / `ICrossover<T>` with static methods, so they inline like the built-in ones.
 
-**Struct items stay whole.** Uniform, single-point and two-point crossover move whole items, so a child never gets
+**Struct items stay whole**, unless their fields are bred on their own (mixed types, or attributes on the fields). Uniform, single-point and two-point crossover move whole items, so a child never gets
 `X` and `Y` of one `Point` from different parents. Opt out with e.g. `[UniformCrossover(PerScalar = true)]`.
 Arithmetic, blend, SBX and custom crossovers work on the scalars.
 
@@ -462,7 +474,7 @@ a run with the same seed is identical whether it runs in parallel or sequentiall
 | GA026 | `[Options(typeof(X))]` where the problem has no `[Fitness]` method for `X` |
 | GA027 (warning) | `[Options]` on a genome without its own `[Fitness]` method is unused |
 | GA028 | Domain not representable in the gene type (e.g. `int` bounds outside Int32 or not whole numbers, `float` bounds beyond `float.MaxValue`) |
-| GA029 | Gene item struct has a non-default layout (`LayoutKind.Explicit`, `Size`, `[InlineArray]`), so it is not a contiguous run of scalars |
+| GA029 | Gene item struct has a non-default layout (`LayoutKind.Explicit`, `Size`, `[InlineArray]`; for fields bred on their own also `LayoutKind.Auto` and `Pack`), so the offsets of its fields are not the expected ones |
 | GA030 | Custom operator type is an interface or abstract class |
 | GA031 | `[Fitness]` genome is less accessible than its `[Problem]` class (the generated `IProblem<T>` would not compile) |
 | GA032 / GA033 | `[Domain]` on a property without `[Gene]` / `[BinaryGene]`; integer gene without `[Domain]` |
@@ -474,6 +486,7 @@ a run with the same seed is identical whether it runs in parallel or sequentiall
 | GA046 | A genome contains itself directly or through other genomes, or nests more than 32 levels deep |
 | GA047 (suggestion) | The domain of an integer `Span` gene fits a smaller type, which would save at least 64 bytes per individual |
 | GA048 | Invalid `bool` / `BitSet` gene: `[BinaryGene]`, `[Domain]`, `ref` or `Span<bool>` shape, missing `Length`, or a `BitSet` with a setter |
+| GA049 | Invalid struct gene with its own fields: `[Domain]` on the gene, on a `bool` / enum field or on a nested struct, an enum without members, or a struct from another project |
 | GA051 (suggestion) | No code in the project writes through a `Span<T>` gene, so it can be a `ReadOnlySpan<T>`. Found by an analyzer that looks at the whole project, so some IDEs show it only with full solution analysis on |
 | GA044 | Invalid permutation gene: not a get-only `partial Span<int>`, `Length` below 1, or combined with `[Gene]`, `[BinaryGene]` or `[Domain]` |
 

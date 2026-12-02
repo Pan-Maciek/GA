@@ -49,7 +49,7 @@ internal static class Diagnostics
 
     public static readonly DiagnosticDescriptor UnsupportedGeneType = Error(
         "GA007", "Unsupported gene type",
-        "Gene '{0}' has unsupported type '{1}'; use float, double, an integer type up to 64 bits, bool, BitSet, an enum, or a struct whose fields all have the same numeric type");
+        "Gene '{0}' has unsupported type '{1}'; use float, double, an integer type up to 64 bits, bool, BitSet, an enum, or a struct of those (with fields of different types only when it is declared in the same project)");
 
     public static readonly DiagnosticDescriptor InvalidBinaryGene = Error(
         "GA008", "Invalid binary gene",
@@ -186,6 +186,10 @@ internal static class Diagnostics
     public static readonly DiagnosticDescriptor RecursiveGenome = Error(
         "GA046", "Genome contains itself",
         "Nested genome gene '{0}' makes genome '{1}' contain itself ({2})");
+
+    public static readonly DiagnosticDescriptor InvalidStructGene = Error(
+        "GA049", "Invalid struct gene",
+        "Struct gene '{0}': {1}");
 
     public static readonly DiagnosticDescriptor InvalidBoolGene = Error(
         "GA048", "Invalid bool gene",

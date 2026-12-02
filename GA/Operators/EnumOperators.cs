@@ -30,13 +30,13 @@ public static class EnumOperators
     }
 
     /// <summary>Fills a <c>Span&lt;TEnum&gt;</c> gene with declared values chosen uniformly.</summary>
-    public static void Randomize<T>(Span<T> genes, ReadOnlySpan<T> values, ref Rng rng) where T : unmanaged, Enum
+    public static void Randomize<T>(Span<T> genes, ReadOnlySpan<T> values, ref Rng rng) where T : unmanaged
     {
         for (int i = 0; i < genes.Length; i++) genes[i] = values[rng.NextInt(values.Length)];
     }
 
     /// <summary>Replaces each item, with probability <paramref name="rate"/>, by a different declared value chosen uniformly.</summary>
-    public static void Reset<T>(Span<T> genes, ReadOnlySpan<T> values, float rate, ref Rng rng) where T : unmanaged, Enum
+    public static void Reset<T>(Span<T> genes, ReadOnlySpan<T> values, float rate, ref Rng rng) where T : unmanaged
     {
         if (genes.Length >= GeometricSkip.BernoulliThreshold)
         {
@@ -49,7 +49,7 @@ public static class EnumOperators
     }
 
     /// <summary>Like the overload with a rate, using a precomputed <see cref="GeometricSkip"/>.</summary>
-    public static void Reset<T>(Span<T> genes, ReadOnlySpan<T> values, GeometricSkip skip, ref Rng rng) where T : unmanaged, Enum
+    public static void Reset<T>(Span<T> genes, ReadOnlySpan<T> values, GeometricSkip skip, ref Rng rng) where T : unmanaged
     {
         if (genes.Length < GeometricSkip.BernoulliThreshold)
         {
@@ -62,7 +62,7 @@ public static class EnumOperators
     }
 
     /// <summary>A uniform choice among the values other than <paramref name="current"/>: the last one stands in for it.</summary>
-    private static T Other<T>(T current, ReadOnlySpan<T> values, ref Rng rng) where T : unmanaged, Enum
+    private static T Other<T>(T current, ReadOnlySpan<T> values, ref Rng rng) where T : unmanaged
     {
         T value = values[rng.NextInt(values.Length - 1)];
         return EqualityComparer<T>.Default.Equals(value, current) ? values[^1] : value;

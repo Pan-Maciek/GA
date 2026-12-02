@@ -42,7 +42,7 @@ internal static class Emitter
     /// <summary>A nested genome together with the byte offset of its block inside the record.</summary>
     private sealed record PlacedNested(NestedModel Nested, int Offset)
     {
-        public int Size => Nested.ChildRecordSize * Nested.Length;
+        public int Size => (int)BlockSize(Nested);
         public string Range => $"[{Offset}, {Offset + Size})";
 
         /// <summary>Expression for the view over child <paramref name="index"/> (an expression of type int, or null for the only child) of <paramref name="instance"/>.</summary>
@@ -92,18 +92,8 @@ internal static class Emitter
             w.Line($"// Bit block: {Plural(bitCount, "bit")}, bytes [0, {8 * words}) of the record.");
             w.Line($"private readonly global::System.Span<ulong> __bits => {MemoryMarshal}.CreateSpan(ref {Unsafe}.As<byte, ulong>(ref this.__data), {words});");
         }
-        if (placed.Any(p => !p.InBits || p.Gene.Shape == GeneShape.BitSet))
-        {
-            w.Line();
-            w.Line("// The offsets are constants, so after inlining an access is a single load or store.");
-            w.Line(AggressiveInlining);
-            w.Line("private readonly ref T __Ref<T>(int byteOffset) where T : unmanaged");
-            w.Line($"    => ref {Unsafe}.As<byte, T>(ref {Unsafe}.Add(ref this.__data, byteOffset));");
-            w.Line();
-            w.Line(AggressiveInlining);
-            w.Line("private readonly global::System.Span<T> __Span<T>(int byteOffset, int length) where T : unmanaged");
-            w.Line($"    => {MemoryMarshal}.CreateSpan(ref this.__Ref<T>(byteOffset), length);");
-        }
+        if (placed.Any(p => !p.InBits || p.Gene.Shape == GeneShape.BitSet) || nested.Any(n => n.Nested.Struct is not null))
+            EmitReferenceHelpers(w);
 
         // ---- gene accessors ---------------------------------------------------------------
         foreach (var p in placed)
@@ -117,6 +107,7 @@ internal static class Emitter
             w.Line();
             EmitNestedDocs(w, n, geneCount);
             EmitNestedAccessor(w, n);
+            if (n.Nested.Struct is not null) EmitItemView(w, n);
         }
         foreach (var stub in model.Stubs)
         {
@@ -156,9 +147,14 @@ internal static class Emitter
                     w.Line($"if (global::System.Runtime.CompilerServices.Unsafe.SizeOf<{p.Gene.ElementType}>() != {perItem} * sizeof({p.Scalar}))");
                     w.Line($"    throw new global::System.InvalidOperationException(\"{TypeName(p.Gene.ElementType)} must be {perItem} contiguous {p.Scalar} values to be used as a gene item; it has a non-default struct layout.\");");
                 }
-                if (nested.Count > 0)
+                foreach (var n in nested.Where(n => n.Nested.Struct is not null))
+                {
+                    w.Line($"if ({Unsafe}.SizeOf<{n.Nested.Struct!.Type}>() != {n.Nested.ChildRecordSize})");
+                    w.Line($"    throw new global::System.InvalidOperationException(\"{TypeName(n.Nested.Struct.Type)} must be {n.Nested.ChildRecordSize} bytes with its fields in declaration order to be used as a gene item.\");");
+                }
+                if (nested.Any(n => n.Nested.Struct is null))
                     w.Line("// Nested blocks sit at offsets baked in from each child's size; asking the child also runs its own layout checks.");
-                foreach (var childType in nested.Select(n => n.Nested).GroupBy(n => n.ChildType).Select(g => g.First()))
+                foreach (var childType in nested.Select(n => n.Nested).Where(n => n.Struct is null).GroupBy(n => n.ChildType).Select(g => g.First()))
                 {
                     w.Line($"if ({childType.ChildType}.RecordSize != {childType.ChildRecordSize})");
                     w.Line($"    throw new global::System.InvalidOperationException(\"{TypeName(childType.ChildType)} changed size: it must be {childType.ChildRecordSize} bytes.\");");
@@ -183,43 +179,9 @@ internal static class Emitter
             w.Line(Never);
             w.Line($"public static {model.Name} Create(ref byte record) => new {model.Name}(ref record);");
 
-            w.Line();
-            w.Line("/// <summary>Initialises every gene with uniform random values from its domain.</summary>");
-            w.Line(Never);
-            w.Line($"public static void Randomize({model.Name} genome, ref global::GA.Rng rng)");
-            w.Open();
-            foreach (var p in placed)
-            {
-                w.Line(p.Gene.Kind == GeneKind.Permutation
-                    ? $"// {p.Gene.Name}: {p.Where}, random permutation of 0..{p.Gene.Length - 1} (Fisher-Yates)."
-                    : $"// {p.Gene.Name}: {p.Where}, uniform in {Domain(p)}.");
-                w.Line(RandomizeCall(p));
-            }
-            foreach (var n in nested)
-            {
-                w.Line($"// {n.Nested.Name}: {NestedWhere(n)}, nested genome: its own Randomize.");
-                EmitNestedCall(w, n, i => $"{n.Nested.ChildType}.Randomize({n.View("genome", i)}, ref rng);");
-            }
-            w.Close();
-
+            EmitRandomize(w, model.Name, placed, nested);
             EmitMutate(w, model.Name, placed, nested);
-
-            w.Line();
-            w.Line("/// <summary>Writes a child of <paramref name=\"a\"/> and <paramref name=\"b\"/> into <paramref name=\"child\"/>, gene by gene.</summary>");
-            w.Line(Never);
-            w.Line($"public static void Crossover({model.Name} a, {model.Name} b, {model.Name} child, ref global::GA.Rng rng)");
-            w.Open();
-            foreach (var p in placed)
-            {
-                w.Line($"// {p.Gene.Name}: {p.Where}, {CrossoverText(p, brief: true)}.");
-                w.Line(CrossoverCall(p));
-            }
-            foreach (var n in nested)
-            {
-                w.Line($"// {n.Nested.Name}: {NestedWhere(n)}, nested genome: its own Crossover.");
-                EmitNestedCall(w, n, i => $"{n.Nested.ChildType}.Crossover({n.View("a", i)}, {n.View("b", i)}, {n.View("child", i)}, ref rng);");
-            }
-            w.Close();
+            EmitCrossover(w, model.Name, placed, nested);
 
             if (model.Fitness is { } fitness)
             {
@@ -253,6 +215,87 @@ internal static class Emitter
         w.Close();
         CloseFile(w, model.Namespace, model.ContainingTypes);
         return w.ToString();
+    }
+
+    private static void EmitReferenceHelpers(CodeWriter w)
+    {
+        w.Line();
+        w.Line("// The offsets are constants, so after inlining an access is a single load or store.");
+        w.Line(AggressiveInlining);
+        w.Line("private readonly ref T __Ref<T>(int byteOffset) where T : unmanaged");
+        w.Line($"    => ref {Unsafe}.As<byte, T>(ref {Unsafe}.Add(ref this.__data, byteOffset));");
+        w.Line();
+        w.Line(AggressiveInlining);
+        w.Line("private readonly global::System.Span<T> __Span<T>(int byteOffset, int length) where T : unmanaged");
+        w.Line($"    => {MemoryMarshal}.CreateSpan(ref this.__Ref<T>(byteOffset), length);");
+    }
+
+    private static void EmitRandomize(CodeWriter w, string name, List<Placed> placed, List<PlacedNested> nested)
+    {
+        w.Line();
+        w.Line("/// <summary>Initialises every gene with uniform random values from its domain.</summary>");
+        w.Line(Never);
+        w.Line($"public static void Randomize({name} genome, ref global::GA.Rng rng)");
+        w.Open();
+        foreach (var p in placed)
+        {
+            w.Line(p.Gene.Kind == GeneKind.Permutation
+                ? $"// {p.Gene.Name}: {p.Where}, random permutation of 0..{p.Gene.Length - 1} (Fisher-Yates)."
+                : $"// {p.Gene.Name}: {p.Where}, uniform in {Domain(p)}.");
+            w.Line(RandomizeCall(p));
+        }
+        foreach (var n in nested)
+        {
+            w.Line($"// {n.Nested.Name}: {NestedWhere(n)}, {n.Nested.Label()}: its own Randomize.");
+            EmitNestedCall(w, n, i => $"{n.Nested.ChildType}.Randomize({n.View("genome", i)}, ref rng);");
+        }
+        w.Close();
+    }
+
+    private static void EmitCrossover(CodeWriter w, string name, List<Placed> placed, List<PlacedNested> nested)
+    {
+        w.Line();
+        w.Line("/// <summary>Writes a child of <paramref name=\"a\"/> and <paramref name=\"b\"/> into <paramref name=\"child\"/>, gene by gene.</summary>");
+        w.Line(Never);
+        w.Line($"public static void Crossover({name} a, {name} b, {name} child, ref global::GA.Rng rng)");
+        w.Open();
+        foreach (var p in placed)
+        {
+            w.Line($"// {p.Gene.Name}: {p.Where}, {CrossoverText(p, brief: true)}.");
+            w.Line(CrossoverCall(p));
+        }
+        foreach (var n in nested)
+        {
+            w.Line($"// {n.Nested.Name}: {NestedWhere(n)}, {n.Nested.Label()}: its own Crossover.");
+            EmitNestedCall(w, n, i => $"{n.Nested.ChildType}.Crossover({n.View("a", i)}, {n.View("b", i)}, {n.View("child", i)}, ref rng);");
+        }
+        w.Close();
+    }
+
+    /// <summary>The private view over one struct item, with the members of a genome that the parent calls.</summary>
+    private static void EmitItemView(CodeWriter w, PlacedNested n)
+    {
+        var item = n.Nested.Struct!;
+        string name = n.Nested.ChildType;
+        var fields = item.Fields.Select((f, i) => new Placed(f, item.Offsets[i])).ToList();
+        var none = new List<PlacedNested>();
+        w.Line();
+        w.Line($"/// <summary>Breeds one {Xml(ShortName(item.Type))} of {n.Nested.Name} field by field.</summary>");
+        w.Line($"private readonly ref struct {name}");
+        w.Open();
+        w.Line("private readonly ref byte __data;");
+        w.Line();
+        w.Line($"private {name}(ref byte data) => this.__data = ref data;");
+        w.Line();
+        w.Line(AggressiveInlining);
+        w.Line($"public static {name} Create(ref byte item) => new {name}(ref item);");
+        EmitReferenceHelpers(w);
+        foreach (var f in fields.Where(f => f.Gene.Kind == GeneKind.EnumSpan)) EmitMembers(w, f);
+        EmitRandomize(w, name, fields, none);
+        EmitMutate(w, name, fields, none);
+        EmitCrossover(w, name, fields, none);
+        EmitOperatorTrampolines(w, fields);
+        w.Close();
     }
 
     /// <summary>The file header, then the namespace and containing types the generated type is nested in.</summary>
@@ -615,6 +658,11 @@ internal static class Emitter
 
     private static string NestedTypeText(PlacedNested n)
     {
+        if (n.Nested.Struct is { } item)
+        {
+            string type = ShortName(item.Type);
+            return n.Nested.IsSpan ? $"span of {n.Nested.Length} × {type} ({n.Nested.ChildRecordSize} bytes each)" : $"{type} ({n.Nested.ChildRecordSize} bytes)";
+        }
         string child = ShortName(n.Nested.ChildType);
         return n.Nested.IsSpan
             ? $"GenomeSpan<{child}>, {n.Nested.Length} × {child} ({n.Nested.ChildRecordSize} bytes each, {n.Size} in all)"
@@ -626,19 +674,25 @@ internal static class Emitter
     private static void EmitNestedDocs(CodeWriter w, PlacedNested n, int geneCount)
     {
         var g = n.Nested;
-        string child = ShortName(g.ChildType);
+        string child = ShortName(g.Struct?.Type ?? g.ChildType);
         int variables = g.Child.Variables * g.Length, units = g.Child.Units * g.Length;
         var lines = new List<(string Key, string Value)>
         {
-            ("Gene", $"nested genome, {NestedTypeText(n)}"),
+            ("Gene", $"{g.Label()}, {NestedTypeText(n)}"),
             ("Storage", $"{NestedWhere(n)} of the record"),
             ("Complexity", $"{variables} decision variables, {units} mutable units (counted once per child)"),
-            ("Operators", $"Randomize, Mutate and Crossover call {child}'s own generated ones on {(g.IsSpan ? "each child" : "the child")}, so its per-gene operators and rate factors apply"),
+            ("Operators", g.Struct is not null ? "each field of an item is bred on its own:" : $"Randomize, Mutate and Crossover call {child}'s own generated ones on {(g.IsSpan ? "each child" : "the child")}, so its per-gene operators and rate factors apply"),
         };
         if (g.MutationRateFactor != 1)
             lines.Add(("", g.MutationRateFactor == 0
                 ? "MutationRateFactor = 0: never mutated (crossover still applies)"
                 : $"MutationRateFactor = {Number(g.MutationRateFactor)}: {child} is mutated with rate min(1, mutation rate × {Number(g.MutationRateFactor)}) (default 1 / {geneCount})"));
+        if (g.Struct is { } item)
+            for (int i = 0; i < item.Fields.Length; i++)
+            {
+                var f = new Placed(item.Fields[i], item.Offsets[i]);
+                lines.Add(("", $"{f.Gene.Name}: {Domain(f)}, {MutationText(f, brief: true)}, {CrossoverText(f, brief: true)}"));
+            }
         w.Line("/// <remarks>");
         w.Line($"/// <para>A view into the parent's record: {(g.IsSpan ? "each child" : "the child")} reads and writes the parent's own bytes, nothing is copied.</para>");
         w.Line("/// <code>");
@@ -655,9 +709,24 @@ internal static class Emitter
         string get = g.IsSpan
             ? $"new global::GA.GenomeSpan<{g.ChildType}>(ref global::System.Runtime.CompilerServices.Unsafe.Add(ref this.__data, {n.Offset}), {g.Length})"
             : n.View("this");
-        w.Line($"{a.Modifiers} {g.PropertyType} {g.Name}");
+        string? set = null;
+        string type = g.PropertyType;
+        if (g.Struct is { } item)
+        {
+            string reference = $"this.__Ref<{item.Type}>({n.Offset})";
+            (type, get) = item.Shape switch
+            {
+                GeneShape.Span => (type, $"this.__Span<{item.Type}>({n.Offset}, {g.Length})"),
+                GeneShape.Ref => ("ref " + item.Type, "ref " + reference),
+                GeneShape.RefReadOnly => ("ref readonly " + item.Type, "ref " + reference),
+                _ => (type, reference),
+            };
+            if (item.Shape == GeneShape.Value) set = $"{reference} = value";
+        }
+        w.Line($"{a.Modifiers} {type} {g.Name}");
         w.Open();
         if (a.GetModifiers is not null) w.Line(Accessor(a.GetModifiers, "get", get));
+        if (a.HasSetter && set is not null) w.Line(Accessor(a.SetModifiers, a.SetKeyword!, set));
         w.Close();
     }
 
@@ -799,7 +868,14 @@ internal static class Emitter
     private static string Accessor(string? modifiers, string keyword, string body) =>
         $"{(string.IsNullOrEmpty(modifiers) ? "" : modifiers + " ")}{keyword} => {body};";
 
-    private static string MembersField(Placed p) => "__Values_" + p.Gene.Name;
+    private static string MembersField(Placed p) => "__Values_" + p.Gene.Name.Replace('.', '_');
+
+    private static void EmitMembers(CodeWriter w, Placed p)
+    {
+        w.Line();
+        w.Line($"// The values of {p.Gene.Name}: the only ones its operators write.");
+        w.Line($"private static readonly {p.Gene.ElementType}[] {MembersField(p)} = {{ {string.Join(", ", p.Gene.EnumMembers)} }};");
+    }
 
     private static void EmitAccessor(CodeWriter w, Placed p)
     {
@@ -826,12 +902,7 @@ internal static class Emitter
         if (a.GetModifiers is not null) w.Line(Accessor(a.GetModifiers, "get", get));
         if (a.HasSetter && set is not null) w.Line(Accessor(a.SetModifiers, a.SetKeyword!, set));
         w.Close();
-        if (g.Kind == GeneKind.EnumSpan)
-        {
-            w.Line();
-            w.Line($"// The declared values of {g.Name}: the only ones its operators write.");
-            w.Line($"private static readonly {g.ElementType}[] {MembersField(p)} = {{ {string.Join(", ", g.EnumMembers)} }};");
-        }
+        if (g.Kind == GeneKind.EnumSpan) EmitMembers(w, p);
     }
 
     /// <summary>Writes the index of <c>value</c>; values that are not declared members (e.g. <c>(TEnum)42</c>) are rejected.</summary>
@@ -1026,7 +1097,7 @@ internal static class Emitter
         foreach (var n in nested)
         {
             double factor = n.Nested.MutationRateFactor;
-            string comment = $"// {n.Nested.Name}: {NestedWhere(n)}, nested genome: its own Mutate{FactorSuffix(factor)}.";
+            string comment = $"// {n.Nested.Name}: {NestedWhere(n)}, {n.Nested.Label()}: its own Mutate{FactorSuffix(factor)}.";
             if (factor == 0)
             {
                 steps.Add(new MutationStep(comment, null, false, 0));
@@ -1129,7 +1200,11 @@ internal static class Emitter
         {
             var n = nested[i];
             string sep = placed.Count + i == 0 ? "" : ", ";
-            if (n.Nested.IsSpan)
+            if (n.Nested.Struct is { } item)
+                w.Line(n.Nested.IsSpan
+                    ? $"sb.Append(\"{sep}{n.Nested.Name} = [\"); __AppendJoin(sb, this.__Span<{item.Type}>({n.Offset}, {n.Nested.Length})); sb.Append(']');"
+                    : $"sb.Append(\"{sep}{n.Nested.Name} = \").Append(__Format(this.__Ref<{item.Type}>({n.Offset})));");
+            else if (n.Nested.IsSpan)
                 w.Line($"sb.Append(\"{sep}{n.Nested.Name} = [\"); for (int i = 0; i < {n.Nested.Length}; i++) {{ if (i > 0) sb.Append(\", \"); sb.Append({n.View("this", "i")}.ToString()); }} sb.Append(']');");
             else
                 w.Line($"sb.Append(\"{sep}{n.Nested.Name} = \").Append({n.View("this")}.ToString());");
@@ -1143,7 +1218,7 @@ internal static class Emitter
         w.Line("    value is global::System.IFormattable formattable");
         w.Line("        ? formattable.ToString(null, global::System.Globalization.CultureInfo.InvariantCulture)");
         w.Line("        : value.ToString() ?? \"\";");
-        if (placed.Any(p => p.Gene.Shape == GeneShape.Span))
+        if (placed.Any(p => p.Gene.Shape == GeneShape.Span) || nested.Any(n => n.Nested.Struct is { Shape: GeneShape.Span }))
         {
             w.Line();
             w.Line("private static void __AppendJoin<T>(global::System.Text.StringBuilder sb, global::System.Span<T> items) where T : struct");

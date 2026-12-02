@@ -66,7 +66,7 @@ public sealed class GeneAttribute : Attribute
 /// Optional for <c>float</c> and <c>double</c> genes, which default to [-1, 1].
 /// Required for integer genes: there is no sensible default range for counts, indices or choices.
 /// </remarks>
-[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+[AttributeUsage(AttributeTargets.Property | AttributeTargets.Field | AttributeTargets.Parameter, Inherited = false)]
 public sealed class DomainAttribute(double min, double max) : Attribute
 {
     /// <summary>Whole bounds, exact over the whole range of <c>long</c> (a <c>double</c> is exact only up to 2^53).</summary>
@@ -228,18 +228,18 @@ public sealed class InitializeAttribute : Attribute;
 // ---------------------------------------------------------------------------------------------
 
 /// <summary>Adds N(0, sigma * (max - min)) noise and clamps to the domain. Default for real genes.</summary>
-[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+[AttributeUsage(AttributeTargets.Property | AttributeTargets.Field | AttributeTargets.Parameter, Inherited = false)]
 public sealed class GaussianMutationAttribute(double sigma = 0.1) : Attribute
 {
     public double Sigma { get; } = sigma;
 }
 
 /// <summary>Replaces the value with a uniform random one from the domain. Default for integer genes.</summary>
-[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+[AttributeUsage(AttributeTargets.Property | AttributeTargets.Field | AttributeTargets.Parameter, Inherited = false)]
 public sealed class RandomResetMutationAttribute : Attribute;
 
 /// <summary>Adds a random non-zero integer step in [-step, step]. Integer genes only.</summary>
-[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+[AttributeUsage(AttributeTargets.Property | AttributeTargets.Field | AttributeTargets.Parameter, Inherited = false)]
 public sealed class CreepMutationAttribute(int step = 1) : Attribute
 {
     public int Step { get; } = step;
@@ -280,7 +280,7 @@ public sealed class InsertionMutationAttribute : Attribute;
 public sealed class ScrambleMutationAttribute : Attribute;
 
 /// <summary>Uses a custom <see cref="IMutation{T}"/> implementation.</summary>
-[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+[AttributeUsage(AttributeTargets.Property | AttributeTargets.Field | AttributeTargets.Parameter, Inherited = false)]
 public sealed class MutationAttribute<TOperator> : Attribute;
 
 // ---------------------------------------------------------------------------------------------
@@ -291,7 +291,7 @@ public sealed class MutationAttribute<TOperator> : Attribute;
 /// Each item (or bit) is taken from a random parent. Default for integer and binary genes.
 /// A struct item such as <c>Point(X, Y)</c> is moved whole, unless <see cref="PerScalar"/> is set.
 /// </summary>
-[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+[AttributeUsage(AttributeTargets.Property | AttributeTargets.Field | AttributeTargets.Parameter, Inherited = false)]
 public sealed class UniformCrossoverAttribute : Attribute
 {
     /// <summary>
@@ -305,7 +305,7 @@ public sealed class UniformCrossoverAttribute : Attribute
 /// Prefix from parent A, suffix from parent B, cut at a random point within the gene. The cut falls between
 /// items, never inside a struct item, unless <see cref="PerScalar"/> is set.
 /// </summary>
-[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+[AttributeUsage(AttributeTargets.Property | AttributeTargets.Field | AttributeTargets.Parameter, Inherited = false)]
 public sealed class SinglePointCrossoverAttribute : Attribute
 {
     /// <summary>
@@ -319,7 +319,7 @@ public sealed class SinglePointCrossoverAttribute : Attribute
 /// Middle section from parent B, the rest from parent A. Cuts fall between items, never inside a struct item,
 /// unless <see cref="PerScalar"/> is set.
 /// </summary>
-[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+[AttributeUsage(AttributeTargets.Property | AttributeTargets.Field | AttributeTargets.Parameter, Inherited = false)]
 public sealed class TwoPointCrossoverAttribute : Attribute
 {
     /// <summary>
@@ -330,18 +330,18 @@ public sealed class TwoPointCrossoverAttribute : Attribute
 }
 
 /// <summary>child = t*a + (1-t)*b with a random t per gene. Real and integer genes.</summary>
-[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+[AttributeUsage(AttributeTargets.Property | AttributeTargets.Field | AttributeTargets.Parameter, Inherited = false)]
 public sealed class ArithmeticCrossoverAttribute : Attribute;
 
 /// <summary>BLX-alpha: uniform sample from the parents' interval extended by alpha. Default for real genes.</summary>
-[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+[AttributeUsage(AttributeTargets.Property | AttributeTargets.Field | AttributeTargets.Parameter, Inherited = false)]
 public sealed class BlendCrossoverAttribute(double alpha = 0.5) : Attribute
 {
     public double Alpha { get; } = alpha;
 }
 
 /// <summary>Simulated binary crossover with distribution index eta. Real genes only.</summary>
-[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+[AttributeUsage(AttributeTargets.Property | AttributeTargets.Field | AttributeTargets.Parameter, Inherited = false)]
 public sealed class SbxCrossoverAttribute(double eta = 15) : Attribute
 {
     public double Eta { get; } = eta;
@@ -369,5 +369,5 @@ public sealed class PartiallyMappedCrossoverAttribute : Attribute;
 public sealed class CycleCrossoverAttribute : Attribute;
 
 /// <summary>Uses a custom <see cref="ICrossover{T}"/> implementation.</summary>
-[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+[AttributeUsage(AttributeTargets.Property | AttributeTargets.Field | AttributeTargets.Parameter, Inherited = false)]
 public sealed class CrossoverAttribute<TOperator> : Attribute;

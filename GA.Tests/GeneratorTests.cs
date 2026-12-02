@@ -189,7 +189,7 @@ public class GeneratorTests
         { "GA005", "[Genome] public ref partial struct G { [Gene, BinaryGene] public partial int N { get; set; } }" },
         { "GA006", "[Genome] public ref partial struct G { [Gene] public partial Span<float> X { get; } }" },
         { "GA007", "[Genome] public ref partial struct G { [Gene] public partial ref decimal X { get; } }" },
-        { "GA007", "public record struct Mixed(float A, int B); [Genome] public ref partial struct G { [Gene] public partial ref Mixed X { get; } }" },
+        { "GA007", "public record struct Mixed(float A, string B); [Genome] public ref partial struct G { [Gene] public partial ref Mixed X { get; } }" },
         { "GA008", "[Genome] public ref partial struct G { [BinaryGene(Length = 3)] public partial Span<float> X { get; } }" },
         { "GA009", "[Genome] public ref partial struct G { [Gene, Domain(5, -5)] public partial ref float X { get; } }" },
         { "GA011", "[Genome] public ref partial struct G { [Gene, GaussianMutation, RandomResetMutation] public partial ref float X { get; } }" },

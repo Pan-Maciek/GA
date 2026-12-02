@@ -54,8 +54,8 @@ internal static class Layout
         return offsets;
     }
 
-    /// <summary>Bytes of one nested member's block: <c>Length</c> child records.</summary>
-    public static long BlockSize(NestedModel nested) => (long)nested.ChildRecordSize * nested.Length;
+    /// <summary>Bytes of one nested member's block: <c>Length</c> child records or structs (the latter padded to 8 bytes as a whole).</summary>
+    public static long BlockSize(NestedModel nested) => ((long)nested.ChildRecordSize * nested.Length + 7) & ~7L;
 
     /// <summary>Byte offset of each nested block: they follow the own genes, in declaration order.</summary>
     public static int[] NestedOffsets(int ownSize, IEnumerable<NestedModel> nested)

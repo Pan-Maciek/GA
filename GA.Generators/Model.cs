@@ -94,7 +94,16 @@ internal sealed record NestedModel(
     int Length,
     double MutationRateFactor,
     int ChildRecordSize,
-    OptionsHeuristic Child);
+    OptionsHeuristic Child,
+    StructItemModel? Struct = null);
+
+/// <summary>
+/// The items of a gene whose struct type has its own operators per field. It is handled like a nested genome: the generator
+/// emits a private view type (<see cref="NestedModel.ChildType"/>) that has the fields as genes at the struct's own offsets.
+/// </summary>
+/// <param name="Type">Fully qualified type of the struct.</param>
+/// <param name="Offsets">Byte offset of each field inside the struct.</param>
+internal sealed record StructItemModel(string Type, GeneShape Shape, EquatableArray<GeneModel> Fields, EquatableArray<int> Offsets);
 
 /// <summary>An invalid gene: implemented as a throwing stub so its diagnostic is not buried in cascading errors.</summary>
 internal sealed record StubModel(string Name, AccessorsModel Accessors, string RefKind, string PropertyType);
@@ -179,6 +188,8 @@ internal static class Text
         GeneKind.EnumSpan => "enum span",
         _ => "enum",
     };
+
+    public static string Label(this NestedModel nested) => nested.Struct is null ? "nested genome" : "struct";
 
     public static bool IsInteger(this Storage storage) => storage is >= Storage.SByte and <= Storage.UInt64;
 

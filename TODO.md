@@ -86,8 +86,8 @@ One implementing agent at a time: every item touches the parser, layout and emit
   `BitOperations`, `Vector<T>` for bulk operations. The TeamSplit sample uses it. Id GA048.
 - [x] **30. `Span<TEnum>` genes**. Stored as the enum's underlying type, items always move whole, mutation
   picks another declared member. User code can write undeclared values through the span. Needs 27.
-- [ ] **31. Mixed-type structs**. `Span<Layer>` for `record struct Layer(int Units, float Dropout, ...)`,
-  stored as contiguous items like nested genomes, with `[Domain]` and operators per field. Needs 26. Ids GA049-GA050.
+- [x] **31. Mixed-type structs**. `Span<Layer>` for `record struct Layer(int Units, float Dropout, ...)`,
+  stored as contiguous items like nested genomes, with `[Domain]` and operators per field. Needs 26. Id GA049. Operators are called per field and item; not yet optimised for long lists.
 - [x] **32. `ReadOnlySpan<T>` genes**, and a suggestion (GA051) when a `Span<T>` gene is never written through.
 
 ## Later

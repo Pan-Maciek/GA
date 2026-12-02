@@ -547,25 +547,10 @@ internal static class Parser
         var attr = (geneAttr ?? binaryAttr)!;
 
         // Erroneous arguments (Kind == Error) are reported by the compiler; they are ignored here.
-        double? min = null, max = null;
-        decimal? exactMin = null, exactMax = null; // whole bounds, exact also beyond 2^53
         int length = 0;
         int? bits = null;
         bool gray = true;
         double factor = 1;
-        bool domainErroneous = false;
-        if (domainAttr is not null)
-        {
-            if (domainAttr.ConstructorArguments.Length == 2)
-            {
-                min = TryGetDouble(domainAttr.ConstructorArguments[0]);
-                max = TryGetDouble(domainAttr.ConstructorArguments[1]);
-                exactMin = TryGetInteger(domainAttr.ConstructorArguments[0]);
-                exactMax = TryGetInteger(domainAttr.ConstructorArguments[1]);
-            }
-            // An argument that failed to bind is already a compiler error; don't add a second one.
-            domainErroneous = min is null || max is null;
-        }
         foreach (var named in attr.NamedArguments)
         {
             switch (named.Key)
@@ -608,6 +593,13 @@ internal static class Parser
         if (element.TypeKind == TypeKind.Enum)
             return ParseEnumGene(property, (INamedTypeSymbol)element, shape, isBinary, domainAttr is not null, length, factor, location, compilation, diagnostics, errorsBefore, ct);
 
+        if (!isBinary && HasOwnFields(element))
+        {
+            nestedGene = ParseStructGene(property, (INamedTypeSymbol)element, shape, length, factor, domainAttr is not null,
+                compilation, location, diagnostics, errorsBefore, ct);
+            return null;
+        }
+
         // ---- element type -> storage -------------------------------------------------------
         Storage storage;
         Storage valueStorage; // the scalar type the bounds are expressed in
@@ -642,27 +634,13 @@ internal static class Parser
                 Report(diagnostics, Diagnostics.InvalidGeneShape, location, name, "Length is too large");
         }
 
-        // ---- domain: validated before anything is computed from it ------------------------
         bool isInteger = valueStorage.IsInteger();
-        if (isInteger && domainAttr is null)
-            Report(diagnostics, Diagnostics.IntegerGeneRequiresDomain, location, name);
-        bool domainSupplied = !domainErroneous && (domainAttr is not null || !isInteger);
-        min ??= isInteger ? 0 : -1;
-        max ??= isInteger ? 0 : 1;
-        bool domainValid = domainSupplied && IsFinite(min.Value) && IsFinite(max.Value) &&
-            (exactMin is { } lo && exactMax is { } hi ? lo <= hi : min.Value <= max.Value);
-        if (domainSupplied && !domainValid)
-            Report(diagnostics, Diagnostics.InvalidDomain, location, name, Format(min.Value), Format(max.Value));
-        else if (domainValid && DomainProblem(valueStorage, min.Value, max.Value, exactMin, exactMax) is { } problem)
-        {
-            Report(diagnostics, Diagnostics.DomainNotRepresentable, location, name, Format(min.Value), Format(max.Value), valueStorage.Keyword(), problem);
-            domainValid = false;
-        }
+        var domain = ParseDomain(domainAttr, valueStorage, name, location, diagnostics); // validated before anything is computed from it
 
         if (isBinary)
         {
             // Explicit Bits (even 0) is validated; only an absent Bits argument means "choose for me".
-            int resolvedBits = bits ?? (isInteger && domainValid ? BitsFor((ulong)(exactMax!.Value - exactMin!.Value)) : 16);
+            int resolvedBits = bits ?? (isInteger && domain.Valid ? BitsFor((ulong)(domain.IntegerMax - domain.IntegerMin)) : 16);
             int maxBits = valueStorage is Storage.Int64 or Storage.UInt64 ? 64 : 52;
             if (resolvedBits < 1 || resolvedBits > maxBits)
                 Report(diagnostics, Diagnostics.InvalidBinaryGene, location, name, $"Bits must be between 1 and {maxBits}");
@@ -680,7 +658,7 @@ internal static class Parser
         // A custom operator is written for the current type, so changing it is not a simple improvement.
         if (kind == GeneKind.Integer && shape == GeneShape.Span && scalar && mutation.CustomType is null && crossover.CustomType is null)
         {
-            var smaller = SmallestStorage(exactMin!.Value, exactMax!.Value);
+            var smaller = SmallestStorage(domain.IntegerMin, domain.IntegerMax);
             long saved = (long)(storage.Size() - smaller.Size()) * length;
             if (saved >= 64) // a cache line; less is not worth a suggestion
                 Report(diagnostics, Diagnostics.SmallerIntegerType, location, name, smaller.Keyword(), saved.ToString(CultureInfo.InvariantCulture));
@@ -697,14 +675,14 @@ internal static class Parser
             valueStorage,
             length,
             isBinary ? bits!.Value : scalarsPerItem * length,
-            min.Value,
-            max.Value,
+            domain.Min,
+            domain.Max,
             gray,
             mutation,
             crossover,
             MutationRateFactor: factor,
-            IntegerMin: isInteger ? exactMin!.Value : 0,
-            IntegerMax: isInteger ? exactMax!.Value : 0);
+            IntegerMin: domain.IntegerMin,
+            IntegerMax: domain.IntegerMax);
     }
 
     private static bool IsBitSet(ITypeSymbol type) => type is INamedTypeSymbol named && FullName(named) == BitSetType;
@@ -759,6 +737,162 @@ internal static class Parser
             property.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
             ElementType: "bool", ElementIsScalar: true, GeneKind.Bool, Storage.Bits, ValueStorage: Storage.Bits,
             Length: count, Count: count, Min: 0, Max: 1, Gray: false, mutation, crossover, MutationRateFactor: factor);
+    }
+
+    // ---- structs with operators per field ----------------------------------------------------
+
+    /// <summary>
+    /// Whether a struct item is bred field by field: its fields have different types, or one of them has its own [Domain] or
+    /// operator. Other structs are runs of one scalar type. A struct of another project only counts when it has attributes
+    /// (reported as an error); its fields may be hidden from the generator, so without them it is just an unsupported type.
+    /// </summary>
+    private static bool HasOwnFields(ITypeSymbol type)
+    {
+        if (type.TypeKind != TypeKind.Struct || type.IsRefLikeType || type.SpecialType != SpecialType.None || type is not INamedTypeSymbol) return false;
+        if (HasFieldAttributes(type, 0)) return true;
+        return type.DeclaringSyntaxReferences.Length > 0 && TryFlatten(type, 0, out _, out _) is { Ok: false, Error: null } &&
+               InstanceFields(type).Any();
+    }
+
+    private static bool HasFieldAttributes(ITypeSymbol type, int depth) =>
+        depth <= 8 && type.TypeKind == TypeKind.Struct && type.SpecialType == SpecialType.None &&
+        InstanceFields(type).Any(f => FieldAttributes(f).Any(IsFieldAttribute) || HasFieldAttributes(f.Type, depth + 1));
+
+    private static bool IsFieldAttribute(AttributeData attribute) =>
+        FullName(attribute.AttributeClass) is { } name && (name == DomainAttribute || Operators.ContainsKey(name));
+
+    private static IEnumerable<IFieldSymbol> InstanceFields(ITypeSymbol type) =>
+        type.GetMembers().OfType<IFieldSymbol>().Where(f => !f.IsStatic && !f.IsConst);
+
+    /// <summary>Attributes of a field, of the auto-property it backs, and of the record parameter that declares that property.</summary>
+    private static List<AttributeData> FieldAttributes(IFieldSymbol field)
+    {
+        var attributes = field.GetAttributes().ToList();
+        if (field.AssociatedSymbol is IPropertySymbol property)
+        {
+            attributes.AddRange(property.GetAttributes());
+            if (field.ContainingType.IsRecord)
+                foreach (var constructor in field.ContainingType.InstanceConstructors)
+                    foreach (var parameter in constructor.Parameters)
+                        if (parameter.Name == property.Name && parameter.DeclaringSyntaxReferences.Any(r => r.GetSyntax().Parent?.Parent is RecordDeclarationSyntax))
+                            attributes.AddRange(parameter.GetAttributes());
+        }
+        return attributes;
+    }
+
+    private static NestedModel? ParseStructGene(
+        IPropertySymbol property, INamedTypeSymbol type, GeneShape shape, int length, double factor, bool hasDomain,
+        Compilation compilation, LocationInfo? location, List<DiagnosticInfo> diagnostics, int errorsBefore, CancellationToken ct)
+    {
+        string name = property.Name;
+        void Invalid(string reason) => Report(diagnostics, Diagnostics.InvalidStructGene, location, name, reason);
+
+        if (!SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, compilation.Assembly))
+        {
+            Invalid($"'{type.ToDisplayString()}' has [Domain] or operator attributes on its fields, so it must be declared in the same project");
+            return null;
+        }
+        if (hasDomain)
+            Invalid($"put [Domain] on the fields of '{type.ToDisplayString()}'; they have their own domains");
+        foreach (var attribute in property.GetAttributes())
+            if (Operators.ContainsKey(FullName(attribute.AttributeClass) ?? ""))
+                Report(diagnostics, Diagnostics.OperatorNotApplicable, location, attribute.AttributeClass!.Name, "per-field struct", name);
+
+        var fields = new List<GeneModel>();
+        var offsets = new List<int>();
+        var (size, _) = ParseFields(type, name + ".", "", 0, fields, offsets);
+        if (CountErrors(diagnostics) > errorsBefore) return null;
+        if ((long)size * length > int.MaxValue / 2)
+        {
+            Invalid("Length is too large");
+            return null;
+        }
+        return new NestedModel(
+            name, Accessors(property, ct),
+            property.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+            "__Item_" + name, IsSpan: shape == GeneShape.Span, length, factor, size,
+            OptionsHeuristic.Compute(fields),
+            new StructItemModel(type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), shape, fields, offsets));
+
+        // Adds the fields of a struct at their offsets (relative to the struct, then moved by the caller) and returns its size
+        // and alignment: sequential layout, every field aligned to its own size.
+        (int Size, int Alignment) ParseFields(ITypeSymbol structType, string display, string prefix, int depth, List<GeneModel> genes, List<int> at)
+        {
+            ct.ThrowIfCancellationRequested();
+            if ((LayoutProblem(structType) ?? SequentialProblem(structType)) is { } problem)
+            {
+                Report(diagnostics, Diagnostics.UnsupportedStructLayout, location, name, structType.ToDisplayString(), problem);
+                return (1, 1);
+            }
+            int offset = 0, alignment = 1;
+            foreach (var field in InstanceFields(structType))
+            {
+                string fieldName = field.AssociatedSymbol?.Name ?? field.Name;
+                string fullName = display + fieldName;
+                var attributes = FieldAttributes(field);
+                var domainAttribute = attributes.FirstOrDefault(a => FullName(a.AttributeClass) == DomainAttribute);
+                var inner = new List<GeneModel>();
+                var innerAt = new List<int>();
+                int fieldSize, fieldAlignment;
+
+                GeneModel Field(GeneKind kind, Storage storage, string elementType, bool isScalar, int count, DomainValues domain, List<string>? members) => new(
+                    prefix + fieldName, new AccessorsModel("", null, null, ""), GeneShape.Value, elementType, elementType, isScalar, kind, storage,
+                    ValueStorage: storage, Length: 1, Count: count, domain.Min, domain.Max, Gray: false,
+                    ParseOperator(fullName, attributes, true, kind, GeneShape.Value, storage, compilation, location, diagnostics),
+                    ParseOperator(fullName, attributes, false, kind, GeneShape.Value, storage, compilation, location, diagnostics),
+                    members ?? (EquatableArray<string>)default, IntegerMin: domain.IntegerMin, IntegerMax: domain.IntegerMax);
+
+                bool isBool = field.Type.SpecialType == SpecialType.System_Boolean;
+                if (isBool || field.Type.TypeKind == TypeKind.Enum)
+                {
+                    var storage = Storage.Byte;
+                    if (!isBool) TryScalarStorage(((INamedTypeSymbol)field.Type).EnumUnderlyingType!, out storage);
+                    var members = isBool ? new List<string> { "false", "true" } : EnumMembers((INamedTypeSymbol)field.Type);
+                    if (members.Count == 0) Invalid($"enum '{field.Type.ToDisplayString()}' of field '{fullName}' declares no members");
+                    if (domainAttribute is not null) Invalid($"[Domain] does not apply to the {(isBool ? "bool" : "enum")} field '{fullName}'");
+                    inner.Add(Field(GeneKind.EnumSpan, storage, field.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), false, 1, new(0, members.Count - 1, 0, 0, true), members));
+                    innerAt.Add(0);
+                    fieldSize = fieldAlignment = storage.Size();
+                }
+                else if (!HasFieldAttributes(field.Type, 0) && TryFlatten(field.Type, 0, out var scalar, out int count).Ok)
+                {
+                    var domain = ParseDomain(domainAttribute, scalar, fullName, location, diagnostics);
+                    inner.Add(Field(scalar.IsInteger() ? GeneKind.Integer : GeneKind.Real, scalar,
+                        field.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), TryScalarStorage(field.Type, out _), count, domain, null));
+                    innerAt.Add(0);
+                    fieldAlignment = scalar.Size();
+                    fieldSize = count * fieldAlignment;
+                }
+                else if (depth < 8 && HasOwnFields(field.Type) && SymbolEqualityComparer.Default.Equals(field.Type.ContainingAssembly, compilation.Assembly) && !field.IsFixedSizeBuffer)
+                {
+                    if (attributes.Any(IsFieldAttribute)) Invalid($"field '{fullName}' takes no [Domain] or operator; its own fields have them");
+                    (fieldSize, fieldAlignment) = ParseFields(field.Type, fullName + ".", prefix + fieldName + ".", depth + 1, inner, innerAt);
+                }
+                else
+                {
+                    Report(diagnostics, Diagnostics.UnsupportedGeneType, location, fullName, field.Type.ToDisplayString());
+                    continue;
+                }
+
+                offset = (offset + fieldAlignment - 1) / fieldAlignment * fieldAlignment;
+                genes.AddRange(inner);
+                at.AddRange(innerAt.Select(o => o + offset));
+                offset += fieldSize;
+                alignment = Math.Max(alignment, fieldAlignment);
+            }
+            return ((offset + alignment - 1) / alignment * alignment, alignment);
+        }
+    }
+
+    /// <summary>Why the offsets of a struct's fields are not the plain sequential ones, or null.</summary>
+    private static string? SequentialProblem(ITypeSymbol type)
+    {
+        foreach (var field in InstanceFields(type))
+            if (HasAttribute(field, FieldOffsetAttribute)) return $"field '{field.Name}' has [FieldOffset]";
+        if (GetAttribute(type, StructLayoutAttribute) is not { } layout) return null;
+        if (layout.ConstructorArguments.Length == 1 && TryGetInt(layout.ConstructorArguments[0]) != 0 /* Sequential */)
+            return "it does not have [StructLayout(LayoutKind.Sequential)]";
+        return layout.NamedArguments.Any(a => a.Key == "Pack" && TryGetInt(a.Value) is not (null or 0)) ? "its [StructLayout] sets Pack" : null;
     }
 
     // ---- nested genomes -------------------------------------------------------------------
@@ -992,15 +1126,7 @@ internal static class Parser
         if (hasDomain)
             Report(diagnostics, Diagnostics.InvalidEnumGene, location, name, "[Domain] does not apply; the values are the enum's declared members");
 
-        // Distinct values in declaration order; aliases (members sharing a value) are one value.
-        var members = new List<string>();
-        var seen = new HashSet<object>();
-        foreach (var field in enumType.GetMembers().OfType<IFieldSymbol>())
-        {
-            if (!field.HasConstantValue || field.ConstantValue is null || !seen.Add(field.ConstantValue)) continue;
-            string member = SyntaxFacts.GetKeywordKind(field.Name) != SyntaxKind.None ? "@" + field.Name : field.Name;
-            members.Add(enumType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + "." + member);
-        }
+        var members = EnumMembers(enumType);
         if (members.Count == 0)
             Report(diagnostics, Diagnostics.InvalidEnumGene, location, name, $"enum '{enumType.ToDisplayString()}' declares no members");
 
@@ -1031,6 +1157,20 @@ internal static class Parser
             crossover,
             members,
             factor);
+    }
+
+    /// <summary>Fully qualified distinct values in declaration order; aliases (members sharing a value) are one value.</summary>
+    private static List<string> EnumMembers(INamedTypeSymbol enumType)
+    {
+        var members = new List<string>();
+        var seen = new HashSet<object>();
+        foreach (var field in enumType.GetMembers().OfType<IFieldSymbol>())
+        {
+            if (!field.HasConstantValue || field.ConstantValue is null || !seen.Add(field.ConstantValue)) continue;
+            string member = SyntaxFacts.GetKeywordKind(field.Name) != SyntaxKind.None ? "@" + field.Name : field.Name;
+            members.Add(enumType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + "." + member);
+        }
+        return members;
     }
 
     /// <summary>
@@ -1101,6 +1241,39 @@ internal static class Parser
         return candidates.First(c => c.Limits() is var (lowest, highest) && min >= lowest && max <= highest);
     }
 
+    /// <param name="IntegerMin">The exact bounds of an integer domain (0 for reals): a double is exact only up to 2^53.</param>
+    /// <param name="Valid">False when it was reported, or when the compiler reports its arguments.</param>
+    private readonly record struct DomainValues(double Min, double Max, decimal IntegerMin, decimal IntegerMax, bool Valid);
+
+    /// <summary>Reads and validates a [Domain], or supplies the default one ([-1, 1] for reals, none for integers).</summary>
+    private static DomainValues ParseDomain(AttributeData? attribute, Storage storage, string name, LocationInfo? location, List<DiagnosticInfo> diagnostics)
+    {
+        bool isInteger = storage.IsInteger();
+        if (attribute is null)
+        {
+            if (!isInteger) return new(-1, 1, 0, 0, true);
+            Report(diagnostics, Diagnostics.IntegerGeneRequiresDomain, location, name);
+            return default;
+        }
+        // An argument that failed to bind is already a compiler error; don't add a second one.
+        var arguments = attribute.ConstructorArguments;
+        if (arguments.Length != 2 || TryGetDouble(arguments[0]) is not { } min || TryGetDouble(arguments[1]) is not { } max) return default;
+        decimal? exactMin = TryGetInteger(arguments[0]), exactMax = TryGetInteger(arguments[1]);
+
+        bool ordered = exactMin is { } lo && exactMax is { } hi ? lo <= hi : min <= max;
+        if (!IsFinite(min) || !IsFinite(max) || !ordered)
+        {
+            Report(diagnostics, Diagnostics.InvalidDomain, location, name, Format(min), Format(max));
+            return default;
+        }
+        if (DomainProblem(storage, min, max, exactMin, exactMax) is { } problem)
+        {
+            Report(diagnostics, Diagnostics.DomainNotRepresentable, location, name, Format(min), Format(max), storage.Keyword(), problem);
+            return default;
+        }
+        return new(min, max, isInteger ? exactMin!.Value : 0, isInteger ? exactMax!.Value : 0, true);
+    }
+
     /// <summary>Why a finite, ordered domain cannot be used for the given scalar type, or null when it can.</summary>
     private static string? DomainProblem(Storage storage, double min, double max, decimal? exactMin, decimal? exactMax)
     {
@@ -1126,17 +1299,22 @@ internal static class Parser
 
     private static OpModel ParseOperator(
         IPropertySymbol property, bool mutation, GeneKind kind, GeneShape shape, Storage storage,
+        Compilation compilation, LocationInfo? location, List<DiagnosticInfo> diagnostics) =>
+        ParseOperator(property.Name, property.GetAttributes(), mutation, kind, shape, storage, compilation, location, diagnostics);
+
+    private static OpModel ParseOperator(
+        string name, IEnumerable<AttributeData> attributes, bool mutation, GeneKind kind, GeneShape shape, Storage storage,
         Compilation compilation, LocationInfo? location, List<DiagnosticInfo> diagnostics)
     {
         var rules = KindOperators[kind];
         OpModel? result = null;
-        foreach (var attr in property.GetAttributes())
+        foreach (var attr in attributes)
         {
             if (!Operators.TryGetValue(FullName(attr.AttributeClass) ?? "", out var op) || op.IsMutation != mutation) continue;
 
             if (result is not null)
             {
-                Report(diagnostics, Diagnostics.MultipleOperators, location, property.Name, mutation ? "mutation" : "crossover");
+                Report(diagnostics, Diagnostics.MultipleOperators, location, name, mutation ? "mutation" : "crossover");
                 continue;
             }
 
@@ -1145,7 +1323,7 @@ internal static class Parser
             if (!rules.Allowed.Contains(op.Kind) || noSequence)
             {
                 string label = !noSequence ? kind.Label() : shape == GeneShape.Value ? $"single-value {kind.Label()}" : $"ref {kind.Label()}";
-                Report(diagnostics, Diagnostics.OperatorNotApplicable, location, attr.AttributeClass!.Name, label, property.Name);
+                Report(diagnostics, Diagnostics.OperatorNotApplicable, location, attr.AttributeClass!.Name, label, name);
                 continue;
             }
 
@@ -1166,14 +1344,14 @@ internal static class Parser
                 var iface = compilation.GetTypeByMetadataName(mutation ? "GA.IMutation`1" : "GA.ICrossover`1")?.Construct(scalarType);
                 if (iface is null || !operatorType.AllInterfaces.Contains(iface, SymbolEqualityComparer.Default))
                 {
-                    Report(diagnostics, Diagnostics.InvalidCustomOperator, location, operatorType.ToDisplayString(), property.Name,
+                    Report(diagnostics, Diagnostics.InvalidCustomOperator, location, operatorType.ToDisplayString(), name,
                         iface?.ToDisplayString() ?? (mutation ? "GA.IMutation<T>" : "GA.ICrossover<T>"));
                     continue;
                 }
                 // Static abstract members can only be called through a type parameter that is a concrete type.
                 if (operatorType.TypeKind is TypeKind.Interface or TypeKind.TypeParameter || operatorType.IsAbstract)
                 {
-                    Report(diagnostics, Diagnostics.AbstractCustomOperator, location, operatorType.ToDisplayString(), property.Name);
+                    Report(diagnostics, Diagnostics.AbstractCustomOperator, location, operatorType.ToDisplayString(), name);
                     continue;
                 }
                 custom = operatorType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
@@ -1190,7 +1368,7 @@ internal static class Parser
             };
             if (!valid || !representable)
             {
-                Report(diagnostics, Diagnostics.InvalidGeneShape, location, property.Name,
+                Report(diagnostics, Diagnostics.InvalidGeneShape, location, name,
                     $"invalid parameter {Format(parameter)} for operator '{attr.AttributeClass!.Name}'; it must be {requirement}" +
                     (storage == Storage.Single ? " that fits in a float" : ""));
                 continue;
