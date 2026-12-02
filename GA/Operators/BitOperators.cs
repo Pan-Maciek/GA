@@ -165,22 +165,47 @@ public static class BitCodec
         Write(bits, offset, count, gray ? ToGray(raw) : raw);
     }
 
-    public static long DecodeInteger(ReadOnlySpan<ulong> bits, int offset, int count, long min, long max, bool gray)
+    private const int DoubleBits = 52; // codes up to this size are scaled in double, wider ones in exact 128-bit arithmetic
+
+    public static T DecodeInteger<T>(ReadOnlySpan<ulong> bits, int offset, int count, T min, T max, bool gray)
+        where T : unmanaged, System.Numerics.IBinaryInteger<T>
     {
         ulong raw = Read(bits, offset, count);
         if (gray) raw = FromGray(raw);
         if (max <= min) return min;
-        ulong width = unchecked((ulong)(max - min)); // exact even when max - min overflows long
-        double step = Math.Round(raw * (double)width / MaxValue(count));
-        return unchecked((long)((ulong)min + (step >= width ? width : (ulong)step)));
+        ulong width = Distance(min, max), steps = MaxValue(count), step;
+        if (count <= DoubleBits)
+        {
+            double scaled = Math.Round(raw * (double)width / steps);
+            step = scaled >= width ? width : (ulong)scaled;
+        }
+        else
+        {
+            step = Scale(raw, width, steps);
+        }
+        return T.CreateTruncating(unchecked(ulong.CreateTruncating(min) + step));
     }
 
-    public static void EncodeInteger(Span<ulong> bits, int offset, int count, long min, long max, bool gray, long value)
+    public static void EncodeInteger<T>(Span<ulong> bits, int offset, int count, T min, T max, bool gray, T value)
+        where T : unmanaged, System.Numerics.IBinaryInteger<T>
     {
-        value = Math.Clamp(value, min, max);
-        ulong raw = max == min ? 0 : (ulong)Math.Round(((double)value - min) * MaxValue(count) / ((double)max - min));
+        ulong raw = 0;
+        if (max > min)
+        {
+            ulong step = Distance(min, T.Clamp(value, min, max)), width = Distance(min, max), steps = MaxValue(count);
+            raw = count <= DoubleBits ? (ulong)Math.Round((double)step * steps / width) : Scale(step, steps, width);
+        }
         Write(bits, offset, count, gray ? ToGray(raw) : raw);
     }
+
+    /// <summary>to - from for from &lt;= to, also when it overflows a signed type.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong Distance<T>(T from, T to) where T : unmanaged, System.Numerics.IBinaryInteger<T>
+        => unchecked(ulong.CreateTruncating(to) - ulong.CreateTruncating(from));
+
+    /// <summary>value * numerator / denominator, rounded to nearest; value &lt;= denominator, so the result fits.</summary>
+    private static ulong Scale(ulong value, ulong numerator, ulong denominator) =>
+        numerator == denominator ? value : (ulong)(((UInt128)value * numerator + denominator / 2) / denominator);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ulong MaxValue(int count) => count == 64 ? ulong.MaxValue : (1UL << count) - 1;

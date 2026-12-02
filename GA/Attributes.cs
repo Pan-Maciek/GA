@@ -82,13 +82,13 @@ public sealed class DomainAttribute(double min, double max) : Attribute
 
 /// <summary>
 /// A scalar gene stored as a fixed-point bit string. Mutated by bit flips and crossed over at
-/// bit granularity. Property shape: <c>partial T Name { get; set; }</c> where T is float, double or int.
+/// bit granularity. Property shape: <c>partial T Name { get; set; }</c> where T is float, double or an integer type up to 64 bits.
 /// The encoded range is set with <see cref="DomainAttribute"/>.
 /// </summary>
 [AttributeUsage(AttributeTargets.Property, Inherited = false)]
 public sealed class BinaryGeneAttribute : Attribute
 {
-    /// <summary>Number of bits (1-52). Defaults to 16 for reals and the minimum needed for integers.</summary>
+    /// <summary>Number of bits (1-52, or 1-64 for long and ulong). Defaults to 16 for reals and the minimum needed for integers.</summary>
     public int Bits { get; set; }
     /// <summary>Use Gray coding, so neighbouring values differ by a single bit. Default true.</summary>
     public bool Gray { get; set; } = true;

@@ -108,7 +108,7 @@ a view over contiguous floats.
 The values a gene may take are set with `[Domain(min, max)]` (both inclusive), separately from the
 `[Gene]` / `[BinaryGene]` attribute that picks the representation. Real genes without `[Domain]` use
 [-1, 1]; integer genes must declare one (GA033). Integer bounds are exact up to the limits of `long` and `ulong`.
-Binary genes are `float`, `double` or `int`.
+Binary genes take the same types, as single values.
 
 An enum gene's values are the enum's declared members, so it takes no `[Domain]`. It stores the
 *index* of a member in the bit block, using the fewest bits that fit them (4 members → 2 bits, 5 → 3).
@@ -445,7 +445,7 @@ a run with the same seed is identical whether it runs in parallel or sequentiall
 |---|---|
 | GA001 / GA002 / GA003 | Genome must be a non-generic `ref partial struct`; containing types must be `partial` |
 | GA004 / GA005 | Gene must be a `partial` instance property; `[Gene]` and `[BinaryGene]` are exclusive |
-| GA006 / GA007 / GA008 | Invalid gene shape (e.g. `Span<T>` without `Length`) or operator parameter (e.g. non-finite σ), unsupported type, invalid binary gene (e.g. `Bits` outside 1-52) |
+| GA006 / GA007 / GA008 | Invalid gene shape (e.g. `Span<T>` without `Length`) or operator parameter (e.g. non-finite σ), unsupported type, invalid binary gene (e.g. `Bits` outside 1-52, or 1-64 for `long` / `ulong`) |
 | GA009 | Invalid domain (Min > Max or not finite) |
 | GA011 / GA012 / GA013 | Duplicate operator, operator not applicable to the gene (e.g. Gaussian mutation or uniform crossover on a permutation gene; OX / PMX / CX on anything else; a sequence mutation on a `ref`, value, binary or enum gene; any operator on a nested genome), bad custom operator type |
 | GA014 / GA015 / GA016 | Problem without fitness, two fitness methods for one genome, bad fitness signature |

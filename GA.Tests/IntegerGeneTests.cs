@@ -18,8 +18,40 @@ public readonly ref partial struct Integers
     [Fitness] public double Sum() => S8 + U8[0] + S16 + U16 + U32[0] + Colors[1].B;
 }
 
+[Genome]
+public readonly ref partial struct BinaryIntegers
+{
+    [BinaryGene, Domain(0, 255)] public partial byte U8 { get; set; }
+    [BinaryGene(Gray = false), Domain(-128, 127)] public partial sbyte S8 { get; set; }
+    [BinaryGene, Domain(-5, 900)] public partial short S16 { get; set; }
+    [BinaryGene, Domain(10, 60000)] public partial ushort U16 { get; set; }
+    [BinaryGene, Domain(1, uint.MaxValue)] public partial uint U32 { get; set; }
+    [BinaryGene, Domain(long.MinValue, long.MaxValue)] public partial long S64 { get; set; }
+    [BinaryGene(Gray = false), Domain(3UL, ulong.MaxValue)] public partial ulong U64 { get; set; }
+    [BinaryGene(Bits = 60), Domain(-1000, 1000)] public partial long Narrow { get; set; }
+
+    [Fitness] public double Sum() => U8 + S8 + S16;
+}
+
 public class IntegerGeneTests
 {
+    [Fact]
+    public void Binary_integers_round_trip_exactly()
+    {
+        var g = PopulationStorage.For<BinaryIntegers>(1).View<BinaryIntegers>(0);
+        for (int v = 0; v <= 255; v++) { g.U8 = (byte)v; Assert.Equal(v, g.U8); }
+        for (int v = -128; v <= 127; v++) { g.S8 = (sbyte)v; Assert.Equal(v, g.S8); }
+        for (int v = -5; v <= 900; v++) { g.S16 = (short)v; Assert.Equal(v, g.S16); }
+        for (int v = 10; v <= 60000; v++) { g.U16 = (ushort)v; Assert.Equal(v, g.U16); }
+        for (int v = -1000; v <= 1000; v++) { g.Narrow = v; Assert.Equal(v, g.Narrow); }
+        foreach (uint v in new[] { 1u, 2u, 3_000_000_001u, uint.MaxValue - 1, uint.MaxValue }) { g.U32 = v; Assert.Equal(v, g.U32); }
+        foreach (long v in new[] { long.MinValue, long.MinValue + 1, -1, 0, 1, (1L << 53) + 1, long.MaxValue - 1, long.MaxValue }) { g.S64 = v; Assert.Equal(v, g.S64); }
+        foreach (ulong v in new[] { 3ul, 4ul, (1ul << 63) + 1, ulong.MaxValue - 1, ulong.MaxValue }) { g.U64 = v; Assert.Equal(v, g.U64); }
+        g.U64 = 0;
+        Assert.Equal(3ul, g.U64); // clamped
+        Assert.Equal(255, g.U8); // the neighbours are untouched
+    }
+
     [Fact]
     public void Record_is_packed_by_size()
     {
@@ -63,7 +95,8 @@ public class IntegerGeneTests
     [InlineData("GA028", "[Gene, Domain(0.0, 18446744073709551616.0)] public partial ulong X { get; set; }")]
     [InlineData("GA009", "[Gene, Domain(long.MaxValue, long.MaxValue - 1)] public partial long X { get; set; }")]
     [InlineData("GA033", "[Gene] public partial byte X { get; set; }")]
-    [InlineData("GA008", "[BinaryGene, Domain(0, 5)] public partial long X { get; set; }")]
+    [InlineData("GA008", "[BinaryGene(Bits = 65), Domain(0, 5)] public partial long X { get; set; }")]
+    [InlineData("GA008", "[BinaryGene(Bits = 53), Domain(0, 5)] public partial uint X { get; set; }")]
     [InlineData("GA007", "[Gene] public partial char X { get; set; }")]
     public void Invalid_integer_genes_are_reported(string id, string gene)
     {

@@ -773,7 +773,7 @@ internal static class Emitter
     {
         var g = p.Gene;
         return g.IsInteger
-            ? $"this.__bits, {p.Offset}, {g.Count}, {Long(g.Min)}, {Long(g.Max)}, {Bool(g.Gray)}"
+            ? $"this.__bits, {p.Offset}, {g.Count}, {Integer(g.IntegerMin)}, {Integer(g.IntegerMax)}, {Bool(g.Gray)}"
             : $"this.__bits, {p.Offset}, {g.Count}, {Literal(g.Min, g.ElementType)}, {Literal(g.Max, g.ElementType)}, {Bool(g.Gray)}";
     }
 
@@ -790,9 +790,8 @@ internal static class Emitter
             var arms = g.EnumMembers.Select((m, i) => $"{i} => {m}").Skip(1).Append($"_ => {g.EnumMembers[0]}");
             return $"(int)global::GA.BitCodec.Read(this.__bits, {p.Offset}, {g.Count}) switch {{ {string.Join(", ", arms)} }}";
         }
-        // Bounds are validated to fit int (GA028), so the decoded long always fits.
         return g.IsInteger
-            ? $"(int)global::GA.BitCodec.DecodeInteger({BitArgs(p)})"
+            ? $"global::GA.BitCodec.DecodeInteger<{g.ElementType}>({BitArgs(p)})"
             : $"global::GA.BitCodec.DecodeReal<{g.ElementType}>({BitArgs(p)})";
     }
 
@@ -814,7 +813,7 @@ internal static class Emitter
             _ when g.Kind == GeneKind.Bool => ("bool", ValueExpression(p), $"global::GA.BitCodec.Write(this.__bits, {p.Offset}, 1, value ? 1UL : 0UL)"),
             _ when g.Kind == GeneKind.Enum => (g.ElementType, ValueExpression(p), EnumSetter(p)),
             _ when g.Kind == GeneKind.Binary => (g.ElementType, ValueExpression(p), g.IsInteger
-                ? $"global::GA.BitCodec.EncodeInteger({BitArgs(p)}, value)"
+                ? $"global::GA.BitCodec.EncodeInteger<{g.ElementType}>({BitArgs(p)}, value)"
                 : $"global::GA.BitCodec.EncodeReal<{g.ElementType}>({BitArgs(p)}, value)"),
             _ => (g.ElementType, ItemExpression(p), $"{ItemExpression(p)} = value"),
         };

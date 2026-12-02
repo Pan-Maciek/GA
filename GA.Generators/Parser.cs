@@ -618,9 +618,9 @@ internal static class Parser
         {
             if (shape != GeneShape.Value)
                 Report(diagnostics, Diagnostics.InvalidBinaryGene, location, name, "must be declared as 'partial T Name { get; set; }'");
-            if (!TryScalarStorage(element, out valueStorage) || valueStorage is not (Storage.Single or Storage.Double or Storage.Int32))
+            if (!TryScalarStorage(element, out valueStorage))
             {
-                Report(diagnostics, Diagnostics.InvalidBinaryGene, location, name, "type must be float, double or int");
+                Report(diagnostics, Diagnostics.InvalidBinaryGene, location, name, "type must be float, double or an integer type up to 64 bits");
                 return null;
             }
             storage = Storage.Bits;
@@ -664,9 +664,10 @@ internal static class Parser
         if (isBinary)
         {
             // Explicit Bits (even 0) is validated; only an absent Bits argument means "choose for me".
-            int resolvedBits = bits ?? (isInteger && domainValid ? BitsFor((ulong)(max.Value - min.Value)) : 16);
-            if (resolvedBits is < 1 or > 52)
-                Report(diagnostics, Diagnostics.InvalidBinaryGene, location, name, "Bits must be between 1 and 52");
+            int resolvedBits = bits ?? (isInteger && domainValid ? BitsFor((ulong)(exactMax!.Value - exactMin!.Value)) : 16);
+            int maxBits = valueStorage is Storage.Int64 or Storage.UInt64 ? 64 : 52;
+            if (resolvedBits < 1 || resolvedBits > maxBits)
+                Report(diagnostics, Diagnostics.InvalidBinaryGene, location, name, $"Bits must be between 1 and {maxBits}");
             bits = resolvedBits;
         }
 
