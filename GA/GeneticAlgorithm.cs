@@ -60,6 +60,7 @@ public class GeneticAlgorithm<TGenome>
     private readonly bool _constrained;
     private readonly ulong _seed;
     private readonly float _mutationRate;
+    private readonly GeometricSkip _mutationSkip;
     private readonly int[] _elite;
     private readonly Action<int, int> _initRange;
     private readonly Action<int, int> _breedRange;
@@ -106,6 +107,7 @@ public class GeneticAlgorithm<TGenome>
         _constrained = problem.HasConstraints;
         _seed = Options.Seed ?? (ulong)Random.Shared.NextInt64();
         _mutationRate = Options.MutationRate ?? 1f / Math.Max(1, TGenome.GeneCount);
+        _mutationSkip = new GeometricSkip(_mutationRate);
         _elite = new int[Options.EliteCount];
 
         int n = Options.PopulationSize;
@@ -240,7 +242,7 @@ public class GeneticAlgorithm<TGenome>
                 _current.CopyTo(pa, _next, i);
             }
 
-            TGenome.Mutate(child, _mutationRate, ref rng);
+            TGenome.Mutate(child, _mutationSkip, ref rng);
         }
         // Repair and evaluate the chunk while it is still hot in cache.
         _problem.Repair(_next, start, end, _seed, RepairStream(Generation + 1));

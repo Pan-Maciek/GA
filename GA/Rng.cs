@@ -97,10 +97,12 @@ public readonly struct GeometricSkip
     internal const int BernoulliThreshold = 8;
 
     private readonly double _invLog;
+    private readonly float _rate;
     private readonly byte _mode; // 0 = sample, 1 = every element, 2 = never
 
     public GeometricSkip(float rate)
     {
+        _rate = rate;
         if (rate >= 1f) _mode = 1;
         else if (!(rate > 0f)) _mode = 2;
         else
@@ -112,12 +114,17 @@ public readonly struct GeometricSkip
         }
     }
 
+    /// <summary>Per-element mutation probability this skip sampler was built for.</summary>
+    public float Rate => _rate;
+
     /// <summary>Number of elements to skip before the next selected one, at most <see cref="Never"/>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int Next(ref Rng rng)
     {
         if (_mode != 0) return _mode == 1 ? 0 : Never;
-        double skip = Log1p(-rng.NextDouble()) * _invLog;
+        // Uniform on the 2^52 odd multiples of 2^-53 in (0, 1): exact in IEEE-754 double, never 0 or 1.
+        double u = ((rng.NextUInt64() >> 11) | 1UL) * (1.0 / (1UL << 53));
+        double skip = Math.Log(u) * _invLog;
         // Catches NaN, +Inf and anything that would not fit an int.
         if (!(skip < Never) || skip < 0) return Never;
         return (int)skip;

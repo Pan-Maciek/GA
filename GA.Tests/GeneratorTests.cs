@@ -119,6 +119,33 @@ public class GeneratorTests
         Assert.Contains("CreateOptions() => global::Demo.G.RecommendedOptions;", problem);
     }
 
+    [Fact]
+    public void Contiguous_binary_genes_coalesce_into_single_bit_flip_and_separated_ones_do_not()
+    {
+        var result = Run("""
+            public enum Mode { A, B, C }
+            [Genome]
+            public readonly ref partial struct G
+            {
+                [BinaryGene(Bits = 12), Domain(0, 1)] public partial float B1 { get; set; }
+                [Gene] public partial float MiddleFloat { get; set; }
+                [BinaryGene(Bits = 20), Domain(0, 1)] public partial float B2 { get; set; }
+                [Gene] public partial Mode M { get; set; }
+                [BinaryGene(Bits = 10), Domain(0, 1)] public partial float B3 { get; set; }
+            }
+            """);
+        Assert.Empty(result.GeneratorDiagnostics);
+        Assert.Empty(result.CompilationErrors);
+        string genome = result.Sources.Single();
+
+        // B1 [0, 12) and B2 [12, 32) are contiguous in the bit lane even with a float gene between them.
+        Assert.Contains("// B1, B2: bits [0, 32), bit flip.", genome);
+        Assert.Contains("global::GA.BitOperators.Flip(genome.__bits, 0, 32, skip, ref rng);", genome);
+        // Mode M sits at bits [32, 34), so B3 at [34, 44) flips separately without touching M's bits.
+        Assert.Contains("// B3: bits [34, 44), bit flip.", genome);
+        Assert.Contains("global::GA.BitOperators.Flip(genome.__bits, 34, 10, skip, ref rng);", genome);
+    }
+
     public static TheoryData<string, string> InvalidSources => new()
     {
         { "GA001", "[Genome] public partial struct G { [Gene] public partial ref int N { get; } }" },

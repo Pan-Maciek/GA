@@ -18,6 +18,7 @@ internal static class Emitter
     private const string GeneratedCode = "[global::System.CodeDom.Compiler.GeneratedCode(\"GA.Generators\", \"1.0.0\")]";
     private const string Never = "[global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]";
     private const string AggressiveInlining = "[global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]";
+    private const int BernoulliThreshold = 8; // matches GeometricSkip.BernoulliThreshold
 
     /// <param name="Size">Bytes per element: one scalar, or one 64-bit word of the bit lane.</param>
     private sealed record LaneInfo(Lane Lane, string Field, int Size)
@@ -175,18 +176,7 @@ internal static class Emitter
             }
             w.Close();
 
-            w.Line();
-            w.Line("/// <summary>Mutates every gene with its operator.</summary>");
-            w.Line("/// <param name=\"rate\">Probability that any single scalar (or bit) is mutated.</param>");
-            w.Line(Never);
-            w.Line($"public static void Mutate({model.Name} genome, float rate, ref global::GA.Rng rng)");
-            w.Open();
-            foreach (var p in placed)
-            {
-                w.Line($"// {p.Gene.Name}: {Where(p)}, {MutationText(p, brief: true)}.");
-                w.Line(MutationCall(p));
-            }
-            w.Close();
+            EmitMutate(w, model.Name, placed);
 
             w.Line();
             w.Line("/// <summary>Writes a child of <paramref name=\"a\"/> and <paramref name=\"b\"/> into <paramref name=\"child\"/>, gene by gene.</summary>");
@@ -743,7 +733,123 @@ internal static class Emitter
         };
     }
 
-    private static string MutationCall(Placed p)
+    private sealed record MutationStep(string Comment, string Call, bool UsesSkip);
+
+    private static void EmitMutate(CodeWriter w, string modelName, List<Placed> placed)
+    {
+        var steps = BuildMutationSteps(placed);
+        bool anyUsesSkip = steps.Any(s => s.UsesSkip);
+        bool anyNeedsRate = steps.Any(s => !s.UsesSkip);
+
+        if (anyUsesSkip)
+        {
+            w.Line();
+            w.Line("/// <summary>Mutates every gene with its operator.</summary>");
+            w.Line("/// <param name=\"rate\">Probability that any single scalar (or bit) is mutated.</param>");
+            w.Line(Never);
+            w.Line($"public static void Mutate({modelName} genome, float rate, ref global::GA.Rng rng) => Mutate(genome, new global::GA.GeometricSkip(rate), ref rng);");
+
+            w.Line();
+            w.Line("/// <summary>Mutates every gene using a precomputed <see cref=\"global::GA.GeometricSkip\"/>.</summary>");
+            w.Line(Never);
+            w.Line($"public static void Mutate({modelName} genome, global::GA.GeometricSkip skip, ref global::GA.Rng rng)");
+            w.Open();
+            if (anyNeedsRate) w.Line("float rate = skip.Rate;");
+            foreach (var step in steps)
+            {
+                w.Line(step.Comment);
+                w.Line(step.Call);
+            }
+            w.Close();
+        }
+        else
+        {
+            w.Line();
+            w.Line("/// <summary>Mutates every gene with its operator.</summary>");
+            w.Line("/// <param name=\"rate\">Probability that any single scalar (or bit) is mutated.</param>");
+            w.Line(Never);
+            w.Line($"public static void Mutate({modelName} genome, float rate, ref global::GA.Rng rng)");
+            w.Open();
+            foreach (var step in steps)
+            {
+                w.Line(step.Comment);
+                w.Line(step.Call);
+            }
+            w.Close();
+
+            w.Line();
+            w.Line("/// <summary>Mutates every gene using a precomputed <see cref=\"global::GA.GeometricSkip\"/>.</summary>");
+            w.Line(Never);
+            w.Line($"public static void Mutate({modelName} genome, global::GA.GeometricSkip skip, ref global::GA.Rng rng) => Mutate(genome, skip.Rate, ref rng);");
+        }
+    }
+
+    private static List<MutationStep> BuildMutationSteps(List<Placed> placed)
+    {
+        // Group contiguous bit-flip (binary) genes in the bit lane so a whole run flips in a single pass.
+        var bitFlipRuns = new Dictionary<Placed, List<Placed>>();
+        var coveredBitFlip = new HashSet<Placed>();
+        List<Placed>? currentRun = null;
+        int runEnd = -1;
+        foreach (var p in placed.Where(p => p.InBits))
+        {
+            if (p.Gene.Mutation.Kind == OpKind.BitFlip)
+            {
+                if (currentRun is not null && p.Offset == runEnd)
+                {
+                    currentRun.Add(p);
+                    coveredBitFlip.Add(p);
+                    runEnd += p.Gene.Count;
+                }
+                else
+                {
+                    currentRun = [p];
+                    bitFlipRuns[p] = currentRun;
+                    runEnd = p.Offset + p.Gene.Count;
+                }
+            }
+            else
+            {
+                currentRun = null;
+                runEnd = -1;
+            }
+        }
+
+        var steps = new List<MutationStep>();
+        foreach (var p in placed)
+        {
+            if (coveredBitFlip.Contains(p)) continue;
+            if (bitFlipRuns.TryGetValue(p, out var run))
+            {
+                int offset = run[0].Offset;
+                int count = run.Sum(x => x.Gene.Count);
+                bool usesSkip = count >= BernoulliThreshold;
+                string names = string.Join(", ", run.Select(x => x.Gene.Name));
+                string rateArg = usesSkip ? "skip" : "rate";
+                steps.Add(new MutationStep(
+                    $"// {names}: bits [{offset}, {offset + count}), bit flip.",
+                    $"global::GA.BitOperators.Flip(genome.__bits, {offset}, {count}, {rateArg}, ref rng);",
+                    usesSkip));
+                continue;
+            }
+
+            bool skipGene = UsesGeometricSkip(p);
+            steps.Add(new MutationStep(
+                $"// {p.Gene.Name}: {Where(p)}, {MutationText(p, brief: true)}.",
+                MutationCall(p, skipGene ? "skip" : "rate"),
+                skipGene));
+        }
+        return steps;
+    }
+
+    private static bool UsesGeometricSkip(Placed p)
+    {
+        var g = p.Gene;
+        if (g.Kind == GeneKind.Enum || g.Mutation.Kind == OpKind.CustomMutation) return false;
+        return g.Count >= BernoulliThreshold;
+    }
+
+    private static string MutationCall(Placed p, string rateOrSkip)
     {
         var g = p.Gene;
         var op = g.Mutation;
@@ -751,14 +857,14 @@ internal static class Emitter
         string span = p.SliceOf("genome");
         string family = g.Kind == GeneKind.Integer ? "IntegerOperators" : "RealOperators";
         if (g.Kind == GeneKind.Enum)
-            return $"global::GA.EnumOperators.Reset(genome.__bits, {p.Offset}, {g.Count}, {g.EnumMembers.Length}, rate, ref rng);";
+            return $"global::GA.EnumOperators.Reset(genome.__bits, {p.Offset}, {g.Count}, {g.EnumMembers.Length}, {rateOrSkip}, ref rng);";
         return op.Kind switch
         {
-            OpKind.BitFlip => $"global::GA.BitOperators.Flip(genome.__bits, {p.Offset}, {g.Count}, rate, ref rng);",
-            OpKind.Gaussian => $"global::GA.RealOperators.Gaussian<{t}>({span}, {Min(p)}, {Max(p)}, {Literal(op.Parameter, t)}, rate, ref rng);",
-            OpKind.RandomReset => $"global::GA.{family}.RandomReset<{t}>({span}, {Min(p)}, {Max(p)}, rate, ref rng);",
-            OpKind.Creep => $"global::GA.IntegerOperators.Creep<int>({span}, {Min(p)}, {Max(p)}, {Long(op.Parameter)}, rate, ref rng);",
-            OpKind.CustomMutation => $"__Mutate<{op.CustomType}, {t}>({span}, {Min(p)}, {Max(p)}, rate, ref rng);",
+            OpKind.BitFlip => $"global::GA.BitOperators.Flip(genome.__bits, {p.Offset}, {g.Count}, {rateOrSkip}, ref rng);",
+            OpKind.Gaussian => $"global::GA.RealOperators.Gaussian<{t}>({span}, {Min(p)}, {Max(p)}, {Literal(op.Parameter, t)}, {rateOrSkip}, ref rng);",
+            OpKind.RandomReset => $"global::GA.{family}.RandomReset<{t}>({span}, {Min(p)}, {Max(p)}, {rateOrSkip}, ref rng);",
+            OpKind.Creep => $"global::GA.IntegerOperators.Creep<int>({span}, {Min(p)}, {Max(p)}, {Long(op.Parameter)}, {rateOrSkip}, ref rng);",
+            OpKind.CustomMutation => $"__Mutate<{op.CustomType}, {t}>({span}, {Min(p)}, {Max(p)}, {rateOrSkip}, ref rng);",
             _ => $"// unsupported mutation {op.Kind}",
         };
     }

@@ -49,11 +49,39 @@ public class GeometricSkipRegressionTests
     public void Mean_skip_matches_the_geometric_distribution()
     {
         var skip = new GeometricSkip(0.1f);
+        Assert.Equal(0.1f, skip.Rate);
         var rng = new Rng(3);
         double sum = 0;
         const int n = 200_000;
         for (int i = 0; i < n; i++) sum += skip.Next(ref rng);
         Assert.InRange(sum / n, 8.8, 9.2); // (1 - p) / p = 9
+    }
+
+    [Fact]
+    public void Precomputed_skip_overloads_match_rate_overloads_exactly()
+    {
+        foreach (float rate in new[] { 0f, 0.01f, 0.25f, 1f })
+        {
+            var skip = new GeometricSkip(rate);
+
+            float[] f1 = new float[32], f2 = new float[32];
+            var r1 = new Rng(77); var r2 = new Rng(77);
+            RealOperators.Gaussian<float>(f1, -1f, 1f, 0.1f, rate, ref r1);
+            RealOperators.Gaussian<float>(f2, -1f, 1f, 0.1f, skip, ref r2);
+            Assert.Equal(f1, f2);
+
+            int[] i1 = new int[32], i2 = new int[32];
+            r1 = new Rng(88); r2 = new Rng(88);
+            IntegerOperators.Creep<int>(i1, -10, 10, 2, rate, ref r1);
+            IntegerOperators.Creep<int>(i2, -10, 10, 2, skip, ref r2);
+            Assert.Equal(i1, i2);
+
+            ulong[] b1 = [~0UL, ~0UL], b2 = [~0UL, ~0UL];
+            r1 = new Rng(99); r2 = new Rng(99);
+            BitOperators.Flip(b1, 5, 90, rate, ref r1);
+            BitOperators.Flip(b2, 5, 90, skip, ref r2);
+            Assert.Equal(b1, b2);
+        }
     }
 
     [Fact]

@@ -22,16 +22,30 @@ public static class RealOperators
     public static void Gaussian<T>(Span<T> genes, T min, T max, T sigma, float rate, ref Rng rng)
         where T : unmanaged, IBinaryFloatingPointIeee754<T>
     {
+        if (genes.Length < GeometricSkip.BernoulliThreshold)
+        {
+            double lo = double.CreateTruncating(min), hi = double.CreateTruncating(max);
+            double halfScale = double.CreateTruncating(sigma) * (hi * 0.5 - lo * 0.5);
+            for (int i = 0; i < genes.Length; i++)
+                if (rng.NextDouble() < rate) GaussianOne(ref genes[i], min, max, halfScale, ref rng);
+            return;
+        }
+        Gaussian(genes, min, max, sigma, new GeometricSkip(rate), ref rng);
+    }
+
+    public static void Gaussian<T>(Span<T> genes, T min, T max, T sigma, GeometricSkip skip, ref Rng rng)
+        where T : unmanaged, IBinaryFloatingPointIeee754<T>
+    {
         // sigma * (max - min), kept as sigma * half-width * 2 so the width itself never overflows.
         double lo = double.CreateTruncating(min), hi = double.CreateTruncating(max);
         double halfScale = double.CreateTruncating(sigma) * (hi * 0.5 - lo * 0.5);
         if (genes.Length < GeometricSkip.BernoulliThreshold)
         {
+            float rate = skip.Rate;
             for (int i = 0; i < genes.Length; i++)
                 if (rng.NextDouble() < rate) GaussianOne(ref genes[i], min, max, halfScale, ref rng);
             return;
         }
-        var skip = new GeometricSkip(rate);
         for (int i = skip.Next(ref rng); i < genes.Length; i += 1 + skip.Next(ref rng))
             GaussianOne(ref genes[i], min, max, halfScale, ref rng);
     }
@@ -48,14 +62,27 @@ public static class RealOperators
     public static void RandomReset<T>(Span<T> genes, T min, T max, float rate, ref Rng rng)
         where T : unmanaged, IBinaryFloatingPointIeee754<T>
     {
-        double lo = double.CreateTruncating(min), hi = double.CreateTruncating(max);
         if (genes.Length < GeometricSkip.BernoulliThreshold)
         {
+            double lo = double.CreateTruncating(min), hi = double.CreateTruncating(max);
             for (int i = 0; i < genes.Length; i++)
                 if (rng.NextDouble() < rate) genes[i] = ToDomain(Lerp(lo, hi, rng.NextDouble()), min, max);
             return;
         }
-        var skip = new GeometricSkip(rate);
+        RandomReset(genes, min, max, new GeometricSkip(rate), ref rng);
+    }
+
+    public static void RandomReset<T>(Span<T> genes, T min, T max, GeometricSkip skip, ref Rng rng)
+        where T : unmanaged, IBinaryFloatingPointIeee754<T>
+    {
+        double lo = double.CreateTruncating(min), hi = double.CreateTruncating(max);
+        if (genes.Length < GeometricSkip.BernoulliThreshold)
+        {
+            float rate = skip.Rate;
+            for (int i = 0; i < genes.Length; i++)
+                if (rng.NextDouble() < rate) genes[i] = ToDomain(Lerp(lo, hi, rng.NextDouble()), min, max);
+            return;
+        }
         for (int i = skip.Next(ref rng); i < genes.Length; i += 1 + skip.Next(ref rng))
             genes[i] = ToDomain(Lerp(lo, hi, rng.NextDouble()), min, max);
     }
@@ -150,14 +177,27 @@ public static class IntegerOperators
     public static void RandomReset<T>(Span<T> genes, T min, T max, float rate, ref Rng rng)
         where T : unmanaged, IBinaryInteger<T>
     {
-        UInt128 lo = ToKey(min), width = Width(lo, ToKey(max));
         if (genes.Length < GeometricSkip.BernoulliThreshold)
         {
+            UInt128 lo = ToKey(min), width = Width(lo, ToKey(max));
             for (int i = 0; i < genes.Length; i++)
                 if (rng.NextDouble() < rate) genes[i] = FromKey<T>(lo + NextUInt128(ref rng, width));
             return;
         }
-        var skip = new GeometricSkip(rate);
+        RandomReset(genes, min, max, new GeometricSkip(rate), ref rng);
+    }
+
+    public static void RandomReset<T>(Span<T> genes, T min, T max, GeometricSkip skip, ref Rng rng)
+        where T : unmanaged, IBinaryInteger<T>
+    {
+        UInt128 lo = ToKey(min), width = Width(lo, ToKey(max));
+        if (genes.Length < GeometricSkip.BernoulliThreshold)
+        {
+            float rate = skip.Rate;
+            for (int i = 0; i < genes.Length; i++)
+                if (rng.NextDouble() < rate) genes[i] = FromKey<T>(lo + NextUInt128(ref rng, width));
+            return;
+        }
         for (int i = skip.Next(ref rng); i < genes.Length; i += 1 + skip.Next(ref rng))
             genes[i] = FromKey<T>(lo + NextUInt128(ref rng, width));
     }
@@ -166,16 +206,32 @@ public static class IntegerOperators
     public static void Creep<T>(Span<T> genes, T min, T max, int step, float rate, ref Rng rng)
         where T : unmanaged, IBinaryInteger<T>
     {
+        if (genes.Length < GeometricSkip.BernoulliThreshold)
+        {
+            UInt128 lo = ToKey(min), hi = ToKey(max);
+            Width(lo, hi);
+            step = Math.Max(step, 1);
+            for (int i = 0; i < genes.Length; i++)
+                if (rng.NextDouble() < rate) CreepOne(ref genes[i], lo, hi, step, ref rng);
+            return;
+        }
+        Creep(genes, min, max, step, new GeometricSkip(rate), ref rng);
+    }
+
+    /// <summary>Adds a random non-zero step in [-step, step] (step below 1 is treated as 1), clamped to [min, max].</summary>
+    public static void Creep<T>(Span<T> genes, T min, T max, int step, GeometricSkip skip, ref Rng rng)
+        where T : unmanaged, IBinaryInteger<T>
+    {
         UInt128 lo = ToKey(min), hi = ToKey(max);
         Width(lo, hi);
         step = Math.Max(step, 1);
         if (genes.Length < GeometricSkip.BernoulliThreshold)
         {
+            float rate = skip.Rate;
             for (int i = 0; i < genes.Length; i++)
                 if (rng.NextDouble() < rate) CreepOne(ref genes[i], lo, hi, step, ref rng);
             return;
         }
-        var skip = new GeometricSkip(rate);
         for (int i = skip.Next(ref rng); i < genes.Length; i += 1 + skip.Next(ref rng))
             CreepOne(ref genes[i], lo, hi, step, ref rng);
     }

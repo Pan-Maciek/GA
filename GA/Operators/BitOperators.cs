@@ -27,7 +27,19 @@ public static class BitOperators
                 if (rng.NextDouble() < rate) bits[p >> 6] ^= 1UL << (p & 63);
             return;
         }
-        var skip = new GeometricSkip(rate);
+        Flip(bits, offset, count, new GeometricSkip(rate), ref rng);
+    }
+
+    /// <summary>Flips each bit independently using a precomputed <see cref="GeometricSkip"/>.</summary>
+    public static void Flip(Span<ulong> bits, int offset, int count, GeometricSkip skip, ref Rng rng)
+    {
+        if (count < GeometricSkip.BernoulliThreshold)
+        {
+            float rate = skip.Rate;
+            for (int p = offset, end = offset + count; p < end; p++)
+                if (rng.NextDouble() < rate) bits[p >> 6] ^= 1UL << (p & 63);
+            return;
+        }
         for (int i = skip.Next(ref rng); i < count; i += 1 + skip.Next(ref rng))
         {
             int p = offset + i;

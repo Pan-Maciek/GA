@@ -41,6 +41,11 @@ public interface IGenome<TSelf>
     [EditorBrowsable(EditorBrowsableState.Never)]
     static abstract void Mutate(TSelf genome, float rate, ref Rng rng);
 
+    /// <summary>Mutates each scalar (or bit) independently using a precomputed <see cref="GeometricSkip"/>.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    static virtual void Mutate(TSelf genome, GeometricSkip skip, ref Rng rng)
+        => TSelf.Mutate(genome, skip.Rate, ref rng);
+
     /// <summary>Writes a child of <paramref name="a"/> and <paramref name="b"/> into <paramref name="child"/>.</summary>
     [EditorBrowsable(EditorBrowsableState.Never)]
     static abstract void Crossover(TSelf a, TSelf b, TSelf child, ref Rng rng);
