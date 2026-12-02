@@ -20,6 +20,14 @@ public sealed record GaOptions
     /// <summary>Number of best individuals copied unchanged into the next generation. Must be less than <see cref="PopulationSize"/>.</summary>
     public int EliteCount { get; init; } = 2;
 
+    /// <summary>
+    /// When true, a child whose genes are identical to one of its parents (after mutation and repair) takes over that
+    /// parent's score and violation instead of being evaluated again. Default false. Worth it when a fitness call takes
+    /// tens of microseconds or more; comparing the genes costs more than it saves when fitness is cheap. Leave it off when
+    /// evaluating the same genes twice can give different results: a random fitness, or data that changes during the run.
+    /// </summary>
+    public bool SkipUnchangedChildren { get; init; }
+
     /// <summary>How parents are chosen: one of the methods in <see cref="GA.Selection"/> or a custom <see cref="ISelection"/>.</summary>
     public ISelection Selection { get; init; } = new TournamentSelection();
 
@@ -97,6 +105,7 @@ public class GeneticAlgorithm<TGenome>
     private double[] _nextScores;
     private double[] _violations;      // total constraint violation, 0 = feasible (all zero when unconstrained)
     private double[] _nextViolations;
+    private readonly int[] _parentA, _parentB; // of each child being bred; empty unless unchanged children are skipped
     private int _bestIndex;
     private readonly PopulationStorage _bestStore;  // one record: the best individual ever seen
     private double _bestScore;                      // canonical score and violation of _bestStore's record
@@ -154,6 +163,8 @@ public class GeneticAlgorithm<TGenome>
         _nextScores = new double[n];
         _violations = new double[n];
         _nextViolations = new double[n];
+        _parentA = Options.SkipUnchangedChildren ? new int[n] : [];
+        _parentB = Options.SkipUnchangedChildren ? new int[n] : [];
         _bestStore = PopulationStorage.For<TGenome>(1);
         _selector = Options.Selection.CreateSelector(n, _elite.Length)
             ?? throw new ArgumentException("CreateSelector returned null.", nameof(GaOptions.Selection));
@@ -231,7 +242,8 @@ public class GeneticAlgorithm<TGenome>
     /// <summary>
     /// View of individual <paramref name="index"/>; valid until the next <see cref="Step"/>. Genes written through a view
     /// between steps are not re-scored: <see cref="GetFitness"/>, <see cref="Scores"/> and the best-ever record keep the
-    /// stored values, which go stale for that individual.
+    /// stored values, which go stale for that individual (and for its unchanged children, see
+    /// <see cref="GaOptions.SkipUnchangedChildren"/>).
     /// </summary>
     public TGenome this[int index] => _current.View<TGenome>(index);
 
@@ -360,15 +372,17 @@ public class GeneticAlgorithm<TGenome>
         var selector = _selector;
         var population = CreateSelectionContext();
         int elite = _elite.Length;
+        bool skipUnchanged = _parentA.Length > 0;
         for (int i = start; i < end; i++)
         {
             var rng = new Rng(_seed, (ulong)Generation, (ulong)i);
             int pa = selector.Select(in population, i - elite, 0, ref rng);
+            int pb = pa;
             TGenome child = _next.View<TGenome>(i);
 
             if (rng.NextFloat() < crossoverRate)
             {
-                int pb = selector.Select(in population, i - elite, 1, ref rng);
+                pb = selector.Select(in population, i - elite, 1, ref rng);
                 TGenome.Crossover(_current.View<TGenome>(pa), _current.View<TGenome>(pb), child, ref rng);
             }
             else
@@ -377,11 +391,43 @@ public class GeneticAlgorithm<TGenome>
             }
 
             TGenome.Mutate(child, _mutationSkip, ref rng);
+            if (skipUnchanged) (_parentA[i], _parentB[i]) = (pa, pb);
         }
         // Repair and evaluate the chunk while it is still hot in cache.
         _problem.Repair(_next, start, end, _seed, RepairStream(Generation + 1));
+        if (!skipUnchanged)
+        {
+            EvaluateNext(start, end);
+            return;
+        }
+        // Evaluate the runs of changed children between the unchanged ones.
+        int from = start;
+        for (int i = start; i < end; i++)
+        {
+            int same = UnchangedFrom(i);
+            if (same < 0) continue;
+            _nextScores[i] = _scores[same];
+            _nextViolations[i] = _violations[same];
+            EvaluateNext(from, i);
+            from = i + 1;
+        }
+        EvaluateNext(from, end);
+    }
+
+    private void EvaluateNext(int start, int end)
+    {
+        if (start >= end) return;
         _problem.Evaluate(_next, _nextScores, start, end);
         if (_constrained) _problem.EvaluateConstraints(_next, _nextViolations, start, end);
+    }
+
+    /// <summary>The parent whose record is byte for byte the same as child <paramref name="i"/>'s, or -1.</summary>
+    private int UnchangedFrom(int i)
+    {
+        var child = _next.RecordBytes(i);
+        int a = _parentA[i], b = _parentB[i];
+        if (child.SequenceEqual(_current.RecordBytes(a))) return a;
+        return b != a && child.SequenceEqual(_current.RecordBytes(b)) ? b : -1;
     }
 
     /// <summary>Rng stream for repairing generation <paramref name="generation"/>; disjoint from the breeding streams (0, 1, ...) and initialisation (ulong.MaxValue).</summary>
