@@ -90,10 +90,19 @@ One implementing agent at a time: every item touches the parser, layout and emit
   stored as contiguous items like nested genomes, with `[Domain]` and operators per field. Needs 26. Id GA049. Operators are called per field and item; not yet optimised for long lists.
 - [x] **32. `ReadOnlySpan<T>` genes**, and a suggestion (GA051) when a `Span<T>` gene is never written through.
 
+## Learned from Jenetics
+
+- [x] **33. Default mutation rate of permutations.** Capped at 0.2 for genomes with a permutation or sequence-mutated gene
+  (was 1 / U, so 1 for a single gene).
+- [x] **34. Checkpoints.** `SaveCheckpoint`, `GeneticAlgorithm.Resume` and `CheckpointInfo`. Adds an explicit `LayoutHash` to every
+  genome, an exception to the "same generated code" rule.
+- [x] **35. `GaOptions.MutateDuplicates`**, off by default: better on permutations and bits, worse on real genes.
+- [ ] **36. Subset genes** (k of n distinct items). Waiting for a decision.
+
 ## Later
 
 - [ ] **8. Runtime-sized problems.** Lengths and domains only known at run time.
-- [ ] **14. Observability:** improvement callback, population statistics.
+- [ ] **14. Observability:** population statistics. The callbacks are implemented: `GenerationCompleted` and `BestImproved`.
 - [ ] **15. Fitness errors** that name the individual, generation and seed.
 - [ ] **18. Multi-parent crossover.**
 

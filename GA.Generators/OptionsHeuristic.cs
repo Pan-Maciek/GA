@@ -23,6 +23,19 @@ internal sealed record OptionsHeuristic(
     public const int MinPopulation = 50, MaxPopulation = 1000;
     public const int MinGenerations = 200, MaxGenerationsCap = 5000;
 
+    /// <summary>
+    /// Highest default mutation rate of a genome with genes that are mutated as a whole (permutations, sequence mutations).
+    /// 1 / U would rearrange nearly every child of a genome with one such gene, so good orders are lost again. Measured on
+    /// TSPs of 30-200 cities and a swap-mutated Span: 0.2 is clearly better than 1 (by 60% at 200 cities) and
+    /// close to the best rate everywhere; a quadratic assignment problem is indifferent (0.4% worse).
+    /// </summary>
+    public const double MaxWholeGeneRate = 0.2;
+
+    private bool IsRateCapped => PermutationGenes + SequenceGenes > 0 && 1.0 / Math.Max(1, Units) > MaxWholeGeneRate;
+
+    /// <summary>The default mutation rate for generated docs: <c>1 / U</c> with the number, or the cap.</summary>
+    public string RateText => IsRateCapped ? Text.Number(MaxWholeGeneRate) : $"1 / {Units}";
+
     // SequenceScalars are real/integer scalars of genes mutated as a whole: decision variables, but one unit per gene.
     public int Variables => RealScalars + IntegerScalars + EnumGenes + BinaryGenes + PermutationItems;
     public int Units => RealScalars + IntegerScalars - SequenceScalars + EnumGenes + Bits + PermutationGenes + SequenceGenes;
@@ -91,8 +104,8 @@ internal sealed record OptionsHeuristic(
         int elite = Math.Max(1, population / 100);
         // Binary tournaments are gentler; larger populations can afford more selection pressure.
         int tournament = population >= 200 ? 3 : 2;
-        // One mutated unit per child on average.
-        double mutation = 1.0 / u;
+        // One mutated unit per child on average, but genes that are rearranged as a whole need unmutated children too.
+        double mutation = counts.IsRateCapped ? MaxWholeGeneRate : 1.0 / u;
         // Budget grows with dimensionality as well.
         int generations = Clamp(RoundUp(50 * d, 100), MinGenerations, MaxGenerationsCap);
 
@@ -115,13 +128,15 @@ internal sealed record OptionsHeuristic(
         yield return ("PopulationSize", $"{PopulationSize} = 10 × D = {10 * Variables}, rounded up to a multiple of 10, clamped to [{MinPopulation}, {MaxPopulation}]");
         yield return ("EliteCount", $"{EliteCount} = 1% of the population, at least 1");
         yield return ("Selection", $"Tournament({TournamentSize}) = size 2 below 200 individuals (keeps diversity), 3 from 200 up");
-        yield return ("MutationRate", $"{Text.Number(MutationRate)} = 1 / U: one mutated unit per child on average");
+        yield return ("MutationRate", IsRateCapped
+            ? $"{Text.Number(MutationRate)} = 1 / U = {Text.Number(1.0 / Math.Max(1, Units))}, capped at {Text.Number(MaxWholeGeneRate)} because permutations and sequences are rearranged as a whole"
+            : $"{Text.Number(MutationRate)} = 1 / U: one mutated unit per child on average");
         yield return ("CrossoverRate", $"{Text.Number(CrossoverRate)} = usual value for generational GAs");
         yield return ("MaxGenerations", $"{MaxGenerations} = 50 × D = {50 * Variables}, rounded up to a multiple of 100, clamped to [{MinGenerations}, {MaxGenerationsCap}]");
     }
 
     public string Summary =>
-        $"population {PopulationSize}, {MaxGenerations} generations, mutation rate 1/{Units}, elite {EliteCount}, tournament {TournamentSize}";
+        $"population {PopulationSize}, {MaxGenerations} generations, mutation rate {(IsRateCapped ? Text.Number(MaxWholeGeneRate) : $"1/{Units}")}, elite {EliteCount}, tournament {TournamentSize}";
 
     private static int RoundUp(int value, int step) => (value + step - 1) / step * step;
 

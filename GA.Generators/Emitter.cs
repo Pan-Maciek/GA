@@ -99,13 +99,13 @@ internal static class Emitter
         foreach (var p in placed)
         {
             w.Line();
-            EmitGeneDocs(w, p, geneCount);
+            EmitGeneDocs(w, p, heuristic.RateText);
             EmitAccessor(w, p);
         }
         foreach (var n in nested)
         {
             w.Line();
-            EmitNestedDocs(w, n, geneCount);
+            EmitNestedDocs(w, n, heuristic.RateText);
             EmitNestedAccessor(w, n);
             if (n.Nested.Struct is not null) EmitItemView(w, n);
         }
@@ -171,6 +171,7 @@ internal static class Emitter
             if (nested.Count > 0)
                 w.Line("/// <remarks>Includes the units of every nested genome, once per child.</remarks>");
             w.Line($"public static int GeneCount => {geneCount};");
+            EmitLayoutHash(w, model.Name, placed, nested);
 
             EmitRecommendedOptions(w, heuristic, nested);
 
@@ -510,6 +511,39 @@ internal static class Emitter
                $"Calls {target} <c>{options.MethodName}()</c>; the generated <c>{Xml(genome)}.RecommendedOptions</c> are not used.");
     }
 
+    /// <summary>
+    /// Identifies the record layout for checkpoints. An explicit implementation, so the name stays free for user members.
+    /// A nested genome contributes its own hash at run time.
+    /// </summary>
+    private static void EmitLayoutHash(CodeWriter w, string name, List<Placed> placed, List<PlacedNested> nested)
+    {
+        var text = new StringBuilder();
+        foreach (var p in placed) Describe(p.Gene, p.Offset);
+        foreach (var n in nested)
+        {
+            text.Append($"{n.Nested.Name}|{n.Offset}|{n.Nested.Length}|{n.Nested.ChildRecordSize}\n");
+            if (n.Nested.Struct is { } item)
+                for (int i = 0; i < item.Fields.Length; i++) Describe(item.Fields[i], item.Offsets[i]);
+        }
+        ulong hash = 14695981039346656037; // FNV-1a
+        foreach (char c in text.ToString()) hash = unchecked((hash ^ c) * 1099511628211);
+
+        string value = $"0x{hash:X16}UL";
+        foreach (var n in nested.Where(n => n.Nested.Struct is null))
+            value = $"global::GA.GenomeLayout.Combine({value}, global::GA.GenomeLayout.Of<{n.Nested.ChildType}>())";
+        w.Line();
+        w.Line("// Identifies the names, positions, types and domains of the genes: a checkpoint of another layout is rejected.");
+        w.Line($"static ulong global::GA.IGenome<{name}>.LayoutHash => {value};");
+
+        // The bits of a double, because its text differs between the runtimes a generator can run on.
+        void Describe(GeneModel g, int offset) => text.Append(string.Join("|",
+            g.Name, g.Kind, g.Storage, g.ValueStorage, g.ElementType, offset.ToString(CultureInfo.InvariantCulture),
+            g.Length.ToString(CultureInfo.InvariantCulture), g.Count.ToString(CultureInfo.InvariantCulture),
+            BitConverter.DoubleToInt64Bits(g.Min).ToString(CultureInfo.InvariantCulture), BitConverter.DoubleToInt64Bits(g.Max).ToString(CultureInfo.InvariantCulture),
+            g.IntegerMin.ToString(CultureInfo.InvariantCulture), g.IntegerMax.ToString(CultureInfo.InvariantCulture),
+            g.Gray, string.Join(",", g.EnumMembers))).Append('\n');
+    }
+
     private static void EmitRecommendedOptions(CodeWriter w, OptionsHeuristic o, List<PlacedNested> nested)
     {
         w.Line();
@@ -593,7 +627,7 @@ internal static class Emitter
         w.Line("// -----------------------------------------------------------------------------");
     }
 
-    private static void EmitGeneDocs(CodeWriter w, Placed p, int geneCount)
+    private static void EmitGeneDocs(CodeWriter w, Placed p, string defaultRate)
     {
         var g = p.Gene;
         var lines = new List<(string Key, string Value)>
@@ -632,10 +666,10 @@ internal static class Emitter
         lines.Add(("Mutation", MutationText(p, brief: false)));
         lines.Add(("", g.Kind switch
         {
-            _ when g.IsSequenceMutated => $"at most once per gene, with probability = mutation rate (default 1 / {geneCount}); moves whole items",
-            GeneKind.Enum => $"each enum gene with probability = mutation rate (default 1 / {geneCount})",
+            _ when g.IsSequenceMutated => $"at most once per gene, with probability = mutation rate (default {defaultRate}); moves whole items",
+            GeneKind.Enum => $"each enum gene with probability = mutation rate (default {defaultRate})",
             GeneKind.Binary or GeneKind.Bool => "each bit independently, with probability = mutation rate",
-            _ => $"each scalar independently, with probability = mutation rate (default 1 / {geneCount})",
+            _ => $"each scalar independently, with probability = mutation rate (default {defaultRate})",
         }));
         if (g.MutationRateFactor != 1)
             lines.Add(("", g.MutationRateFactor == 0
@@ -671,7 +705,7 @@ internal static class Emitter
 
     private static string NestedWhere(PlacedNested n) => $"bytes {n.Range}";
 
-    private static void EmitNestedDocs(CodeWriter w, PlacedNested n, int geneCount)
+    private static void EmitNestedDocs(CodeWriter w, PlacedNested n, string defaultRate)
     {
         var g = n.Nested;
         string child = ShortName(g.Struct?.Type ?? g.ChildType);
@@ -686,7 +720,7 @@ internal static class Emitter
         if (g.MutationRateFactor != 1)
             lines.Add(("", g.MutationRateFactor == 0
                 ? "MutationRateFactor = 0: never mutated (crossover still applies)"
-                : $"MutationRateFactor = {Number(g.MutationRateFactor)}: {child} is mutated with rate min(1, mutation rate × {Number(g.MutationRateFactor)}) (default 1 / {geneCount})"));
+                : $"MutationRateFactor = {Number(g.MutationRateFactor)}: {child} is mutated with rate min(1, mutation rate × {Number(g.MutationRateFactor)}) (default {defaultRate})"));
         if (g.Struct is { } item)
             for (int i = 0; i < item.Fields.Length; i++)
             {

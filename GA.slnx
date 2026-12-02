@@ -2,6 +2,7 @@
   <Project Path="GA/GA.csproj" />
   <Project Path="GA.Benchmarks/GA.Benchmarks.csproj" />
   <Project Path="GA.Generators/GA.Generators.csproj" />
+  <Project Path="GA.Playground/GA.Playground.csproj" />
   <Project Path="GA.Samples/GA.Samples.csproj" />
   <Project Path="GA.Tests/GA.Tests.csproj" />
 </Solution>

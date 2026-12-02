@@ -47,12 +47,14 @@ For problems with no data, put `[Fitness]` directly on the genome and use
 | `GA` | Runtime: attributes, `IGenome<T>` / `IProblem<T>`, operators, `Rng`, `GeneticAlgorithm<T>` |
 | `GA.Generators` | Incremental source generator (netstandard2.0), shipped inside the GA package |
 | `GA.Samples` | Point spreading, Rastrigin, curve fitting, plus constraint and repair samples: backpack (all three; a greedy starting pack via `[Initialize]`), tin can (`[Constraint]` only), team split (`[Repair]` with an `Rng`), a travelling salesman problem on a circle with a known optimum (`[PermutationGene]`), and a car made of an engine and four wheels with known targets (nested genomes). Generated code lands in `obj/.../generated` |
+| `GA.Playground` | Interactive desktop samples (Avalonia): evolving images, travelling salesman, smart rockets, function landscape |
 | `GA.Tests` | Generator diagnostics, bit operators, engine determinism and correctness |
 | `GA.Benchmarks` | BenchmarkDotNet: a whole generation (`EngineBenchmarks`), and each operator, record copies and evaluation on their own (`OperatorBenchmarks`) |
 
 ```sh
 dotnet test
 dotnet run -c Release --project GA.Samples
+dotnet run -c Release --project GA.Playground
 dotnet run -c Release --project GA.Benchmarks -- --filter '*'                      # all benchmarks
 dotnet run -c Release --project GA.Benchmarks -- --filter '*OperatorBenchmarks*'   # one class
 ```
@@ -283,15 +285,15 @@ from its complexity:
 
 Nested genomes add their children's D and U, times each `Length`. A permutation gene of n items is n decision variables (D) but exactly **one** mutable unit (U): a mutation
 rearranges it at most once per child. A real or integer `Span` gene with a sequence mutation (below) counts the same
-way: its scalars are in D, and the whole gene is one unit. The default mutation rate 1 / U then means one
-rearrangement per child on average.
+way: its scalars are in D, and the whole gene is one unit. With few units, 1 / U would rearrange nearly every child, so
+the default mutation rate of a genome with such a gene is capped at 0.2. On a 200-city tour that is 60% better than 1.
 
 | Option | Recommended value |
 |---|---|
 | `PopulationSize` | 10 × D, rounded up to 10, clamped to [50, 1000] |
 | `EliteCount` | 1% of the population, at least 1 |
 | `Selection` | `Selection.Tournament(size)`: size 2 below 200 individuals, 3 from 200 up |
-| `MutationRate` | 1 / U (one mutated unit per child on average) |
+| `MutationRate` | 1 / U (one mutated unit per child on average); at most 0.2 with a permutation or sequence-mutated gene |
 | `CrossoverRate` | 0.9 |
 | `MaxGenerations` | 50 × D, rounded up to 100, clamped to [200, 5000] |
 
@@ -418,6 +420,18 @@ StopReason reason = ga.Run(stop: g => g.BestFitness < 1e-3, cts.Token);
 `StagnantGenerations` counts the generations since `Best` last improved (by any amount), so a run can give up when it
 is stuck: `ga.Run(stop: g => g.StagnantGenerations >= 200)`. `MaxGenerations` and `MaxDuration` still apply.
 
+Two events let you follow a run, for example to draw it. Both are raised at the end of `Step`, on the thread that called
+`Step` or `Run`:
+
+```csharp
+ga.BestImproved += g => Console.WriteLine($"{g.Generation}: {g.BestFitness}");   // only when Best improved
+ga.GenerationCompleted += g => chart.Add(g.GetFitness(g.BestIndex));             // every generation, after BestImproved
+```
+
+The engine waits for the handlers, and their time doesn't count towards `Elapsed`. A slow visualization should copy what it
+needs and draw on another thread; `GA.Playground` does that. `BestImproved` isn't raised for the initial population, which is
+evaluated in the constructor. To stop from a handler, cancel the token given to `Run`.
+
 Genes written through a view (`ga[i]`) between steps are not re-scored, so that individual's stored fitness
 goes stale. The best-ever copy is not affected by such writes.
 
@@ -450,11 +464,44 @@ sealed record RandomSelection : ISelection, IParentSelector
 it again. With a deterministic fitness this never changes results. It pays off for expensive fitness (tens of microseconds
 and up) and costs a few percent for cheap fitness, so it is off by default. Don't use it with a random fitness.
 
+`MutateDuplicates = true` mutates a child again when it has exactly the same genes as another individual of the new
+generation, before it is evaluated. Use it for genomes that converge to copies: permutations, small integer ranges, bits.
+In 20 runs each with 1000 generations it was better on a 60-city TSP (17 better, 3 worse), a quadratic assignment problem
+(14 / 6) and a 100-item knapsack (10 / 3), and worse on the real-valued Rastrigin function (3 / 17), so it is off by
+default. With cheap fitness a generation takes up to about 15% longer. Duplicates can remain when the mutation rate is tiny
+or there are fewer distinct genomes than individuals. The elite and the initial population are never changed.
+
 Elitism is independent of the method: the `EliteCount` best are always copied over unchanged. With constraints,
 the wheel methods never give an infeasible genome a larger slice than a feasible one.
 
 Every individual gets its own `Rng(seed, generation, index)`, with a separate stream for repair, so
 a run with the same seed is identical whether it runs in parallel or sequentially.
+
+### Checkpoints
+A run can be saved and continued later, also in another process:
+
+```csharp
+ga.Run(stop: g => { if (g.Generation % 100 == 0) g.SaveCheckpoint("run.ga"); return false; });
+
+var ga = GeneticAlgorithm.Resume(problem, "run.ga", o => o with { Seed = 1 });   // the same options as before
+ga.Run(Math.Max(0, ga.Options.MaxGenerations - ga.Generation));                  // Run() would do MaxGenerations more
+
+CheckpointInfo info = CheckpointInfo.Read("run.ga");   // only the metadata: no genome or problem needed
+Console.WriteLine($"{info.GenomeType}, generation {info.Generation}, best {info.BestFitness}, saved {info.SavedAt:u}");
+```
+
+With the same options and problem data, a resumed run is **exactly** the run that would have happened without the
+interruption. Both methods also take a `Stream`, and genomes with their own `[Fitness]` need no problem:
+`GeneticAlgorithm.Resume<MyGenome>("run.ga")`.
+
+- **The file** is binary: a metadata header (format version, genome, layout hash, population size, goal, seed, generation,
+  best fitness, elapsed time, save time), then the best record, scores, violations and records as they are in memory, then a
+  checksum. A save to a path goes to `run.ga.tmp` first and is then renamed, so a crash never harms the previous checkpoint.
+- **Not in the file:** options, problem data, and the state of custom selectors or rates. Saved scores are not computed again,
+  so don't resume with other data. Options may be changed, except `PopulationSize`. Without a `Seed` the saved one is used.
+- **Changed genomes are rejected** (`InvalidDataException`) when a gene's name, type, order, domain or encoding differs;
+  operators may change. So are damaged files. Hand-written genomes only compare the record size unless they implement `LayoutHash`.
+- `Elapsed` continues, so a used-up `MaxDuration` must be raised to go on.
 
 ## Diagnostics
 

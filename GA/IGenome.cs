@@ -21,6 +21,13 @@ public interface IGenome<TSelf>
     static abstract int GeneCount { get; }
 
     /// <summary>
+    /// Changes whenever saved records would be read differently: a gene's name, type, position, domain or encoding. Checkpoints
+    /// store it, so one of an older version of the genome is rejected. Operators are not part of it. 0 = only <see cref="RecordSize"/> is compared.
+    /// </summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    static virtual ulong LayoutHash => 0;
+
+    /// <summary>
     /// GA parameters the generator derived from this genome's complexity (number of decision
     /// variables and mutable units). See the generated remarks for how each value was chosen.
     /// </summary>

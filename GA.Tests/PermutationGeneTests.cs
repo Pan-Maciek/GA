@@ -609,6 +609,11 @@ public class PermutationGeneTests
         Assert.Equal(6, PermOx.GeneCount);
         Assert.Equal(1000, PermOx.RecommendedOptions.PopulationSize);
         Assert.Equal(new FixedRate(1f / 6), PermOx.RecommendedOptions.MutationRate);
+
+        // 1 / U = 1 is capped at 0.2, also for options that don't set a rate.
+        Assert.Equal(1, TestTour.GeneCount);
+        Assert.Equal(new FixedRate(0.2f), TestTour.RecommendedOptions.MutationRate);
+        Assert.Equal(0.2f, new GeneticAlgorithm<TestTour>(new TestTsp(TestTour.Cities, 1), new GaOptions { PopulationSize = 10 }).MutationRate);
         Assert.Equal(5000, PermOx.RecommendedOptions.MaxGenerations); // 50 x 1316, capped
     }
 

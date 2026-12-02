@@ -56,6 +56,9 @@ public sealed unsafe class PopulationStorage
     /// <summary>All bytes of individual <paramref name="i"/>'s record.</summary>
     public Span<byte> RecordBytes(int i) => new(Unsafe.AsPointer(ref Record(i)), _recordSize);
 
+    /// <summary>The records of all individuals.</summary>
+    internal Span<byte> AllBytes => new(_base, _recordSize * Size);
+
     /// <summary>Creates a genome view over individual <paramref name="i"/>. Nothing is copied.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public TGenome View<TGenome>(int i)

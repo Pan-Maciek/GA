@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 
@@ -10,7 +11,7 @@ public sealed record GaOptions
 
     /// <summary>
     /// Per-scalar (or per-bit) mutation probability in [0, 1]. One of the rates in <see cref="Rate"/>
-    /// (fixed or changing during the run) or a custom <see cref="IRate"/>. Defaults to 1 / gene count.
+    /// (fixed or changing during the run) or a custom <see cref="IRate"/>. Defaults to the genome's recommended rate.
     /// </summary>
     public IRate? MutationRate { get; init; }
 
@@ -27,6 +28,15 @@ public sealed record GaOptions
     /// evaluating the same genes twice can give different results: a random fitness, or data that changes during the run.
     /// </summary>
     public bool SkipUnchangedChildren { get; init; }
+
+    /// <summary>
+    /// When true, a child with exactly the same genes as another individual of the new generation is mutated again (and
+    /// repaired) before it is evaluated. Default false. Keeps diversity up and saves evaluations that would tell nothing new
+    /// in genomes that converge to copies: permutations, small integer ranges, bits. Leave it off for real genes, which rarely have duplicates. Best effort:
+    /// duplicates can remain when the mutation rate is tiny or 0, or when there are fewer distinct genomes than individuals.
+    /// The initial population and the elite are never changed.
+    /// </summary>
+    public bool MutateDuplicates { get; init; }
 
     /// <summary>How parents are chosen: one of the methods in <see cref="GA.Selection"/> or a custom <see cref="ISelection"/>.</summary>
     public ISelection Selection { get; init; } = new TournamentSelection();
@@ -67,6 +77,45 @@ public static class GeneticAlgorithm
     public static GeneticAlgorithm<TGenome> Create<TGenome>(Func<GaOptions, GaOptions> configure)
         where TGenome : ISelfEvaluatingGenome<TGenome>, allows ref struct
         => new(TGenome.DefaultProblem, configure);
+
+    /// <summary>
+    /// Continues a run saved with <see cref="GeneticAlgorithm{TGenome}.SaveCheckpoint(string)"/>. The options are not part of
+    /// a checkpoint: pass the same <paramref name="configure"/> as for the original run to get exactly the run that would
+    /// have happened without the interruption. See <see cref="Resume{TGenome}(IProblem{TGenome}, Stream, Func{GaOptions, GaOptions})"/>.
+    /// </summary>
+    public static GeneticAlgorithm<TGenome> Resume<TGenome>(IProblem<TGenome> problem, string path, Func<GaOptions, GaOptions>? configure = null)
+        where TGenome : IGenome<TGenome>, allows ref struct
+    {
+        using var file = File.OpenRead(path);
+        return Resume(problem, file, configure);
+    }
+
+    /// <summary>Continues a run saved with <see cref="GeneticAlgorithm{TGenome}.SaveCheckpoint(Stream)"/>.</summary>
+    /// <param name="problem">Must hold the same data as in the original run: the saved scores are not computed again.</param>
+    /// <param name="checkpoint">Read from its current position up to the end of the checkpoint.</param>
+    /// <param name="configure">
+    /// Adjusts the problem's default options. <see cref="GaOptions.PopulationSize"/> must be the saved one; everything else may
+    /// differ. Without a <see cref="GaOptions.Seed"/> the saved seed is used.
+    /// </param>
+    /// <exception cref="InvalidDataException">Not a checkpoint, damaged, or of a different genome, goal or population size.</exception>
+    public static GeneticAlgorithm<TGenome> Resume<TGenome>(IProblem<TGenome> problem, Stream checkpoint, Func<GaOptions, GaOptions>? configure = null)
+        where TGenome : IGenome<TGenome>, allows ref struct
+    {
+        ArgumentNullException.ThrowIfNull(problem);
+        ArgumentNullException.ThrowIfNull(checkpoint);
+        var options = configure is null ? null : GeneticAlgorithm<TGenome>.Configure(problem, configure);
+        return new GeneticAlgorithm<TGenome>(problem, options, new CheckpointReader(checkpoint));
+    }
+
+    /// <summary>Continues the run of a genome that declares its own [Fitness] method.</summary>
+    public static GeneticAlgorithm<TGenome> Resume<TGenome>(string path, Func<GaOptions, GaOptions>? configure = null)
+        where TGenome : ISelfEvaluatingGenome<TGenome>, allows ref struct
+        => Resume(TGenome.DefaultProblem, path, configure);
+
+    /// <summary>Continues the run of a genome that declares its own [Fitness] method.</summary>
+    public static GeneticAlgorithm<TGenome> Resume<TGenome>(Stream checkpoint, Func<GaOptions, GaOptions>? configure = null)
+        where TGenome : ISelfEvaluatingGenome<TGenome>, allows ref struct
+        => Resume(TGenome.DefaultProblem, checkpoint, configure);
 }
 
 /// <summary>
@@ -77,7 +126,7 @@ public static class GeneticAlgorithm
 /// The engine is generic only over the genome (a value type, so the JIT specialises everything
 /// that touches genes). The problem is called through <see cref="IProblem{TGenome}"/> once per chunk.
 /// </remarks>
-public class GeneticAlgorithm<TGenome>
+public partial class GeneticAlgorithm<TGenome>
     where TGenome : IGenome<TGenome>, allows ref struct
 {
     private const int GroupedChunkSize = 16;      // cheap individuals are never handed out in smaller chunks
@@ -115,13 +164,23 @@ public class GeneticAlgorithm<TGenome>
     private long _elapsedTicks;
     private double _ticksPerIndividual;             // thread time per individual in the last generation; only steers the chunk size
 
+    // Only used with MutateDuplicates, which breeds and evaluates in separate passes.
+    private const int DuplicateRounds = 3;          // how often the new generation is searched for duplicates
+    private const int MutationsPerRound = 16;       // a mutation may change nothing, so it is repeated up to this often
+    private readonly Action<int, int> _evaluateRange, _mutateDuplicatesRange;
+    private readonly ulong[] _hashes;               // of each record in _next; empty when duplicates are allowed
+    private readonly int[] _duplicateOf;            // an earlier individual with the same genes, or -1
+    private readonly int[] _hashTable;              // open addressing: index + 1, 0 = free
+    private int _duplicateRound;
+    private double _breedTicks, _duplicateTicks;    // like _ticksPerIndividual, for the other two passes
+
     /// <summary>Adjusts the problem's default options, e.g. <c>o =&gt; o with { Seed = 1 }</c>.</summary>
     public GeneticAlgorithm(IProblem<TGenome> problem, Func<GaOptions, GaOptions> configure)
         : this(problem, Configure(problem, configure))
     {
     }
 
-    private static GaOptions Configure(IProblem<TGenome> problem, Func<GaOptions, GaOptions> configure)
+    internal static GaOptions Configure(IProblem<TGenome> problem, Func<GaOptions, GaOptions> configure)
     {
         ArgumentNullException.ThrowIfNull(problem);
         ArgumentNullException.ThrowIfNull(configure);
@@ -132,6 +191,12 @@ public class GeneticAlgorithm<TGenome>
     /// <param name="problem">Scores the genomes.</param>
     /// <param name="options">GA parameters; when null, <see cref="IProblem{TGenome}.CreateOptions"/> supplies them.</param>
     public GeneticAlgorithm(IProblem<TGenome> problem, GaOptions? options = null)
+        : this(problem, options, checkpoint: null)
+    {
+    }
+
+    /// <summary>Continues from <paramref name="checkpoint"/> when there is one, otherwise creates an initial population.</summary>
+    internal GeneticAlgorithm(IProblem<TGenome> problem, GaOptions? options, CheckpointReader? checkpoint)
     {
         ArgumentNullException.ThrowIfNull(problem);
         Options = options ?? problem.CreateOptions();
@@ -150,8 +215,9 @@ public class GeneticAlgorithm<TGenome>
         _problem = problem;
         _minimize = problem.Goal == Goal.Minimize;
         _constrained = problem.HasConstraints;
-        _seed = Options.Seed ?? (ulong)Random.Shared.NextInt64();
-        _rate = Options.MutationRate ?? Rate.Fixed(1f / Math.Max(1, TGenome.GeneCount));
+        if (checkpoint is not null) CheckCompatible(checkpoint.Info);
+        _seed = Options.Seed ?? checkpoint?.Info.Seed ?? (ulong)Random.Shared.NextInt64();
+        _rate = Options.MutationRate ?? TGenome.RecommendedOptions.MutationRate ?? Rate.Fixed(1f / Math.Max(1, TGenome.GeneCount));
         _mutationRate = float.NaN; // differs from every valid rate
         UpdateMutationRate();
         _elite = new int[Options.EliteCount];
@@ -170,14 +236,24 @@ public class GeneticAlgorithm<TGenome>
             ?? throw new ArgumentException("CreateSelector returned null.", nameof(GaOptions.Selection));
         _initRange = InitRange;
         _breedRange = BreedRange;
+        _evaluateRange = EvaluateChildren;
+        _mutateDuplicatesRange = MutateDuplicatesRange;
+        _hashes = Options.MutateDuplicates ? new ulong[n] : [];
+        _duplicateOf = Options.MutateDuplicates ? new int[n] : [];
+        _hashTable = Options.MutateDuplicates ? new int[BitOperations.RoundUpToPowerOf2((uint)n * 2)] : [];
         int effectiveDegree = Options.Parallel
             ? Math.Min(Options.MaxDegreeOfParallelism ?? Environment.ProcessorCount, Environment.ProcessorCount)
             : 1;
         if (effectiveDegree > 1)
             _runner = new ParallelChunkRunner(effectiveDegree - 1);
 
+        if (checkpoint is not null)
+        {
+            Restore(checkpoint);
+            return;
+        }
         long start = Stopwatch.GetTimestamp();
-        ForRange(0, n, _initRange);
+        ForRange(0, n, _initRange, ref _ticksPerIndividual);
         UpdateBest();
         _elapsedTicks = Stopwatch.GetElapsedTime(start).Ticks;
     }
@@ -230,6 +306,24 @@ public class GeneticAlgorithm<TGenome>
     /// new best after an improvement. Use <see cref="SnapshotBest"/> for a copy that never changes.
     /// </summary>
     public TGenome Best => _bestStore.View<TGenome>(0);
+
+    /// <summary>
+    /// Raised at the end of every <see cref="Step"/> (so for each generation of a <c>Run</c>), on the thread that called it,
+    /// after <see cref="BestImproved"/>. The population is complete and nothing else touches it, so the handler may read
+    /// everything, but the engine waits for it: copy what a visualization needs and draw it elsewhere.
+    /// </summary>
+    /// <remarks>
+    /// Time spent in handlers does not count towards <see cref="Elapsed"/>. An exception leaves <see cref="Step"/>; the
+    /// generation is finished by then, so the run can be continued. Handlers must not call <see cref="Step"/> or <c>Run</c>.
+    /// To stop from a handler, cancel the token given to <c>Run</c>.
+    /// </remarks>
+    public event Action<GeneticAlgorithm<TGenome>>? GenerationCompleted;
+
+    /// <summary>
+    /// Raised like <see cref="GenerationCompleted"/>, but only after generations that improved <see cref="Best"/>. Not raised
+    /// for the initial population: it is evaluated in the constructor, so read <see cref="Best"/> when subscribing.
+    /// </summary>
+    public event Action<GeneticAlgorithm<TGenome>>? BestImproved;
 
     /// <summary>Copies <see cref="Best"/> into a <see cref="Solution{TGenome}"/> that never changes afterwards. Allocates.</summary>
     public Solution<TGenome> SnapshotBest()
@@ -327,7 +421,16 @@ public class GeneticAlgorithm<TGenome>
         // Children use indices below PopulationSize of this stream, so the last index is free.
         var rng = new Rng(_seed, (ulong)Generation, ulong.MaxValue);
         _selector.Prepare(CreateSelectionContext(), ref rng);
-        ForRange(elite, PopulationSize, _breedRange);
+        if (_hashes.Length == 0)
+        {
+            ForRange(elite, PopulationSize, _breedRange, ref _ticksPerIndividual);
+        }
+        else
+        {
+            ForRange(elite, PopulationSize, _breedRange, ref _breedTicks);
+            MutateDuplicates();
+            ForRange(elite, PopulationSize, _evaluateRange, ref _ticksPerIndividual);
+        }
 
         (_current, _next) = (_next, _current);
         (_scores, _nextScores) = (_nextScores, _scores);
@@ -335,6 +438,9 @@ public class GeneticAlgorithm<TGenome>
         Generation++;
         UpdateBest();
         _elapsedTicks += Stopwatch.GetElapsedTime(start).Ticks;
+
+        if (_bestGeneration == Generation) BestImproved?.Invoke(this);
+        GenerationCompleted?.Invoke(this);
     }
 
     /// <summary>Asks for the rate of the generation about to be bred; the skip sampler is only rebuilt when it changes.</summary>
@@ -395,7 +501,18 @@ public class GeneticAlgorithm<TGenome>
         }
         // Repair and evaluate the chunk while it is still hot in cache.
         _problem.Repair(_next, start, end, _seed, RepairStream(Generation + 1));
-        if (!skipUnchanged)
+        if (_hashes.Length == 0)
+        {
+            EvaluateChildren(start, end);
+            return;
+        }
+        for (int i = start; i < end; i++) _hashes[i] = RecordHash.Compute(_next.RecordBytes(i));
+    }
+
+    /// <summary>Scores bred and repaired children, except unchanged ones when those are skipped.</summary>
+    private void EvaluateChildren(int start, int end)
+    {
+        if (_parentA.Length == 0)
         {
             EvaluateNext(start, end);
             return;
@@ -412,6 +529,53 @@ public class GeneticAlgorithm<TGenome>
             from = i + 1;
         }
         EvaluateNext(from, end);
+    }
+
+    /// <summary>Mutates children that equal an earlier individual of the new generation until they differ, in a few rounds.</summary>
+    private void MutateDuplicates()
+    {
+        if (_mutationRate == 0) return;
+        for (int i = 0; i < _elite.Length; i++) _hashes[i] = RecordHash.Compute(_next.RecordBytes(i));
+        for (_duplicateRound = 0; _duplicateRound < DuplicateRounds && FindDuplicates(); _duplicateRound++)
+            ForRange(_elite.Length, PopulationSize, _mutateDuplicatesRange, ref _duplicateTicks);
+    }
+
+    /// <summary>Fills <see cref="_duplicateOf"/>. Serial and in index order, so the result does not depend on threads.</summary>
+    private bool FindDuplicates()
+    {
+        Array.Clear(_hashTable);
+        int mask = _hashTable.Length - 1;
+        bool found = false;
+        for (int i = 0; i < _hashes.Length; i++)
+        {
+            int slot = (int)_hashes[i] & mask, same = -1;
+            for (; _hashTable[slot] != 0; slot = (slot + 1) & mask)
+            {
+                int other = _hashTable[slot] - 1;
+                if (_hashes[other] != _hashes[i] || !_next.RecordBytes(other).SequenceEqual(_next.RecordBytes(i))) continue;
+                same = other;
+                break;
+            }
+            _duplicateOf[i] = same;
+            if (same < 0) _hashTable[slot] = i + 1;
+            else found |= i >= _elite.Length;
+        }
+        return found;
+    }
+
+    private void MutateDuplicatesRange(int start, int end)
+    {
+        ulong stream = DuplicateStream(Generation, _duplicateRound);
+        for (int i = start; i < end; i++)
+        {
+            int same = _duplicateOf[i]; // not a duplicate itself, so no thread writes it
+            if (same < 0) continue;
+            var rng = new Rng(_seed, stream, (ulong)i);
+            for (int k = 0; k < MutationsPerRound && _next.RecordBytes(i).SequenceEqual(_next.RecordBytes(same)); k++)
+                TGenome.Mutate(_next.View<TGenome>(i), _mutationSkip, ref rng);
+            _problem.Repair(_next, i, i + 1, _seed, stream + 1);
+            _hashes[i] = RecordHash.Compute(_next.RecordBytes(i));
+        }
     }
 
     private void EvaluateNext(int start, int end)
@@ -435,6 +599,9 @@ public class GeneticAlgorithm<TGenome>
 
     /// <summary>Rng stream for <c>[Initialize]</c>: 2^63 is above the breeding streams (generations, below 2^31) and below the repair streams (ulong.MaxValue - 1 - generation) and initialisation (ulong.MaxValue).</summary>
     private const ulong InitializeStream = 1UL << 63;
+
+    /// <summary>Rng stream for mutating duplicates, and the one after it for repairing them: from 2^62 up, clear of all other streams.</summary>
+    private static ulong DuplicateStream(int generation, int round) => (1UL << 62) + (ulong)generation * (2 * DuplicateRounds) + (ulong)round * 2;
 
     private SelectionContext CreateSelectionContext() => new(_scores, _violations, _elite, _constrained, Generation);
 
@@ -471,7 +638,7 @@ public class GeneticAlgorithm<TGenome>
         (_bestScore, _bestViolation, _hasBest, _bestGeneration) = (score, violation, true, Generation);
     }
 
-    private void ForRange(int start, int end, Action<int, int> body)
+    private void ForRange(int start, int end, Action<int, int> body, ref double ticksPerIndividual)
     {
         int count = end - start;
         if (count <= 0) return;
@@ -480,10 +647,10 @@ public class GeneticAlgorithm<TGenome>
             body(start, end);
             return;
         }
-        int chunkSize = ChunkSize(count, _runner.Degree, _ticksPerIndividual);
+        int chunkSize = ChunkSize(count, _runner.Degree, ticksPerIndividual);
         // A single chunk runs on this thread only.
         long busy = _runner.Run(start, end, chunkSize, body);
-        _ticksPerIndividual = Math.Max((double)busy / count, double.Epsilon);
+        ticksPerIndividual = Math.Max((double)busy / count, double.Epsilon);
     }
 
     /// <summary>
