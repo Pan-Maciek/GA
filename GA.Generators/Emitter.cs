@@ -82,15 +82,19 @@ internal static class Emitter
 
         // ---- storage ----------------------------------------------------------------------
         // The record layout lives only in Layout.cs: the bit block, one block per gene, then the nested genomes.
-        w.Line("// This individual's record in the population buffer: every gene lives at a fixed byte offset from here.");
-        w.Line("private readonly ref byte __data;");
-        w.Line();
-        w.Line($"private {model.Name}(ref byte data) => this.__data = ref data;");
+        w.Block($$"""
+            // This individual's record in the population buffer: every gene lives at a fixed byte offset from here.
+            private readonly ref byte __data;
+
+            private {{model.Name}}(ref byte data) => this.__data = ref data;
+            """);
         if (bitCount > 0)
         {
-            w.Line();
-            w.Line($"// Bit block: {Plural(bitCount, "bit")}, bytes [0, {8 * words}) of the record.");
-            w.Line($"private readonly global::System.Span<ulong> __bits => {MemoryMarshal}.CreateSpan(ref {Unsafe}.As<byte, ulong>(ref this.__data), {words});");
+            w.Block($$"""
+
+                // Bit block: {{Plural(bitCount, "bit")}}, bytes [0, {{8 * words}}) of the record.
+                private readonly global::System.Span<ulong> __bits => {{MemoryMarshal}}.CreateSpan(ref {{Unsafe}}.As<byte, ulong>(ref this.__data), {{words}});
+                """);
         }
         if (placed.Any(p => !p.InBits || p.Gene.Shape == GeneShape.BitSet) || nested.Any(n => n.Nested.Struct is not null))
             EmitReferenceHelpers(w);
@@ -175,17 +179,18 @@ internal static class Emitter
 
             EmitRecommendedOptions(w, heuristic, nested);
 
-            w.Line();
-            w.Line("/// <summary>Creates a view over one individual's record in the population buffer. Nothing is copied.</summary>");
-            w.Line(Never);
-            w.Line($"public static {model.Name} Create(ref byte record) => new {model.Name}(ref record);");
+            w.Block($$"""
 
-            w.Line();
-            w.Line($"/// <summary>Copies every gene to <paramref name=\"destination\"/>{(nested.Count > 0 ? ", including those of nested genomes" : "")}.</summary>");
-            w.Line($"public readonly void CopyTo({model.Name} destination)");
-            w.Line($"    => {MemoryMarshal}.CreateReadOnlySpan(ref this.__data, RecordSize).CopyTo({MemoryMarshal}.CreateSpan(ref destination.__data, RecordSize));");
-            w.Line();
-            w.Line($"static void global::GA.IGenome<{model.Name}>.Copy({model.Name} source, {model.Name} destination) => source.CopyTo(destination);");
+                /// <summary>Creates a view over one individual's record in the population buffer. Nothing is copied.</summary>
+                {{Never}}
+                public static {{model.Name}} Create(ref byte record) => new {{model.Name}}(ref record);
+
+                /// <summary>Copies every gene to <paramref name="destination"/>{{(nested.Count > 0 ? ", including those of nested genomes" : "")}}.</summary>
+                public readonly void CopyTo({{model.Name}} destination)
+                    => {{MemoryMarshal}}.CreateReadOnlySpan(ref this.__data, RecordSize).CopyTo({{MemoryMarshal}}.CreateSpan(ref destination.__data, RecordSize));
+
+                static void global::GA.IGenome<{{model.Name}}>.Copy({{model.Name}} source, {{model.Name}} destination) => source.CopyTo(destination);
+                """);
 
             EmitRandomize(w, model.Name, placed, nested);
             EmitMutate(w, model.Name, placed, nested);
@@ -194,13 +199,15 @@ internal static class Emitter
             if (model.Fitness is { } fitness)
             {
                 string signature = $"{fitness.MethodName}()";
-                w.Line();
-                w.Line($"/// <summary>Problem that scores this genome with its own <c>{signature}</c> method.</summary>");
-                w.Line($"/// <remarks>Used by <c>GeneticAlgorithm.Create&lt;{model.Name}&gt;()</c>. For problems that need data, use a <c>[Problem]</c> class instead.</remarks>");
-                w.Line($"public static global::GA.IProblem<{model.Name}> DefaultProblem => DefaultProblemImpl.Instance;");
-                w.Line();
-                w.Line($"/// <summary>Wraps <c>{signature}</c> as a <see cref=\"global::GA.IProblem{{TGenome}}\"/>.</summary>");
-                w.Line("private sealed class DefaultProblemImpl : global::GA.IProblem<" + model.Name + ">");
+                w.Block($$"""
+
+                    /// <summary>Problem that scores this genome with its own <c>{{signature}}</c> method.</summary>
+                    /// <remarks>Used by <c>GeneticAlgorithm.Create&lt;{{model.Name}}&gt;()</c>. For problems that need data, use a <c>[Problem]</c> class instead.</remarks>
+                    public static global::GA.IProblem<{{model.Name}}> DefaultProblem => DefaultProblemImpl.Instance;
+
+                    /// <summary>Wraps <c>{{signature}}</c> as a <see cref="global::GA.IProblem{TGenome}"/>.</summary>
+                    private sealed class DefaultProblemImpl : global::GA.IProblem<{{model.Name}}>
+                    """);
                 w.Open();
                 w.Line("public static readonly DefaultProblemImpl Instance = new();");
                 w.Line();
@@ -210,9 +217,11 @@ internal static class Emitter
             }
             else if (model.SelfEvaluating)
             {
-                w.Line();
-                w.Line("/// <remarks>The genome's <c>[Fitness]</c> method is invalid (see the GA diagnostics); this property throws.</remarks>");
-                w.Line($"public static global::GA.IProblem<{model.Name}> DefaultProblem => throw null!;");
+                w.Block($$"""
+
+                    /// <remarks>The genome's <c>[Fitness]</c> method is invalid (see the GA diagnostics); this property throws.</remarks>
+                    public static global::GA.IProblem<{{model.Name}}> DefaultProblem => throw null!;
+                    """);
             }
 
             EmitOperatorTrampolines(w, placed);
@@ -227,23 +236,27 @@ internal static class Emitter
 
     private static void EmitReferenceHelpers(CodeWriter w)
     {
-        w.Line();
-        w.Line("// The offsets are constants, so after inlining an access is a single load or store.");
-        w.Line(AggressiveInlining);
-        w.Line("private readonly ref T __Ref<T>(int byteOffset) where T : unmanaged");
-        w.Line($"    => ref {Unsafe}.As<byte, T>(ref {Unsafe}.Add(ref this.__data, byteOffset));");
-        w.Line();
-        w.Line(AggressiveInlining);
-        w.Line("private readonly global::System.Span<T> __Span<T>(int byteOffset, int length) where T : unmanaged");
-        w.Line($"    => {MemoryMarshal}.CreateSpan(ref this.__Ref<T>(byteOffset), length);");
+        w.Block($$"""
+
+            // The offsets are constants, so after inlining an access is a single load or store.
+            {{AggressiveInlining}}
+            private readonly ref T __Ref<T>(int byteOffset) where T : unmanaged
+                => ref {{Unsafe}}.As<byte, T>(ref {{Unsafe}}.Add(ref this.__data, byteOffset));
+
+            {{AggressiveInlining}}
+            private readonly global::System.Span<T> __Span<T>(int byteOffset, int length) where T : unmanaged
+                => {{MemoryMarshal}}.CreateSpan(ref this.__Ref<T>(byteOffset), length);
+            """);
     }
 
     private static void EmitRandomize(CodeWriter w, string name, List<Placed> placed, List<PlacedNested> nested)
     {
-        w.Line();
-        w.Line("/// <summary>Initialises every gene with uniform random values from its domain.</summary>");
-        w.Line(Never);
-        w.Line($"public static void Randomize({name} genome, ref global::GA.Rng rng)");
+        w.Block($$"""
+
+            /// <summary>Initialises every gene with uniform random values from its domain.</summary>
+            {{Never}}
+            public static void Randomize({{name}} genome, ref global::GA.Rng rng)
+            """);
         w.Open();
         foreach (var p in placed)
         {
@@ -262,10 +275,12 @@ internal static class Emitter
 
     private static void EmitCrossover(CodeWriter w, string name, List<Placed> placed, List<PlacedNested> nested)
     {
-        w.Line();
-        w.Line("/// <summary>Writes a child of <paramref name=\"a\"/> and <paramref name=\"b\"/> into <paramref name=\"child\"/>, gene by gene.</summary>");
-        w.Line(Never);
-        w.Line($"public static void Crossover({name} a, {name} b, {name} child, ref global::GA.Rng rng)");
+        w.Block($$"""
+
+            /// <summary>Writes a child of <paramref name="a"/> and <paramref name="b"/> into <paramref name="child"/>, gene by gene.</summary>
+            {{Never}}
+            public static void Crossover({{name}} a, {{name}} b, {{name}} child, ref global::GA.Rng rng)
+            """);
         w.Open();
         foreach (var p in placed)
         {
@@ -287,16 +302,20 @@ internal static class Emitter
         string name = n.Nested.ChildType;
         var fields = item.Fields.Select((f, i) => new Placed(f, item.Offsets[i])).ToList();
         var none = new List<PlacedNested>();
-        w.Line();
-        w.Line($"/// <summary>Breeds one {Xml(ShortName(item.Type))} of {n.Nested.Name} field by field.</summary>");
-        w.Line($"private readonly ref struct {name}");
+        w.Block($$"""
+
+            /// <summary>Breeds one {{Xml(ShortName(item.Type))}} of {{n.Nested.Name}} field by field.</summary>
+            private readonly ref struct {{name}}
+            """);
         w.Open();
-        w.Line("private readonly ref byte __data;");
-        w.Line();
-        w.Line($"private {name}(ref byte data) => this.__data = ref data;");
-        w.Line();
-        w.Line(AggressiveInlining);
-        w.Line($"public static {name} Create(ref byte item) => new {name}(ref item);");
+        w.Block($$"""
+            private readonly ref byte __data;
+
+            private {{name}}(ref byte data) => this.__data = ref data;
+
+            {{AggressiveInlining}}
+            public static {{name}} Create(ref byte item) => new {{name}}(ref item);
+            """);
         EmitReferenceHelpers(w);
         foreach (var f in fields.Where(f => f.Gene.Kind == GeneKind.EnumSpan)) EmitMembers(w, f);
         EmitRandomize(w, name, fields, none);
@@ -309,10 +328,12 @@ internal static class Emitter
     /// <summary>The file header, then the namespace and containing types the generated type is nested in.</summary>
     private static void OpenFile(CodeWriter w, string? ns, EquatableArray<ContainingTypeModel> containingTypes)
     {
-        w.Line("// <auto-generated/>");
-        w.Line("#nullable enable");
-        w.Line("#pragma warning disable CS1591");
-        w.Line();
+        w.Block("""
+            // <auto-generated/>
+            #nullable enable
+            #pragma warning disable CS1591
+
+            """);
         if (ns is not null)
         {
             w.Line($"namespace {ns}");
@@ -351,11 +372,13 @@ internal static class Emitter
             if (model.Initializers.FirstOrDefault(r => r.GenomeType == f.GenomeType) is { } init)
                 w.Line($"//   {"",-24}   initial population seeded by {init.MethodName}()");
         }
-        w.Line("//");
-        w.Line("// The engine calls IProblem<T>.Evaluate once per chunk of individuals; the loop below");
-        w.Line("// calls the fitness method directly (no virtual call per individual). Chunks are evaluated");
-        w.Line("// in parallel, so fitness methods must be safe to run concurrently.");
-        w.Line("// -----------------------------------------------------------------------------");
+        w.Block("""
+            //
+            // The engine calls IProblem<T>.Evaluate once per chunk of individuals; the loop below
+            // calls the fitness method directly (no virtual call per individual). Chunks are evaluated
+            // in parallel, so fitness methods must be safe to run concurrently.
+            // -----------------------------------------------------------------------------
+            """);
         w.Line(GeneratedCode);
         string interfaces = string.Join(", ", model.Fitness.Select(f => $"global::GA.IProblem<{f.GenomeType}>"));
         w.Line(model.Fitness.Length == 0 ? $"partial class {model.Name}" : $"partial class {model.Name} : {interfaces}");
@@ -379,10 +402,12 @@ internal static class Emitter
         foreach (var workspace in model.Workspaces) EmitWorkspace(w, workspace);
         if (model.Constraints.Length > 0 || model.Fitness.Any(f => f.ConstraintMembers.Length > 0))
         {
-            w.Line();
-            w.Line("/// <summary>A constraint's value as a violation: &lt;= 0 is satisfied (0), NaN is infinitely violated.</summary>");
-            w.Line(AggressiveInlining);
-            w.Line("private static double __Violation(double value) => value > 0 ? value : double.IsNaN(value) ? double.PositiveInfinity : 0;");
+            w.Block($$"""
+
+                /// <summary>A constraint's value as a violation: &lt;= 0 is satisfied (0), NaN is infinitely violated.</summary>
+                {{AggressiveInlining}}
+                private static double __Violation(double value) => value > 0 ? value : double.IsNaN(value) ? double.PositiveInfinity : 0;
+                """);
         }
         w.Close();
 
@@ -401,21 +426,25 @@ internal static class Emitter
         string evaluateName = explicitInterface ? $"{iface}.Evaluate" : "Evaluate";
         string modifier = explicitInterface ? "" : "public ";
 
-        w.Line($"/// <summary>Taken from the <c>[Fitness]</c> attribute {(f.FitnessMember is null ? "of" : $"on <c>{f.FitnessMember}</c>, returned by")} <c>{Xml(signature)}</c>.</summary>");
-        w.Line($"{modifier}global::GA.Goal {goalName} => global::GA.Goal.{(f.Minimize ? "Minimize" : "Maximize")};");
-        w.Line();
-        w.Line("/// <summary>GA parameters used when none are passed to the engine.</summary>");
-        w.Line($"/// <remarks>{optionsDoc}</remarks>");
-        w.Line($"{modifier}global::GA.GaOptions {optionsName}() => {optionsExpression};");
-        w.Line();
-        w.Line($"/// <summary>Scores individuals [<paramref name=\"start\"/>, <paramref name=\"end\"/>) with <c>{Xml(signature)}</c>.</summary>");
-        w.Line("/// <remarks>");
-        w.Line(f.Minimize
-            ? "/// Scores are canonical (higher is better): the result is negated because the goal is Minimize."
-            : "/// Scores are canonical (higher is better): the goal is Maximize, so the result is used as is.");
-        w.Line("/// NaN is mapped to negative infinity so a broken individual never wins a tournament.");
-        w.Line("/// </remarks>");
-        w.Line($"{modifier}void {evaluateName}(global::GA.PopulationStorage population, global::System.Span<double> scores, int start, int end)");
+        string source = f.FitnessMember is null ? "of" : $"on <c>{f.FitnessMember}</c>, returned by";
+        string scores = f.Minimize
+            ? "the result is negated because the goal is Minimize."
+            : "the goal is Maximize, so the result is used as is.";
+        w.Block($$"""
+            /// <summary>Taken from the <c>[Fitness]</c> attribute {{source}} <c>{{Xml(signature)}}</c>.</summary>
+            {{modifier}}global::GA.Goal {{goalName}} => global::GA.Goal.{{(f.Minimize ? "Minimize" : "Maximize")}};
+
+            /// <summary>GA parameters used when none are passed to the engine.</summary>
+            /// <remarks>{{optionsDoc}}</remarks>
+            {{modifier}}global::GA.GaOptions {{optionsName}}() => {{optionsExpression}};
+
+            /// <summary>Scores individuals [<paramref name="start"/>, <paramref name="end"/>) with <c>{{Xml(signature)}}</c>.</summary>
+            /// <remarks>
+            /// Scores are canonical (higher is better): {{scores}}
+            /// NaN is mapped to negative infinity so a broken individual never wins a tournament.
+            /// </remarks>
+            {{modifier}}void {{evaluateName}}(global::GA.PopulationStorage population, global::System.Span<double> scores, int start, int end)
+            """);
         w.Open();
         OpenLoop(w, genomeType, f.Extra.Workspaces);
         w.Line("// The genome is a view over the population storage: nothing is copied.");
@@ -455,12 +484,14 @@ internal static class Emitter
     {
         string type = $"global::System.Threading.ThreadLocal<{workspace.Type}>";
         string property = WorkspaceModel.Property(workspace.MethodName), field = property + "_threads";
-        w.Line();
-        w.Line($"private {type}? {field};");
-        w.Line();
-        w.Line($"/// <summary>The object that <c>{workspace.MethodName}()</c> created for this thread and problem; created when first needed.</summary>");
-        w.Line($"private {workspace.Type} {property}");
-        w.Line($"    => ({field} ?? global::System.Threading.Interlocked.CompareExchange(ref {field}, new {type}({workspace.MethodName}), null) ?? {field}).Value!;");
+        w.Block($$"""
+
+            private {{type}}? {{field}};
+
+            /// <summary>The object that <c>{{workspace.MethodName}}()</c> created for this thread and problem; created when first needed.</summary>
+            private {{workspace.Type}} {{property}}
+                => ({{field}} ?? global::System.Threading.Interlocked.CompareExchange(ref {{field}}, new {{type}}({{workspace.MethodName}}), null) ?? {{field}}).Value!;
+            """);
     }
 
     /// <summary>HasConstraints and the batched EvaluateConstraints loop, summing every [Constraint] method of the genome.</summary>
@@ -473,16 +504,18 @@ internal static class Emitter
         var workspaces = constraints.SelectMany(c => c.Extra.Workspaces).ToList();
         if (f.ConstraintMembers.Length > 0) workspaces.InsertRange(0, f.Extra.Workspaces);
 
-        w.Line();
-        w.Line($"/// <summary>True: violations come from {names}.</summary>");
-        w.Line($"bool {iface}.HasConstraints => true;");
-        w.Line();
-        w.Line($"/// <summary>Sums the violations of {names} for individuals [<paramref name=\"start\"/>, <paramref name=\"end\"/>).</summary>");
-        w.Line("/// <remarks>");
-        w.Line("/// Each value &lt;= 0 counts as satisfied (0) and NaN as infinitely violated. The engine ranks genomes by");
-        w.Line("/// total violation first and fitness second, so feasible genomes always beat infeasible ones.");
-        w.Line("/// </remarks>");
-        w.Line($"void {iface}.EvaluateConstraints(global::GA.PopulationStorage population, global::System.Span<double> violations, int start, int end)");
+        w.Block($$"""
+
+            /// <summary>True: violations come from {{names}}.</summary>
+            bool {{iface}}.HasConstraints => true;
+
+            /// <summary>Sums the violations of {{names}} for individuals [<paramref name="start"/>, <paramref name="end"/>).</summary>
+            /// <remarks>
+            /// Each value &lt;= 0 counts as satisfied (0) and NaN as infinitely violated. The engine ranks genomes by
+            /// total violation first and fitness second, so feasible genomes always beat infeasible ones.
+            /// </remarks>
+            void {{iface}}.EvaluateConstraints(global::GA.PopulationStorage population, global::System.Span<double> violations, int start, int end)
+            """);
         w.Open();
         OpenLoop(w, genomeType, workspaces);
         if (f.ConstraintMembers.Length > 0) w.Line($"var result = this.{f.MethodName}({f.ArgumentPrefix}genome{f.Extra.Text});");
@@ -491,9 +524,11 @@ internal static class Emitter
         w.Close();
 
         if (f.ConstraintMembers.Length == 0) return;
-        w.Line();
-        w.Line($"/// <summary>Scores and violations of individuals [<paramref name=\"start\"/>, <paramref name=\"end\"/>) with one call of <c>{f.MethodName}</c> each. This is what the engine calls.</summary>");
-        w.Line($"void {iface}.Evaluate(global::GA.PopulationStorage population, global::System.Span<double> scores, global::System.Span<double> violations, int start, int end)");
+        w.Block($$"""
+
+            /// <summary>Scores and violations of individuals [<paramref name="start"/>, <paramref name="end"/>) with one call of <c>{{f.MethodName}}</c> each. This is what the engine calls.</summary>
+            void {{iface}}.Evaluate(global::GA.PopulationStorage population, global::System.Span<double> scores, global::System.Span<double> violations, int start, int end)
+            """);
         w.Open();
         OpenLoop(w, genomeType, workspaces);
         EmitScore(w, f, "this");
@@ -515,15 +550,19 @@ internal static class Emitter
     private static void EmitRepair(CodeWriter w, string genomeType, RepairModel r)
     {
         string iface = $"global::GA.IProblem<{genomeType}>";
-        w.Line();
-        w.Line($"/// <summary>Calls <c>{r.MethodName}</c> on individuals [<paramref name=\"start\"/>, <paramref name=\"end\"/>) before they are evaluated.</summary>");
-        w.Line($"void {iface}.Repair(global::GA.PopulationStorage population, int start, int end, ulong seed, ulong stream)");
+        w.Block($$"""
+
+            /// <summary>Calls <c>{{r.MethodName}}</c> on individuals [<paramref name="start"/>, <paramref name="end"/>) before they are evaluated.</summary>
+            void {{iface}}.Repair(global::GA.PopulationStorage population, int start, int end, ulong seed, ulong stream)
+            """);
         w.Open();
         OpenLoop(w, genomeType, r.Extra.Workspaces);
         if (r.Extra.TakesRng)
         {
-            w.Line("// One generator per individual: results don't depend on how chunks are split between threads.");
-            w.Line("var rng = new global::GA.Rng(seed, stream, (ulong)i);");
+            w.Block("""
+                // One generator per individual: results don't depend on how chunks are split between threads.
+                var rng = new global::GA.Rng(seed, stream, (ulong)i);
+                """);
         }
         w.Line($"this.{r.MethodName}({r.ArgumentPrefix}genome{r.Extra.Text});");
         w.Close();
@@ -533,9 +572,11 @@ internal static class Emitter
     private static void EmitInitialize(CodeWriter w, string genomeType, InitializeModel r)
     {
         string iface = $"global::GA.IProblem<{genomeType}>";
-        w.Line();
-        w.Line($"/// <summary>Calls <c>{r.MethodName}</c> on individuals [<paramref name=\"start\"/>, <paramref name=\"end\"/>) of the initial population, after they were randomized.</summary>");
-        w.Line($"void {iface}.Initialize(global::GA.PopulationStorage population, int start, int end, ulong seed, ulong stream)");
+        w.Block($$"""
+
+            /// <summary>Calls <c>{{r.MethodName}}</c> on individuals [<paramref name="start"/>, <paramref name="end"/>) of the initial population, after they were randomized.</summary>
+            void {{iface}}.Initialize(global::GA.PopulationStorage population, int start, int end, ulong seed, ulong stream)
+            """);
         w.Open();
         w.Line("for (int i = start; i < end; i++)");
         w.Open();
@@ -607,19 +648,21 @@ internal static class Emitter
             w.Line($"/// {key.PadRight(15)} {Xml(value)}");
         if (nested.Count > 0)
             w.Line($"/// {"Nested".PadRight(15)} {Xml("D and U include " + string.Join(", ", nested.Select(n => n.Nested.IsSpan ? $"{n.Nested.Name} × {n.Nested.Length}" : n.Nested.Name)) + ": each child counts in full")}");
-        w.Line("/// </code>");
-        w.Line("/// Customise per problem with an <c>[Options]</c> method, e.g. <c>defaults with { PopulationSize = 1000 }</c>,");
-        w.Line("/// or per run with <c>new GeneticAlgorithm&lt;T&gt;(problem, o =&gt; o with { Seed = 1 })</c>.");
-        w.Line("/// </remarks>");
-        w.Line("public static global::GA.GaOptions RecommendedOptions { get; } = new()");
-        w.Open();
-        w.Line($"PopulationSize = {o.PopulationSize},");
-        w.Line($"EliteCount = {o.EliteCount},");
-        w.Line($"Selection = global::GA.Selection.Tournament({o.TournamentSize}),");
-        w.Line($"MutationRate = global::GA.Rate.Fixed({Literal(o.MutationRate, "float")}),");
-        w.Line($"CrossoverRate = {Literal(o.CrossoverRate, "float")},");
-        w.Line($"MaxGenerations = {o.MaxGenerations},");
-        w.Close(";");
+        w.Block($$"""
+            /// </code>
+            /// Customise per problem with an <c>[Options]</c> method, e.g. <c>defaults with { PopulationSize = 1000 }</c>,
+            /// or per run with <c>new GeneticAlgorithm&lt;T&gt;(problem, o =&gt; o with { Seed = 1 })</c>.
+            /// </remarks>
+            public static global::GA.GaOptions RecommendedOptions { get; } = new()
+            {
+                PopulationSize = {{o.PopulationSize}},
+                EliteCount = {{o.EliteCount}},
+                Selection = global::GA.Selection.Tournament({{o.TournamentSize}}),
+                MutationRate = global::GA.Rate.Fixed({{Literal(o.MutationRate, "float")}}),
+                CrossoverRate = {{Literal(o.CrossoverRate, "float")}},
+                MaxGenerations = {{o.MaxGenerations}},
+            };
+            """);
     }
 
     private static string RecordSummary(List<Placed> placed, int bitCount, int words, List<PlacedNested> nested, int recordSize)
@@ -1006,23 +1049,27 @@ internal static class Emitter
     {
         if (placed.Any(p => p.Gene.Mutation.Kind == OpKind.CustomMutation))
         {
-            w.Line();
-            w.Line("/// <summary>Calls a custom <see cref=\"global::GA.IMutation{T}\"/>, also when it is implemented explicitly.</summary>");
-            w.Line(AggressiveInlining);
-            w.Line("private static void __Mutate<TOp, T>(global::System.Span<T> genes, T min, T max, float rate, ref global::GA.Rng rng)");
-            w.Line("    where TOp : global::GA.IMutation<T>");
-            w.Line("    where T : unmanaged");
-            w.Line("    => TOp.Mutate(genes, min, max, rate, ref rng);");
+            w.Block($$"""
+
+                /// <summary>Calls a custom <see cref="global::GA.IMutation{T}"/>, also when it is implemented explicitly.</summary>
+                {{AggressiveInlining}}
+                private static void __Mutate<TOp, T>(global::System.Span<T> genes, T min, T max, float rate, ref global::GA.Rng rng)
+                    where TOp : global::GA.IMutation<T>
+                    where T : unmanaged
+                    => TOp.Mutate(genes, min, max, rate, ref rng);
+                """);
         }
         if (placed.Any(p => p.Gene.Crossover.Kind == OpKind.CustomCrossover))
         {
-            w.Line();
-            w.Line("/// <summary>Calls a custom <see cref=\"global::GA.ICrossover{T}\"/>, also when it is implemented explicitly.</summary>");
-            w.Line(AggressiveInlining);
-            w.Line("private static void __Crossover<TOp, T>(global::System.ReadOnlySpan<T> a, global::System.ReadOnlySpan<T> b, global::System.Span<T> child, T min, T max, ref global::GA.Rng rng)");
-            w.Line("    where TOp : global::GA.ICrossover<T>");
-            w.Line("    where T : unmanaged");
-            w.Line("    => TOp.Crossover(a, b, child, min, max, ref rng);");
+            w.Block($$"""
+
+                /// <summary>Calls a custom <see cref="global::GA.ICrossover{T}"/>, also when it is implemented explicitly.</summary>
+                {{AggressiveInlining}}
+                private static void __Crossover<TOp, T>(global::System.ReadOnlySpan<T> a, global::System.ReadOnlySpan<T> b, global::System.Span<T> child, T min, T max, ref global::GA.Rng rng)
+                    where TOp : global::GA.ICrossover<T>
+                    where T : unmanaged
+                    => TOp.Crossover(a, b, child, min, max, ref rng);
+                """);
         }
     }
 
@@ -1079,37 +1126,45 @@ internal static class Emitter
         var steps = BuildMutationSteps(placed, nested, factors);
         bool anyUsesSkip = steps.Any(s => s.UsesSkip);
 
+        const string rateSummary = """
+
+            /// <summary>Mutates every gene with its operator.</summary>
+            /// <param name="rate">Probability that any single scalar (or bit) is mutated.</param>
+            """;
+        const string skipSummary = """
+
+            /// <summary>Mutates every gene using a precomputed <see cref="global::GA.GeometricSkip"/>.</summary>
+            """;
+        string rateSignature = $"public static void Mutate({modelName} genome, float rate, ref global::GA.Rng rng)";
+        string skipSignature = $"public static void Mutate({modelName} genome, global::GA.GeometricSkip skip, ref global::GA.Rng rng)";
+
+        // The overload that does the work has a body; the other one forwards to it.
+        w.Block(rateSummary);
+        w.Line(Never);
         if (anyUsesSkip)
         {
-            w.Line();
-            w.Line("/// <summary>Mutates every gene with its operator.</summary>");
-            w.Line("/// <param name=\"rate\">Probability that any single scalar (or bit) is mutated.</param>");
-            w.Line(Never);
-            w.Line($"public static void Mutate({modelName} genome, float rate, ref global::GA.Rng rng) => Mutate(genome, new global::GA.GeometricSkip(rate), ref rng);");
+            w.Line($"{rateSignature} => Mutate(genome, new global::GA.GeometricSkip(rate), ref rng);");
+        }
+        else
+        {
+            w.Line(rateSignature);
+            w.Open();
+            EmitMutationSteps(w, steps, factors, rateIsLocal: false);
+            w.Close();
+        }
 
-            w.Line();
-            w.Line("/// <summary>Mutates every gene using a precomputed <see cref=\"global::GA.GeometricSkip\"/>.</summary>");
-            w.Line(Never);
-            w.Line($"public static void Mutate({modelName} genome, global::GA.GeometricSkip skip, ref global::GA.Rng rng)");
+        w.Block(skipSummary);
+        w.Line(Never);
+        if (anyUsesSkip)
+        {
+            w.Line(skipSignature);
             w.Open();
             EmitMutationSteps(w, steps, factors, rateIsLocal: true);
             w.Close();
         }
         else
         {
-            w.Line();
-            w.Line("/// <summary>Mutates every gene with its operator.</summary>");
-            w.Line("/// <param name=\"rate\">Probability that any single scalar (or bit) is mutated.</param>");
-            w.Line(Never);
-            w.Line($"public static void Mutate({modelName} genome, float rate, ref global::GA.Rng rng)");
-            w.Open();
-            EmitMutationSteps(w, steps, factors, rateIsLocal: false);
-            w.Close();
-
-            w.Line();
-            w.Line("/// <summary>Mutates every gene using a precomputed <see cref=\"global::GA.GeometricSkip\"/>.</summary>");
-            w.Line(Never);
-            w.Line($"public static void Mutate({modelName} genome, global::GA.GeometricSkip skip, ref global::GA.Rng rng) => Mutate(genome, skip.Rate, ref rng);");
+            w.Line($"{skipSignature} => Mutate(genome, skip.Rate, ref rng);");
         }
     }
 
@@ -1266,10 +1321,12 @@ internal static class Emitter
 
     private static void EmitToString(CodeWriter w, string name, List<Placed> placed, List<PlacedNested> nested)
     {
-        w.Line();
-        w.Line("/// <summary>Formats every gene with the invariant culture, e.g. for logging the best individual.</summary>");
-        w.Line("/// <remarks>Reads storage directly, so it is <c>readonly</c> without defensive copies whatever the declared accessors.</remarks>");
-        w.Line("public override readonly string ToString()");
+        w.Block("""
+
+            /// <summary>Formats every gene with the invariant culture, e.g. for logging the best individual.</summary>
+            /// <remarks>Reads storage directly, so it is <c>readonly</c> without defensive copies whatever the declared accessors.</remarks>
+            public override readonly string ToString()
+            """);
         w.Open();
         w.Line("var sb = new global::System.Text.StringBuilder();");
         w.Line($"sb.Append(\"{name} {{ \");");
@@ -1300,22 +1357,26 @@ internal static class Emitter
         w.Line("return sb.ToString();");
         w.Close();
 
-        w.Line();
-        w.Line("private static string __Format<T>(T value) where T : struct =>");
-        w.Line("    value is global::System.IFormattable formattable");
-        w.Line("        ? formattable.ToString(null, global::System.Globalization.CultureInfo.InvariantCulture)");
-        w.Line("        : value.ToString() ?? \"\";");
+        w.Block("""
+
+            private static string __Format<T>(T value) where T : struct =>
+                value is global::System.IFormattable formattable
+                    ? formattable.ToString(null, global::System.Globalization.CultureInfo.InvariantCulture)
+                    : value.ToString() ?? "";
+            """);
         if (placed.Any(p => p.Gene.Shape == GeneShape.Span) || nested.Any(n => n.Nested.Struct is { Shape: GeneShape.Span }))
         {
-            w.Line();
-            w.Line("private static void __AppendJoin<T>(global::System.Text.StringBuilder sb, global::System.Span<T> items) where T : struct");
-            w.Open();
-            w.Line("for (int i = 0; i < items.Length; i++)");
-            w.Open();
-            w.Line("if (i > 0) sb.Append(\", \");");
-            w.Line("sb.Append(__Format(items[i]));");
-            w.Close();
-            w.Close();
+            w.Block("""
+
+                private static void __AppendJoin<T>(global::System.Text.StringBuilder sb, global::System.Span<T> items) where T : struct
+                {
+                    for (int i = 0; i < items.Length; i++)
+                    {
+                        if (i > 0) sb.Append(", ");
+                        sb.Append(__Format(items[i]));
+                    }
+                }
+                """);
         }
     }
 
@@ -1371,6 +1432,12 @@ internal static class Emitter
         {
             if (text.Length > 0) _sb.Append(' ', _indent * 4);
             _sb.AppendLine(text);
+        }
+
+        /// <summary>Writes a template line by line at the current indentation; its own relative indentation is kept.</summary>
+        public void Block(string template)
+        {
+            foreach (string line in template.Split('\n')) Line(line.TrimEnd('\r'));
         }
 
         public void Open() { Line("{"); _indent++; }

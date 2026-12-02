@@ -68,129 +68,99 @@ public static class PermutationOperators
     // ---- the algorithms, with the random choices (cuts, first parent) made by the caller -----------------
 
     /// <summary>OX1 with the section [p, q) of <paramref name="a"/> kept.</summary>
+    [SkipLocalsInit] // Scratch clears what it hands out; zeroing the whole stack buffer first is wasted work
     internal static void OrderCrossover(ReadOnlySpan<int> a, ReadOnlySpan<int> b, Span<int> child, int p, int q)
     {
         int n = CheckCuts(a, b, child, p, q);
-        int[]? rented = null;
-        try
-        {
-            Span<int> scratch = n <= StackLimit ? stackalloc int[2 * StackLimit] : Rent(2 * n, ref rented);
-            scratch = scratch[..(2 * n)];
-            scratch.Clear();
-            Span<int> result = scratch[..n], used = scratch[n..]; // used[v] != 0: v is placed already
+        using var scratch = new Scratch(n <= StackLimit ? stackalloc int[2 * StackLimit] : default, 2 * n);
+        Span<int> result = scratch.Span[..n], used = scratch.Span[n..]; // used[v] != 0: v is placed already
 
-            for (int i = p; i < q; i++)
-            {
-                int v = a[i];
-                result[i] = v;
-                used[v] = 1; // an out-of-range value throws here, before anything was written to child
-            }
-
-            int need = n - (q - p), filled = 0;
-            int read = q == n ? 0 : q, write = read;
-            for (int k = 0; k < n; k++)
-            {
-                int v = b[read];
-                if (++read == n) read = 0;
-                if (used[v] != 0) continue;
-                if (filled == need) throw Corrupt();
-                used[v] = 1;
-                result[write] = v;
-                if (++write == n) write = 0;
-                filled++;
-            }
-            if (filled != need) throw Corrupt();
-            result.CopyTo(child);
-        }
-        finally
+        for (int i = p; i < q; i++)
         {
-            if (rented is not null) ArrayPool<int>.Shared.Return(rented);
+            int v = a[i];
+            result[i] = v;
+            used[v] = 1; // an out-of-range value throws here, before anything was written to child
         }
+
+        int need = n - (q - p), filled = 0;
+        int read = q == n ? 0 : q, write = read;
+        for (int k = 0; k < n; k++)
+        {
+            int v = b[read];
+            if (++read == n) read = 0;
+            if (used[v] != 0) continue;
+            if (filled == need) throw Corrupt();
+            used[v] = 1;
+            result[write] = v;
+            if (++write == n) write = 0;
+            filled++;
+        }
+        if (filled != need) throw Corrupt();
+        result.CopyTo(child);
     }
 
     /// <summary>PMX with the section [p, q) of <paramref name="a"/> kept.</summary>
+    [SkipLocalsInit] // Scratch clears what it hands out; zeroing the whole stack buffer first is wasted work
     internal static void PartiallyMappedCrossover(ReadOnlySpan<int> a, ReadOnlySpan<int> b, Span<int> child, int p, int q)
     {
         int n = CheckCuts(a, b, child, p, q);
-        int[]? rented = null;
-        try
-        {
-            Span<int> scratch = n <= StackLimit ? stackalloc int[2 * StackLimit] : Rent(2 * n, ref rented);
-            scratch = scratch[..(2 * n)];
-            scratch.Clear();
-            Span<int> result = scratch[..n], section = scratch[n..]; // section[v] = i + 1 when a[i] = v lies in [p, q), else 0
+        using var scratch = new Scratch(n <= StackLimit ? stackalloc int[2 * StackLimit] : default, 2 * n);
+        Span<int> result = scratch.Span[..n], section = scratch.Span[n..]; // section[v] = i + 1 when a[i] = v lies in [p, q), else 0
 
-            for (int i = p; i < q; i++)
-            {
-                int v = a[i];
-                result[i] = v;
-                section[v] = i + 1; // an out-of-range value throws here, before anything was written to child
-            }
-
-            int length = q - p;
-            for (int j = 0; j < n; j++)
-            {
-                if (j == p && q > p) { j = q - 1; continue; } // the section is already in place
-                int v = b[j];
-                // Follow v -> b[position of v in a's section] until it leaves the section. Chains are disjoint paths
-                // (each value has one position in each parent), so the whole loop is O(n); the bound only stops
-                // corrupt parents from cycling.
-                for (int steps = 0; section[v] != 0; steps++)
-                {
-                    if (steps >= length) throw Corrupt();
-                    v = b[section[v] - 1];
-                }
-                result[j] = v;
-            }
-            result.CopyTo(child);
-        }
-        finally
+        for (int i = p; i < q; i++)
         {
-            if (rented is not null) ArrayPool<int>.Shared.Return(rented);
+            int v = a[i];
+            result[i] = v;
+            section[v] = i + 1; // an out-of-range value throws here, before anything was written to child
         }
+
+        int length = q - p;
+        for (int j = 0; j < n; j++)
+        {
+            if (j == p && q > p) { j = q - 1; continue; } // the section is already in place
+            int v = b[j];
+            // Follow v -> b[position of v in a's section] until it leaves the section. Chains are disjoint paths
+            // (each value has one position in each parent), so the whole loop is O(n); the bound only stops
+            // corrupt parents from cycling.
+            for (int steps = 0; section[v] != 0; steps++)
+            {
+                if (steps >= length) throw Corrupt();
+                v = b[section[v] - 1];
+            }
+            result[j] = v;
+        }
+        result.CopyTo(child);
     }
 
     /// <summary>CX, taking the first cycle from <paramref name="a"/> when <paramref name="startWithA"/>, else from <paramref name="b"/>.</summary>
+    [SkipLocalsInit] // Scratch clears what it hands out; zeroing the whole stack buffer first is wasted work
     internal static void CycleCrossover(ReadOnlySpan<int> a, ReadOnlySpan<int> b, Span<int> child, bool startWithA)
     {
         int n = CheckCuts(a, b, child, 0, 0);
-        int[]? rented = null;
-        try
-        {
-            Span<int> scratch = n <= StackLimit ? stackalloc int[2 * StackLimit] : Rent(2 * n, ref rented);
-            scratch = scratch[..(2 * n)];
-            scratch.Clear();
-            Span<int> result = scratch[..n], position = scratch[n..]; // position[v] = i + 1 when a[i] = v
-            for (int i = 0; i < n; i++) position[a[i]] = i + 1;
-            result.Fill(-1);
+        using var scratch = new Scratch(n <= StackLimit ? stackalloc int[2 * StackLimit] : default, 2 * n);
+        Span<int> result = scratch.Span[..n], position = scratch.Span[n..]; // position[v] = i + 1 when a[i] = v
+        for (int i = 0; i < n; i++) position[a[i]] = i + 1;
+        result.Fill(-1);
 
-            bool fromA = startWithA;
-            for (int i = 0; i < n; i++)
-            {
-                if (result[i] != -1) continue;
-                var source = fromA ? a : b;
-                int j = i;
-                do
-                {
-                    if (result[j] != -1) throw Corrupt(); // each position belongs to exactly one cycle
-                    result[j] = source[j];
-                    j = position[b[j]] - 1;
-                    if (j < 0) throw Corrupt();
-                } while (j != i);
-                fromA = !fromA;
-            }
-            result.CopyTo(child);
-        }
-        finally
+        bool fromA = startWithA;
+        for (int i = 0; i < n; i++)
         {
-            if (rented is not null) ArrayPool<int>.Shared.Return(rented);
+            if (result[i] != -1) continue;
+            var source = fromA ? a : b;
+            int j = i;
+            do
+            {
+                if (result[j] != -1) throw Corrupt(); // each position belongs to exactly one cycle
+                result[j] = source[j];
+                j = position[b[j]] - 1;
+                if (j < 0) throw Corrupt();
+            } while (j != i);
+            fromA = !fromA;
         }
+        result.CopyTo(child);
     }
 
     // ---- helpers -----------------------------------------------------------------------------------------
-
-    /// <summary>Borrows at least <paramref name="size"/> ints from the shared pool; the caller returns <paramref name="rented"/>.</summary>
-    private static Span<int> Rent(int size, ref int[]? rented) => rented = ArrayPool<int>.Shared.Rent(size);
 
     private static (int P, int Q) Cuts(int n, ref Rng rng)
     {
@@ -214,4 +184,27 @@ public static class PermutationOperators
 
     private static InvalidOperationException Corrupt() =>
         new("A parent is not a permutation of 0..n-1 (duplicate or out-of-range values).");
+
+    /// <summary>
+    /// Zeroed scratch memory: the caller's stack buffer when it is large enough, otherwise an array borrowed from the
+    /// shared pool, which <see cref="Dispose"/> returns.
+    /// </summary>
+    private readonly ref struct Scratch
+    {
+        private readonly int[]? _rented;
+
+        public Scratch(Span<int> stack, int size)
+        {
+            if (size > stack.Length) stack = _rented = ArrayPool<int>.Shared.Rent(size);
+            Span = stack[..size];
+            Span.Clear();
+        }
+
+        public Span<int> Span { get; }
+
+        public void Dispose()
+        {
+            if (_rented is not null) ArrayPool<int>.Shared.Return(_rented);
+        }
+    }
 }
