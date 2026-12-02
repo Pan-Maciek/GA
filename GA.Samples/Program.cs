@@ -16,12 +16,17 @@ if (stressOnly)
     return;
 }
 
+// Ctrl+C ends the current run and prints its best so far; the remaining samples are skipped.
+using var cts = new CancellationTokenSource();
+ConsoleCancelEventHandler onCancel = (_, e) => { e.Cancel = true; cts.Cancel(); };
+Console.CancelKeyPress += onCancel;
+
 // No options passed: SampleGenome.RecommendedOptions (derived from its 64 variables) are used.
 Run("Spread 32 points (maximize min distance)", () =>
 {
     var ga = GeneticAlgorithm.Create<SampleGenome>(o => o with { Seed = 1, MaxGenerations = 500 });
     Describe(ga.Options);
-    ga.Run();
+    ga.Run(cts.Token);
     Console.WriteLine($"  best min distance = {ga.BestFitness:F4} after {ga.Generation} generations");
 });
 
@@ -29,7 +34,7 @@ Run("Rastrigin, 20 dimensions (minimize)", () =>
 {
     var ga = GeneticAlgorithm.Create<Rastrigin>(o => o with { Seed = 2 });
     Describe(ga.Options);
-    ga.Run(stop: g => g.BestFitness < 1e-3);
+    ga.Run(stop: g => g.BestFitness < 1e-3, cts.Token);
     Console.WriteLine($"  best value = {ga.BestFitness:F5} after {ga.Generation} generations");
 });
 
@@ -39,7 +44,7 @@ Run("Curve fit with a [Problem] class (minimize MSE)", () =>
     var problem = CurveProblem.FromCubic(0.5f, -1.25f, 2f, 3.3f);
     var ga = new GeneticAlgorithm<CurveFit>(problem, o => o with { Seed = 3 });
     Describe(ga.Options);
-    ga.Run(stop: g => g.BestFitness < 1e-5);
+    ga.Run(stop: g => g.BestFitness < 1e-5, cts.Token);
     Console.WriteLine($"  MSE = {ga.BestFitness:E3} after {ga.Generation} generations");
     Console.WriteLine($"  {ga.Best.ToString()}");
 });
@@ -48,7 +53,7 @@ Run("Backpack, 40 kg (maximize value; optimum is 164)", () =>
 {
     var ga = new GeneticAlgorithm<BackpackGenome>(new BackpackProblem(), o => o with { Seed = 4 });
     Describe(ga.Options);
-    ga.Run(stop: g => g.BestIsFeasible && g.BestFitness >= 164);
+    ga.Run(stop: g => g.BestIsFeasible && g.BestFitness >= 164, cts.Token);
     Console.WriteLine($"  best value = {ga.BestFitness} after {ga.Generation} generations");
     Console.WriteLine(BackpackProblem.Describe(ga.Best));
 });
@@ -58,7 +63,7 @@ Run("Tin can, 1 L on an 8 cm shelf (minimize area; optimum ≈ 567.07 cm²)", ()
 {
     var ga = new GeneticAlgorithm<TinCan>(new TinCanProblem(), o => o with { Seed = 5 });
     Describe(ga.Options);
-    ga.Run();
+    ga.Run(cts.Token);
     var can = ga.Best;
     Console.WriteLine($"  area = {ga.BestFitness:F2} cm² after {ga.Generation} generations, feasible: {ga.BestIsFeasible}");
     Console.WriteLine($"  r = {can.Radius:F3} cm, h = {can.Height:F3} cm, volume = {can.Volume:F1} cm³");
@@ -70,7 +75,7 @@ Run("Team split, 2 × 10 players (minimize skill gap; optimum is 1)", () =>
     var problem = new TeamSplitProblem();
     var ga = new GeneticAlgorithm<TeamSplit>(problem, o => o with { Seed = 3 });
     Describe(ga.Options);
-    ga.Run(stop: g => g.BestFitness <= 1);
+    ga.Run(stop: g => g.BestFitness <= 1, cts.Token);
     Console.WriteLine($"  gap = {ga.BestFitness} after {ga.Generation} generations");
     Console.WriteLine(problem.Describe(ga.Best));
 });
@@ -81,19 +86,22 @@ Run("Travelling salesman, 30 cities on a circle (minimize tour length; optimum i
     var problem = new TspProblem(Tour.Cities, seed: 7);
     var ga = new GeneticAlgorithm<Tour>(problem, o => o with { Seed = 6 });
     Describe(ga.Options);
-    ga.Run(stop: g => g.BestFitness <= problem.Optimum * 1.0001);
+    ga.Run(stop: g => g.BestFitness <= problem.Optimum * 1.0001, cts.Token);
     Console.WriteLine($"  tour length = {ga.BestFitness:F4} (optimum {problem.Optimum:F4}) after {ga.Generation} generations");
     Console.WriteLine($"  {ga.Best.ToString()}");
 });
 
+Console.CancelKeyPress -= onCancel; // the stress test has no token: let Ctrl+C end the process
+if (cts.IsCancellationRequested) return;
 SplatStressTest.RunAll(stressSeconds);
 
 static void Describe(GaOptions o) => Console.WriteLine(
     $"  options: population {o.PopulationSize}, max {o.MaxGenerations} generations, mutation {o.MutationRate:G3}, " +
     $"elite {o.EliteCount}, {o.Selection}");
 
-static void Run(string title, Action body)
+void Run(string title, Action body)
 {
+    if (cts.IsCancellationRequested) return;
     Console.WriteLine(title);
     var sw = Stopwatch.StartNew();
     body();

@@ -123,7 +123,7 @@ either. It never writes out of bounds or hangs. A permutation gene has `Mutation
 A `sealed partial class` holds the data and one `[Fitness]` method per genome type it can evaluate.
 The parameter type links the two. One problem can serve several encodings, each with its own `Goal`.
 The generator implements `IProblem<TGenome>` with a batched `Evaluate(population, scores, start, end)`
-loop that calls your method directly. The engine calls that loop once per chunk of 16 to 512 individuals,
+loop that calls your method directly. The engine calls that loop once per chunk of 1 to 512 individuals,
 so there's no virtual call per evaluation even though the problem is a class.
 
 Chunks run in parallel, so **fitness, constraint, repair and initialize methods must be safe to call concurrently**.
@@ -289,7 +289,7 @@ Like the Regex source generator, the output is meant to be read:
 - parent selection chosen with `Selection` (see below; by feasibility first when the problem has constraints)
 - elitism (`EliteCount`, default 2)
 - crossover probability (`CrossoverRate`, default 0.9)
-- parallel breeding and evaluation
+- parallel breeding and evaluation; the engine measures how long individuals take and hands slow ones out in smaller chunks (down to 1), so all threads stay busy
 - optional time budget: `MaxDuration` (default none, must be positive)
 
 The engine keeps a copy of the **best individual ever seen**, including the initial population, in a buffer
@@ -303,6 +303,16 @@ something else: the index of the best individual of the *current* generation (se
 `Elapsed >= MaxDuration`, checked before each generation. A generation is never interrupted, so a run can
 overshoot by one generation. The budget belongs to the engine, not to a `Run` call: after it is used up, a
 further `Run` returns immediately. Calling `Step` directly ignores it.
+
+Every `Run` overload also takes a `CancellationToken` and returns a `StopReason`: `Condition`, `Canceled`,
+`MaxDuration` or `MaxGenerations` (the first that applies, in that order). Cancelling doesn't throw; it ends the run
+after the current generation, `Best` is valid and the run can be continued. To stop on Ctrl+C:
+
+```csharp
+using var cts = new CancellationTokenSource();
+Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
+StopReason reason = ga.Run(stop: g => g.BestFitness < 1e-3, cts.Token);
+```
 
 `StagnantGenerations` counts the generations since `Best` last improved (by any amount), so a run can give up when it
 is stuck: `ga.Run(stop: g => g.StagnantGenerations >= 200)`. `MaxGenerations` and `MaxDuration` still apply.

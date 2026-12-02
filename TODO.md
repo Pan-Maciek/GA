@@ -30,7 +30,7 @@ Status: items 2 (docs), 3, 4, 5, 6, 7, 9, 12 and 16 are implemented in the workt
   run can overshoot by one generation. It is a budget for the engine, not per `Run` call.
 - [ ] **9. Rank selection.** `Selection.Rank(pressure = 2)`, linear ranking, pressure in [1, 2]. Ties share their average
   rank; ranking follows the feasibility rules.
-- [ ] **2. Stale scores (docs only for now).** Document that genes written through a view between steps are not re-scored.
+- **2. Re-scoring.** Dropped: `[Initialize]` and `[Repair]` cover the usual reasons.
 
 ### B. Generator: gene granularity
 - [ ] **3. Atomic items by default.** Uniform, single-point and two-point crossover move whole items of struct genes
@@ -54,15 +54,15 @@ Status: items 2 (docs), 3, 4, 5, 6, 7, 9, 12 and 16 are implemented in the workt
 
 ## Waiting for a decision
 
-- [ ] **1. Small chunks for slow fitness.** Chunks hold at least 16 individuals, so a population of 50 uses 4 of 12 cores.
-  Proposal: measure evaluation time and shrink chunks down to 1 when fitness is slow.
-- [ ] **2. Re-scoring.** Optional `Reevaluate()` that re-scores the whole population after manual edits.
-- [ ] **6b. Other stop conditions.** `StagnantGenerations` (generations since the best last improved) is implemented.
-  Undecided: a `CancellationToken` on `Run`, and a returned stop reason.
-- [ ] **10. Pluggable replacement.** Who survives into the next generation. Today: elites + children. Proposal: add
-  (μ+λ), the best N of parents and children together. NSGA-II needs it.
-- [ ] **11. Rates that change during a run.** Proposal: a `GaOptions` callback called once per generation that returns the
-  mutation rate. The engine rebuilds its `GeometricSkip` once per generation, so the hot path is unchanged. Wants 6b.
+- [ ] **1. Small chunks for slow fitness.** Implemented: each generation measures thread time per individual (two clock
+  readings per thread) and sizes the next generation's chunks from it, 1 to 512. 5 ms fitness, population 50,
+  12 threads: 81 ms -> 25.5 ms per generation. No measurable change for cheap fitness.
+- **2. Re-scoring.** Dropped: `[Initialize]` and `[Repair]` cover the usual reasons.
+- [ ] **6b. Other stop conditions.** Implemented: `StagnantGenerations`, a `CancellationToken` on every `Run`, and a
+  returned `StopReason`. Cancellation takes effect after the current generation.
+- **10. Pluggable replacement.** Postponed until NSGA-II needs it.
+- [ ] **11. Rates that change during a run.** The callback design was rejected. New proposal, in the style of `Selection`:
+  `MutationRate = Rate.Decay(0.10f, 0.01f)` or `Rate.Stagnation(0.02f, 0.10f, after: 50)`; a plain float still works.
 - [ ] **13. Nested genomes.** A `[Genome]` property inside another genome, flattened into the parent's record.
 - [ ] **17. Skip unchanged children.** Saves about 4% of evaluations at the default rates.
 - [ ] **19. Uniform crossover bias, tournaments without replacement.**

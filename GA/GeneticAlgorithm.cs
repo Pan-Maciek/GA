@@ -31,7 +31,7 @@ public sealed record GaOptions
     /// </summary>
     public int? MaxDegreeOfParallelism { get; init; }
 
-    /// <summary>Generation budget used by <see cref="GeneticAlgorithm{TGenome}.Run()"/> and the stop-condition overload.</summary>
+    /// <summary>Generation budget used by <see cref="GeneticAlgorithm{TGenome}.Run(CancellationToken)"/> and the stop-condition overload.</summary>
     public int MaxGenerations { get; init; } = 1000;
 
     /// <summary>
@@ -69,9 +69,11 @@ public static class GeneticAlgorithm
 public class GeneticAlgorithm<TGenome>
     where TGenome : IGenome<TGenome>, allows ref struct
 {
-    private const int MinChunkSize = 16;
+    private const int GroupedChunkSize = 16;      // cheap individuals are never handed out in smaller chunks
     private const int MaxChunkSize = 512;
     private const int TargetChunksPerThread = 4;
+    private const double MinChunkMicroseconds = 50; // slower individuals may go below GroupedChunkSize
+    private const double MaxChunkMicroseconds = 500; // limits how long threads wait for the last chunk
 
     private readonly IProblem<TGenome> _problem;
     private readonly bool _minimize;
@@ -98,6 +100,7 @@ public class GeneticAlgorithm<TGenome>
     private bool _hasBest;
     private int _bestGeneration;                    // the generation _bestStore's record comes from
     private long _elapsedTicks;
+    private double _ticksPerIndividual;             // thread time per individual in the last generation; only steers the chunk size
 
     /// <summary>Adjusts the problem's default options, e.g. <c>o =&gt; o with { Seed = 1 }</c>.</summary>
     public GeneticAlgorithm(IProblem<TGenome> problem, Func<GaOptions, GaOptions> configure)
@@ -237,33 +240,54 @@ public class GeneticAlgorithm<TGenome>
     /// <summary>Total constraint violations (0 = feasible) of the current population.</summary>
     public ReadOnlySpan<double> Violations => _violations;
 
-    /// <summary>Runs <see cref="GaOptions.MaxGenerations"/> generations.</summary>
-    public void Run() => Run(Options.MaxGenerations);
+    /// <summary>Runs <see cref="GaOptions.MaxGenerations"/> generations; see <see cref="Run(int, CancellationToken)"/>.</summary>
+    public StopReason Run(CancellationToken cancellationToken = default) => Run(Options.MaxGenerations, cancellationToken);
 
-    /// <summary>Runs until <paramref name="stop"/> returns true or <see cref="GaOptions.MaxGenerations"/> is reached.</summary>
-    public void Run(Func<GeneticAlgorithm<TGenome>, bool> stop) => Run(Options.MaxGenerations, stop);
+    /// <summary>
+    /// Runs until <paramref name="stop"/> returns true or <see cref="GaOptions.MaxGenerations"/> is reached; see
+    /// <see cref="Run(int, Func{GeneticAlgorithm{TGenome}, bool}, CancellationToken)"/>.
+    /// </summary>
+    public StopReason Run(Func<GeneticAlgorithm<TGenome>, bool> stop, CancellationToken cancellationToken = default)
+        => Run(Options.MaxGenerations, stop, cancellationToken);
 
     /// <summary>
     /// Runs up to <paramref name="generations"/> generations, stopping early once <see cref="Elapsed"/> reaches
-    /// <see cref="GaOptions.MaxDuration"/>. That is checked before each generation and a generation is never interrupted,
-    /// so a run can overshoot by one generation. The budget belongs to the engine, not to a call: once it is used up,
-    /// further <c>Run</c> calls return immediately. <see cref="Step"/> ignores it.
+    /// <see cref="GaOptions.MaxDuration"/> or <paramref name="cancellationToken"/> is cancelled. Both are checked before
+    /// each generation and a generation is never interrupted, so a run can overshoot by one generation. The time budget
+    /// belongs to the engine, not to a call: once it is used up, further <c>Run</c> calls return immediately.
+    /// <see cref="Step"/> ignores it.
     /// </summary>
-    public void Run(int generations)
+    /// <returns>Why the run ended. Cancellation does not throw: <see cref="Best"/> is valid and the run can be continued.</returns>
+    public StopReason Run(int generations, CancellationToken cancellationToken = default)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(generations);
-        for (int i = 0; i < generations && !OutOfTime(); i++) Step();
+        return RunCore(generations, null, cancellationToken);
     }
 
     /// <summary>
-    /// Runs until <paramref name="stop"/> returns true, <paramref name="maxGenerations"/> is reached or the
-    /// <see cref="GaOptions.MaxDuration"/> budget is used up (see <see cref="Run(int)"/>).
+    /// Runs until <paramref name="stop"/> returns true, <paramref name="maxGenerations"/> is reached, the
+    /// <see cref="GaOptions.MaxDuration"/> budget is used up or <paramref name="cancellationToken"/> is cancelled
+    /// (see <see cref="Run(int, CancellationToken)"/>). <paramref name="stop"/> is called before each generation and
+    /// once more after the last one.
     /// </summary>
-    public void Run(int maxGenerations, Func<GeneticAlgorithm<TGenome>, bool> stop)
+    /// <returns>Why the run ended; when several reasons apply, the first in the order of <see cref="StopReason"/>.</returns>
+    public StopReason Run(int maxGenerations, Func<GeneticAlgorithm<TGenome>, bool> stop, CancellationToken cancellationToken = default)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(maxGenerations);
         ArgumentNullException.ThrowIfNull(stop);
-        for (int i = 0; i < maxGenerations && !OutOfTime() && !stop(this); i++) Step();
+        return RunCore(maxGenerations, stop, cancellationToken);
+    }
+
+    private StopReason RunCore(int generations, Func<GeneticAlgorithm<TGenome>, bool>? stop, CancellationToken cancellationToken)
+    {
+        for (int i = 0; ; i++)
+        {
+            if (stop is not null && stop(this)) return StopReason.Condition;
+            if (cancellationToken.IsCancellationRequested) return StopReason.Canceled;
+            if (OutOfTime()) return StopReason.MaxDuration;
+            if (i >= generations) return StopReason.MaxGenerations;
+            Step();
+        }
     }
 
     private bool OutOfTime() => Options.MaxDuration is TimeSpan max && _elapsedTicks >= max.Ticks;
@@ -387,14 +411,47 @@ public class GeneticAlgorithm<TGenome>
     {
         int count = end - start;
         if (count <= 0) return;
-        if (_runner is null || count <= MinChunkSize)
+        if (_runner is null)
         {
             body(start, end);
             return;
         }
-        int chunkSize = Math.Clamp(count / (_runner.Degree * TargetChunksPerThread), MinChunkSize, MaxChunkSize);
-        _runner.Run(start, end, chunkSize, body);
+        int chunkSize = ChunkSize(count, _runner.Degree, _ticksPerIndividual);
+        // A single chunk runs on this thread only.
+        long busy = _runner.Run(start, end, chunkSize, body);
+        _ticksPerIndividual = Math.Max((double)busy / count, double.Epsilon);
     }
+
+    /// <summary>
+    /// Individuals per chunk. Cheap individuals are grouped (up to <see cref="GroupedChunkSize"/>) so that handing out a
+    /// chunk stays negligible; slow ones are handed out in small chunks, down to one, so every thread stays busy.
+    /// Individuals have their own <see cref="Rng"/>, so the size never affects results.
+    /// </summary>
+    /// <param name="count">Individuals to hand out.</param>
+    /// <param name="degree">Threads that share them.</param>
+    /// <param name="ticksPerIndividual">Thread time per individual in the last generation, in Stopwatch ticks; 0 when not measured yet.</param>
+    internal static int ChunkSize(int count, int degree, double ticksPerIndividual)
+    {
+        // The initial population: assume slow individuals, but never hand out more than about 1024 chunks.
+        if (ticksPerIndividual <= 0) return Math.Clamp(count / 1024, 1, MaxChunkSize);
+        double ticksPerMicrosecond = Stopwatch.Frequency / 1e6;
+        int min = (int)Math.Clamp(Math.Ceiling(MinChunkMicroseconds * ticksPerMicrosecond / ticksPerIndividual), 1, GroupedChunkSize);
+        int max = (int)Math.Clamp(MaxChunkMicroseconds * ticksPerMicrosecond / ticksPerIndividual, min, MaxChunkSize);
+        return Math.Clamp(count / (degree * TargetChunksPerThread), min, max);
+    }
+}
+
+/// <summary>Why a <c>Run</c> of <see cref="GeneticAlgorithm{TGenome}"/> ended.</summary>
+public enum StopReason
+{
+    /// <summary>The stop condition returned true.</summary>
+    Condition,
+    /// <summary>The cancellation token was cancelled.</summary>
+    Canceled,
+    /// <summary><see cref="GaOptions.MaxDuration"/> was used up.</summary>
+    MaxDuration,
+    /// <summary>The requested number of generations was run.</summary>
+    MaxGenerations,
 }
 
 /// <summary>
@@ -413,6 +470,7 @@ internal sealed class ParallelChunkRunner
     private int _nextChunk;
     private int _remainingParticipants;
     private Exception? _exception;
+    private long _busyTicks;
 
     public ParallelChunkRunner(int maxWorkers)
     {
@@ -428,14 +486,16 @@ internal sealed class ParallelChunkRunner
 
     public int Degree => _workers.Length + 1;
 
-    public void Run(int start, int end, int chunkSize, Action<int, int> body)
+    /// <returns>Time spent in <paramref name="body"/>, summed over the threads, in Stopwatch ticks.</returns>
+    public long Run(int start, int end, int chunkSize, Action<int, int> body)
     {
         int chunks = (end - start + chunkSize - 1) / chunkSize;
         int workerCount = Math.Min(chunks - 1, _workers.Length);
         if (workerCount <= 0)
         {
+            long started = Stopwatch.GetTimestamp();
             body(start, end);
-            return;
+            return Stopwatch.GetTimestamp() - started;
         }
 
         _body = body;
@@ -445,6 +505,7 @@ internal sealed class ParallelChunkRunner
         _chunks = chunks;
         _nextChunk = 0;
         _exception = null;
+        _busyTicks = 0;
         Volatile.Write(ref _remainingParticipants, workerCount + 1);
 
         for (int i = 0; i < workerCount; i++)
@@ -458,12 +519,14 @@ internal sealed class ParallelChunkRunner
             _body = null;
             ExceptionDispatchInfo.Capture(ex).Throw();
         }
+        return _busyTicks;
     }
 
     private void DrainChunks(bool isCaller)
     {
         var body = _body!;
         int start = _start, end = _end, chunkSize = _chunkSize, chunks = _chunks;
+        long started = Stopwatch.GetTimestamp(); // two readings per thread and generation, not per chunk
         try
         {
             while (true)
@@ -481,6 +544,7 @@ internal sealed class ParallelChunkRunner
         }
         finally
         {
+            Interlocked.Add(ref _busyTicks, Stopwatch.GetTimestamp() - started);
             int left = Interlocked.Decrement(ref _remainingParticipants);
             if (isCaller)
             {
