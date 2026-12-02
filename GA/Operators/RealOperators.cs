@@ -3,7 +3,7 @@ using System.Runtime.CompilerServices;
 
 namespace GA;
 
-/// <summary>Built-in operators for real-valued lanes (float, double).</summary>
+/// <summary>Built-in operators for real-valued genes (float, double).</summary>
 /// <remarks>
 /// Range arithmetic is done in <see cref="double"/> and written in a form that cannot overflow
 /// for finite bounds, so domains such as [-3e38f, 3e38f] or [-double.MaxValue, double.MaxValue]
@@ -174,7 +174,7 @@ public static class RealOperators
         => T.Max(T.Min(x, max), min);
 }
 
-/// <summary>Built-in operators for integer lanes.</summary>
+/// <summary>Built-in operators for integer genes.</summary>
 /// <remarks>
 /// Works for every unmanaged <see cref="IBinaryInteger{TSelf}"/> (8- to 128-bit, signed or unsigned):
 /// values are mapped order-preservingly to <see cref="UInt128"/> keys, so range arithmetic never

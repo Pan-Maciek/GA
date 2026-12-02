@@ -97,16 +97,16 @@ public class PermutationGeneratorTests
         Assert.Empty(result.GeneratorDiagnostics);
         Assert.Empty(result.CompilationErrors);
         string g = result.Sources.Single();
-        Assert.Contains("global::GA.PermutationOperators.Randomize(genome.__ints.Slice(0, 5), ref rng);", g);
+        Assert.Contains("global::GA.PermutationOperators.Randomize(genome.__Span<int>(40, 5), ref rng);", g);
         Assert.Contains("global::GA.PermutationOperators.OrderCrossover(", g);
         Assert.Contains("global::GA.PermutationOperators.PartiallyMappedCrossover(", g);
         Assert.Contains("global::GA.PermutationOperators.CycleCrossover(", g);
-        Assert.Contains("global::GA.SequenceOperators.Inversion<int>(genome.__ints.Slice(0, 5), rate, ref rng);", g);
+        Assert.Contains("global::GA.SequenceOperators.Inversion<int>(genome.__Span<int>(40, 5), rate, ref rng);", g);
         Assert.Contains("global::GA.SequenceOperators.Swap<int>(", g);
         Assert.Contains("global::GA.SequenceOperators.Insertion<int>(", g);
         Assert.Contains("global::GA.SequenceOperators.Scramble<int>(", g);
         Assert.Contains("global::GA.SequenceOperators.Inversion<float>(", g);
-        Assert.Contains("global::GA.SequenceOperators.Insertion<global::Pt>(global::System.Runtime.InteropServices.MemoryMarshal.Cast<float, global::Pt>(", g);
+        Assert.Contains("global::GA.SequenceOperators.Insertion<global::Pt>(genome.__Span<global::Pt>(144, 5), ", g);
         Assert.Contains("global::GA.SequenceOperators.Scramble<double>(", g);
     }
 
@@ -138,9 +138,9 @@ public class PermutationGeneratorTests
         Assert.Contains("Span<global::Pt>, 3 × Pt (2 floats each) (U = 1)", g.Replace("Span<Pt>", "Span<global::Pt>"));
         Assert.Contains("10 decision variables, 1 mutable unit", g);
         Assert.Contains("only rearranges existing values: new values come from crossover and initialisation", g);
-        Assert.Contains("// Order: ints [0, 10), random permutation of 0..9 (Fisher-Yates).", g);
-        Assert.Contains("// Order: ints [0, 10), inversion.", g);
-        Assert.Contains("// Order: ints [0, 10), order (OX1).", g);
+        Assert.Contains("// Order: bytes [0, 40), random permutation of 0..9 (Fisher-Yates).", g);
+        Assert.Contains("// Order: bytes [0, 40), inversion.", g);
+        Assert.Contains("// Order: bytes [0, 40), order (OX1).", g);
     }
 
     [Fact]
@@ -177,10 +177,10 @@ public class PermutationGeneratorTests
         Assert.Empty(result.GeneratorDiagnostics);
         Assert.Empty(result.CompilationErrors);
         string g = result.Sources.Single();
-        Assert.Contains("// P: ints [0, 9), inversion, rate × 0.5.", g);
-        Assert.Contains("global::GA.SequenceOperators.Inversion<int>(genome.__ints.Slice(0, 9), rate1, ref rng);", g);
-        Assert.Contains("global::GA.SequenceOperators.Swap<float>(genome.__singles.Slice(0, 20), rate1, ref rng);", g);
-        Assert.Contains("// Frozen: ints [9, 18), inversion, never mutated (MutationRateFactor = 0).", g);
+        Assert.Contains("// P: bytes [0, 36), inversion, rate × 0.5.", g);
+        Assert.Contains("global::GA.SequenceOperators.Inversion<int>(genome.__Span<int>(0, 9), rate1, ref rng);", g);
+        Assert.Contains("global::GA.SequenceOperators.Swap<float>(genome.__Span<float>(36, 20), rate1, ref rng);", g);
+        Assert.Contains("// Frozen: bytes [116, 152), inversion, never mutated (MutationRateFactor = 0).", g);
         Assert.Contains("MutationRateFactor = 0.5: effective rate = min(1, mutation rate × 0.5)", g);
         Assert.DoesNotContain("skip1", g); // the sequence genes take rates; only Plain (20 scalars) uses the geometric skip
     }

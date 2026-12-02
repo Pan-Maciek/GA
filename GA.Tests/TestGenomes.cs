@@ -2,7 +2,7 @@ namespace GA.Tests;
 
 public record struct Vec3(double X, double Y, double Z);
 
-/// <summary>Uses every lane and every property shape.</summary>
+/// <summary>Uses every storage type and every property shape.</summary>
 [Genome]
 public readonly ref partial struct MixedGenome
 {

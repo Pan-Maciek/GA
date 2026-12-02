@@ -3,7 +3,7 @@ using System.Runtime.CompilerServices;
 namespace GA;
 
 /// <summary>
-/// Operators for the packed bit lane. Every operator works on the bit range
+/// Operators for the packed bit block. Every operator works on the bit range
 /// [offset, offset + count) and leaves the other bits of the touched words alone.
 /// Crossovers are alias-safe: <c>child</c> may be the same memory as <c>a</c> or <c>b</c>.
 /// </summary>

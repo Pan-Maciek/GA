@@ -6,7 +6,7 @@ namespace GA.Tests;
 public class LayoutAndAccessorTests
 {
     [Fact]
-    public void Record_holds_every_lane()
+    public void Record_holds_every_gene_without_gaps()
     {
         // doubles: 2 * Vec3 + bias = 7 (56 B); bits: ratio 12 + code 8 (range 207 needs 8 bits) + fine 40 = 60 (1 word, 8 B);
         // floats: 5 weights (20 B); ints: count + level = 2 (8 B). 92 B padded to 96.
@@ -26,10 +26,10 @@ public class LayoutAndAccessorTests
         g.Count = 42;
         g.Level = -7;
 
-        // Record of MixedGenome: doubles at 0, bit word at 56, floats at 64, ints at 84.
+        // Record of MixedGenome: bit word at 0, Positions at 8, Bias at 56, Weights at 64, Count at 84, Level at 88.
         var record = storage.RecordBytes(1);
         Assert.Equal(1.5f, MemoryMarshal.Cast<byte, float>(record[64..84])[4]);
-        Assert.Equal([0.1, 0.2, 0.3, -2.5], MemoryMarshal.Cast<byte, double>(record[..56])[3..7].ToArray());
+        Assert.Equal([0.1, 0.2, 0.3, -2.5], MemoryMarshal.Cast<byte, double>(record[8..64])[3..7].ToArray());
         Assert.Equal([42, -7], MemoryMarshal.Cast<byte, int>(record[84..92]).ToArray());
         Assert.All(storage.RecordBytes(0).ToArray(), b => Assert.Equal(0, b)); // neighbours untouched
         Assert.All(storage.RecordBytes(2).ToArray(), b => Assert.Equal(0, b));
@@ -42,11 +42,11 @@ public class LayoutAndAccessorTests
         Assert.Equal(0, (nint)Unsafe.AsPointer(ref storage.Record(0)) % 64);
         Assert.Equal(MixedGenome.RecordSize, (int)Unsafe.ByteOffset(ref storage.Record(0), ref storage.Record(1)));
 
-        // Binary genes land in the bit word at byte 56, after the doubles.
+        // Binary genes land in the bit word at byte 0, before every other gene.
         var g = storage.View<MixedGenome>(1);
         g.Code = 123;
-        Assert.NotEqual(0ul, MemoryMarshal.Read<ulong>(storage.RecordBytes(1)[56..]));
-        Assert.Equal(0ul, MemoryMarshal.Read<ulong>(storage.RecordBytes(0)[56..]));
+        Assert.NotEqual(0ul, MemoryMarshal.Read<ulong>(storage.RecordBytes(1)));
+        Assert.Equal(0ul, MemoryMarshal.Read<ulong>(storage.RecordBytes(0)));
 
         storage.CopyTo(1, storage, 2);
         Assert.True(storage.RecordBytes(1).SequenceEqual(storage.RecordBytes(2)));

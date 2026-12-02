@@ -5,7 +5,7 @@ namespace GA.Benchmarks;
 public enum Direction { North, East, South, West }
 
 /// <summary>
-/// Touches every lane (double, bits, float, int) with a trivial fitness, so engine and operator cost dominates.
+/// Touches every storage type (double, bits, float, int) with a trivial fitness, so engine and operator cost dominates.
 /// Layout: 4 double, 16 + 2 enum bits (1 word), 6 float, 3 int = 88-byte record.
 /// </summary>
 [Genome]
@@ -30,7 +30,7 @@ public readonly ref partial struct Mixed
     public double F() => W[0] + D[1] + N[2] + B + (int)Heading;
 }
 
-/// <summary>A wide single-lane real genome (64 doubles = 512 bytes = 8 cache lines per individual).</summary>
+/// <summary>A wide real genome (64 doubles = 512 bytes = 8 cache lines per individual).</summary>
 [Genome]
 public readonly ref partial struct Wide
 {

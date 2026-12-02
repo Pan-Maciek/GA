@@ -103,6 +103,30 @@ public class GeneratorTests
     }
 
     [Fact]
+    public void Genes_get_their_own_blocks_ordered_by_scalar_size()
+    {
+        var result = Run("""
+            [Genome]
+            public readonly ref partial struct G
+            {
+                [Gene(Length = 3), Domain(-1, 1)] public partial Span<float> A { get; }
+                [Gene, Domain(0, 9)] public partial ref int B { get; }
+                [BinaryGene(Bits = 3)] public partial float C { get; set; }
+                [Gene(Length = 2), Domain(-1, 1)] public partial Span<float> D { get; }
+                [Gene] public partial double E { get; set; }
+            }
+            """);
+        Assert.Empty(result.GeneratorDiagnostics);
+        Assert.Empty(result.CompilationErrors);
+        string g = result.Sources.Single();
+        Assert.Contains("3 bits in 1 ulong at byte 0, E at byte 8, A at byte 16, B at byte 28, D at byte 32; 40 bytes in all", g);
+        Assert.Contains("this.__Span<float>(16, 3)", g);
+        Assert.Contains("ref this.__Ref<int>(28)", g);
+        Assert.Contains("this.__Span<float>(32, 2)", g);
+        Assert.Contains("this.__Ref<double>(8) = value", g);
+    }
+
+    [Fact]
     public void Generated_code_is_documented()
     {
         var result = Run(ValidSource);
@@ -112,7 +136,7 @@ public class GeneratorTests
         Assert.Contains("// Genome layout of G (one individual):", genome);
         Assert.Contains("/// Mutation   Gaussian: x += N(0, σ), σ = 0.1 × (max − min) = 2", genome);
         Assert.Contains("/// Encoding   16-bit fixed point, Gray-coded", genome);
-        Assert.Contains("// Points: floats [0, 8), BLX-α (α = 0.5).", genome);
+        Assert.Contains("// Points: bytes [8, 40), BLX-α (α = 0.5).", genome);
         Assert.Contains("with Score(in G), minimized", problem);
         Assert.Contains("negated because the goal is Minimize", problem);
         Assert.Contains("/// PopulationSize  100 = 10 × D = 100", genome); // 8 (4 points) + 1 int + 1 binary
@@ -138,7 +162,7 @@ public class GeneratorTests
         Assert.Empty(result.CompilationErrors);
         string genome = result.Sources.Single();
 
-        // B1 [0, 12) and B2 [12, 32) are contiguous in the bit lane even with a float gene between them.
+        // B1 [0, 12) and B2 [12, 32) are contiguous in the bit block even with a float gene between them.
         Assert.Contains("// B1, B2: bits [0, 32), bit flip.", genome);
         Assert.Contains("global::GA.BitOperators.Flip(genome.__bits, 0, 32, skip, ref rng);", genome);
         // Mode M sits at bits [32, 34), so B3 at [34, 44) flips separately without touching M's bits.

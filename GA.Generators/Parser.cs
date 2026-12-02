@@ -36,7 +36,7 @@ internal static class Parser
     private static readonly HashSet<string> ReservedNames =
     [
         "RecordSize", "GeneCount", "Create", "Randomize", "Mutate", "Crossover", "DefaultProblem", "DefaultProblemImpl", "RecommendedOptions",
-        "__data", "__singles", "__doubles", "__ints", "__bits", "__Format", "__AppendJoin", "__Mutate", "__Crossover",
+        "__data", "__bits", "__Span", "__Ref", "__Format", "__AppendJoin", "__Mutate", "__Crossover",
     ];
 
     private const double DefaultSigma = 0.1, DefaultAlpha = 0.5; // the attributes' constructor defaults
@@ -600,25 +600,25 @@ internal static class Parser
         if (element.TypeKind == TypeKind.Enum)
             return ParseEnumGene(property, (INamedTypeSymbol)element, shape, isBinary, domainAttr is not null, factor, location, compilation, diagnostics, errorsBefore, ct);
 
-        // ---- element type -> lane -------------------------------------------------------
-        Lane lane;
-        Lane valueLane; // the scalar type the bounds are expressed in
+        // ---- element type -> storage -------------------------------------------------------
+        Storage storage;
+        Storage valueStorage; // the scalar type the bounds are expressed in
         int scalarsPerItem;
         if (isBinary)
         {
             if (shape != GeneShape.Value)
                 Report(diagnostics, Diagnostics.InvalidBinaryGene, location, name, "must be declared as 'partial T Name { get; set; }'");
-            if (!TryScalarLane(element, out valueLane))
+            if (!TryScalarStorage(element, out valueStorage))
             {
                 Report(diagnostics, Diagnostics.InvalidBinaryGene, location, name, "type must be float, double or int");
                 return null;
             }
-            lane = Lane.Bits;
+            storage = Storage.Bits;
             scalarsPerItem = 1;
         }
         else
         {
-            var flatten = TryFlatten(element, 0, out lane, out scalarsPerItem);
+            var flatten = TryFlatten(element, 0, out storage, out scalarsPerItem);
             if (flatten.Error is not null)
             {
                 Report(diagnostics, Diagnostics.UnsupportedStructLayout, location, name, flatten.Struct!.ToDisplayString(), flatten.Error);
@@ -629,13 +629,13 @@ internal static class Parser
                 Report(diagnostics, Diagnostics.UnsupportedGeneType, location, name, element.ToDisplayString());
                 return null;
             }
-            valueLane = lane;
+            valueStorage = storage;
             if ((long)scalarsPerItem * length > int.MaxValue / 2)
                 Report(diagnostics, Diagnostics.InvalidGeneShape, location, name, "Length is too large");
         }
 
         // ---- domain: validated before anything is computed from it ------------------------
-        bool isInteger = valueLane == Lane.Int32;
+        bool isInteger = valueStorage == Storage.Int32;
         if (isInteger && domainAttr is null)
             Report(diagnostics, Diagnostics.IntegerGeneRequiresDomain, location, name);
         bool domainSupplied = !domainErroneous && (domainAttr is not null || !isInteger);
@@ -644,9 +644,9 @@ internal static class Parser
         bool domainValid = domainSupplied && IsFinite(min.Value) && IsFinite(max.Value) && min.Value <= max.Value;
         if (domainSupplied && !domainValid)
             Report(diagnostics, Diagnostics.InvalidDomain, location, name, Format(min.Value), Format(max.Value));
-        else if (domainValid && DomainProblem(valueLane, min.Value, max.Value) is { } problem)
+        else if (domainValid && DomainProblem(valueStorage, min.Value, max.Value) is { } problem)
         {
-            Report(diagnostics, Diagnostics.DomainNotRepresentable, location, name, Format(min.Value), Format(max.Value), valueLane.Keyword(), problem);
+            Report(diagnostics, Diagnostics.DomainNotRepresentable, location, name, Format(min.Value), Format(max.Value), valueStorage.Keyword(), problem);
             domainValid = false;
         }
 
@@ -661,8 +661,8 @@ internal static class Parser
 
         // ---- operators ------------------------------------------------------------------
         var kind = isBinary ? GeneKind.Binary : isInteger ? GeneKind.Integer : GeneKind.Real;
-        var mutation = ParseOperator(property, true, kind, shape, lane, compilation, location, diagnostics);
-        var crossover = ParseOperator(property, false, kind, shape, lane, compilation, location, diagnostics);
+        var mutation = ParseOperator(property, true, kind, shape, storage, compilation, location, diagnostics);
+        var crossover = ParseOperator(property, false, kind, shape, storage, compilation, location, diagnostics);
 
         if (CountErrors(diagnostics) > errorsBefore) return null;
 
@@ -675,8 +675,8 @@ internal static class Parser
             element.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
             scalar,
             kind,
-            lane,
-            valueLane,
+            storage,
+            valueStorage,
             length,
             isBinary ? bits!.Value : scalarsPerItem * length,
             min.Value,
@@ -927,8 +927,8 @@ internal static class Parser
         if (members.Count == 0)
             Report(diagnostics, Diagnostics.InvalidEnumGene, location, name, $"enum '{enumType.ToDisplayString()}' declares no members");
 
-        var mutation = ParseOperator(property, true, GeneKind.Enum, shape, Lane.Bits, compilation, location, diagnostics);
-        var crossover = ParseOperator(property, false, GeneKind.Enum, shape, Lane.Bits, compilation, location, diagnostics);
+        var mutation = ParseOperator(property, true, GeneKind.Enum, shape, Storage.Bits, compilation, location, diagnostics);
+        var crossover = ParseOperator(property, false, GeneKind.Enum, shape, Storage.Bits, compilation, location, diagnostics);
 
         if (CountErrors(diagnostics) > errorsBefore) return null;
 
@@ -940,8 +940,8 @@ internal static class Parser
             enumType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
             ElementIsScalar: false,
             GeneKind.Enum,
-            Lane.Bits,
-            ValueLane: Lane.Int32,
+            Storage.Bits,
+            ValueStorage: Storage.Int32,
             Length: 1,
             Count: BitsFor((ulong)(members.Count - 1)),
             Min: 0,
@@ -954,7 +954,7 @@ internal static class Parser
     }
 
     /// <summary>
-    /// A permutation gene: <c>[PermutationGene(Length = n)] partial Span&lt;int&gt; Name { get; }</c>. It lives in the int lane
+    /// A permutation gene: <c>[PermutationGene(Length = n)] partial Span&lt;int&gt; Name { get; }</c>. It is stored as ints
     /// (n scalars), has no domain (the values are 0..n-1) and counts as n decision variables but one mutable unit.
     /// </summary>
     private static GeneModel? ParsePermutationGene(
@@ -989,8 +989,8 @@ internal static class Parser
         if (!IsFinite(factor) || factor < 0)
             Report(diagnostics, Diagnostics.InvalidMutationRateFactor, location, name, Format(factor));
 
-        var mutation = ParseOperator(property, true, GeneKind.Permutation, GeneShape.Span, Lane.Int32, compilation, location, diagnostics);
-        var crossover = ParseOperator(property, false, GeneKind.Permutation, GeneShape.Span, Lane.Int32, compilation, location, diagnostics);
+        var mutation = ParseOperator(property, true, GeneKind.Permutation, GeneShape.Span, Storage.Int32, compilation, location, diagnostics);
+        var crossover = ParseOperator(property, false, GeneKind.Permutation, GeneShape.Span, Storage.Int32, compilation, location, diagnostics);
 
         if (CountErrors(diagnostics) > errorsBefore) return null;
 
@@ -1002,8 +1002,8 @@ internal static class Parser
             "int",
             ElementIsScalar: true,
             GeneKind.Permutation,
-            Lane.Int32,
-            ValueLane: Lane.Int32,
+            Storage.Int32,
+            ValueStorage: Storage.Int32,
             Length: length,
             Count: length,
             Min: 0,
@@ -1015,17 +1015,17 @@ internal static class Parser
     }
 
     /// <summary>Why a finite, ordered domain cannot be used for the given scalar type, or null when it can.</summary>
-    private static string? DomainProblem(Lane lane, double min, double max)
+    private static string? DomainProblem(Storage storage, double min, double max)
     {
-        switch (lane)
+        switch (storage)
         {
-            case Lane.Int32:
+            case Storage.Int32:
                 if (min < int.MinValue || max > int.MaxValue)
                     return $"bounds must be within [{int.MinValue.ToString(CultureInfo.InvariantCulture)}, {int.MaxValue.ToString(CultureInfo.InvariantCulture)}]";
                 if (Math.Floor(min) != min || Math.Floor(max) != max)
                     return "bounds of integer genes must be whole numbers";
                 return null;
-            case Lane.Single:
+            case Storage.Single:
                 if (Math.Abs(min) > float.MaxValue || Math.Abs(max) > float.MaxValue)
                     return $"bounds must be within ±{Format(float.MaxValue)}";
                 if ((double)(float)max - (float)min > float.MaxValue)
@@ -1037,7 +1037,7 @@ internal static class Parser
     }
 
     private static OpModel ParseOperator(
-        IPropertySymbol property, bool mutation, GeneKind kind, GeneShape shape, Lane lane,
+        IPropertySymbol property, bool mutation, GeneKind kind, GeneShape shape, Storage storage,
         Compilation compilation, LocationInfo? location, List<DiagnosticInfo> diagnostics)
     {
         var rules = KindOperators[kind];
@@ -1074,8 +1074,8 @@ internal static class Parser
                 if (attr.AttributeClass!.TypeArguments.Length != 1) continue;
                 var operatorType = attr.AttributeClass.TypeArguments[0];
                 if (operatorType.TypeKind == TypeKind.Error) continue; // CS0246 already
-                var laneType = compilation.GetSpecialType(LaneSpecialType(lane));
-                var iface = compilation.GetTypeByMetadataName(mutation ? "GA.IMutation`1" : "GA.ICrossover`1")?.Construct(laneType);
+                var scalarType = compilation.GetSpecialType(StorageSpecialType(storage));
+                var iface = compilation.GetTypeByMetadataName(mutation ? "GA.IMutation`1" : "GA.ICrossover`1")?.Construct(scalarType);
                 if (iface is null || !operatorType.AllInterfaces.Contains(iface, SymbolEqualityComparer.Default))
                 {
                     Report(diagnostics, Diagnostics.InvalidCustomOperator, location, operatorType.ToDisplayString(), property.Name,
@@ -1091,8 +1091,8 @@ internal static class Parser
                 custom = operatorType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
             }
 
-            // Parameters are emitted as literals of the lane type: they must be finite and fit it.
-            bool representable = IsFinite(parameter) && (lane != Lane.Single || Math.Abs(parameter) <= float.MaxValue);
+            // Parameters are emitted as literals of the storage type: they must be finite and fit it.
+            bool representable = IsFinite(parameter) && (storage != Storage.Single || Math.Abs(parameter) <= float.MaxValue);
             (bool valid, string requirement) = op.Kind switch
             {
                 OpKind.Gaussian => (parameter > 0, "a finite value > 0"),
@@ -1104,7 +1104,7 @@ internal static class Parser
             {
                 Report(diagnostics, Diagnostics.InvalidGeneShape, location, property.Name,
                     $"invalid parameter {Format(parameter)} for operator '{attr.AttributeClass!.Name}'; it must be {requirement}" +
-                    (lane == Lane.Single ? " that fits in a float" : ""));
+                    (storage == Storage.Single ? " that fits in a float" : ""));
                 continue;
             }
 
@@ -1342,14 +1342,14 @@ internal static class Parser
         return bits;
     }
 
-    private static bool TryScalarLane(ITypeSymbol type, out Lane lane)
+    private static bool TryScalarStorage(ITypeSymbol type, out Storage storage)
     {
         switch (type.SpecialType)
         {
-            case SpecialType.System_Single: lane = Lane.Single; return true;
-            case SpecialType.System_Double: lane = Lane.Double; return true;
-            case SpecialType.System_Int32: lane = Lane.Int32; return true;
-            default: lane = default; return false;
+            case SpecialType.System_Single: storage = Storage.Single; return true;
+            case SpecialType.System_Double: storage = Storage.Double; return true;
+            case SpecialType.System_Int32: storage = Storage.Int32; return true;
+            default: storage = default; return false;
         }
     }
 
@@ -1360,31 +1360,31 @@ internal static class Parser
     /// the default layout, so that <c>sizeof(T) == count * sizeof(scalar)</c> and the generated code can
     /// reinterpret a run of scalars as items with <c>MemoryMarshal.Cast</c>.
     /// </summary>
-    private static FlattenResult TryFlatten(ITypeSymbol type, int depth, out Lane lane, out int count)
+    private static FlattenResult TryFlatten(ITypeSymbol type, int depth, out Storage storage, out int count)
     {
         count = 1;
-        if (TryScalarLane(type, out lane)) return new(true);
+        if (TryScalarStorage(type, out storage)) return new(true);
         count = 0;
         if (depth > 8 || type.TypeKind != TypeKind.Struct || type.IsRefLikeType || type.SpecialType != SpecialType.None)
             return new(false);
 
         if (LayoutProblem(type) is { } problem) return new(false, type, problem);
 
-        Lane? common = null;
+        Storage? common = null;
         foreach (var field in type.GetMembers().OfType<IFieldSymbol>())
         {
             if (field.IsStatic || field.IsConst) continue;
             if (field.IsFixedSizeBuffer) return new(false);
             if (HasAttribute(field, FieldOffsetAttribute))
                 return new(false, type, $"field '{field.Name}' has [FieldOffset]");
-            var inner = TryFlatten(field.Type, depth + 1, out var fieldLane, out int fieldCount);
+            var inner = TryFlatten(field.Type, depth + 1, out var fieldStorage, out int fieldCount);
             if (!inner.Ok) return inner;
-            if (common is not null && common != fieldLane) return new(false);
-            common = fieldLane;
+            if (common is not null && common != fieldStorage) return new(false);
+            common = fieldStorage;
             count += fieldCount;
         }
         if (common is null) return new(false);
-        lane = common.Value;
+        storage = common.Value;
         return new(true);
     }
 
@@ -1413,11 +1413,11 @@ internal static class Parser
         return null;
     }
 
-    private static SpecialType LaneSpecialType(Lane lane) => lane switch
+    private static SpecialType StorageSpecialType(Storage storage) => storage switch
     {
-        Lane.Single => SpecialType.System_Single,
-        Lane.Double => SpecialType.System_Double,
-        Lane.Int32 => SpecialType.System_Int32,
+        Storage.Single => SpecialType.System_Single,
+        Storage.Double => SpecialType.System_Double,
+        Storage.Int32 => SpecialType.System_Int32,
         _ => SpecialType.System_UInt64,
     };
 

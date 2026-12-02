@@ -66,6 +66,28 @@ Status: everything ticked below is merged into `main`.
 - [ ] **17. Skip unchanged children.** Saves about 4% of evaluations at the default rates.
 - [ ] **19. Uniform crossover bias, tournaments without replacement.**
 
+## Wave 4: gene types
+
+One implementing agent at a time: every item touches the parser, layout and emitter. Ids are reserved from GA047.
+
+- [x] **26. Replace the lanes with one block per gene.** Each gene gets its own aligned block; blocks are ordered by
+  alignment (8, 4, 2, 1 bytes), so scalar genes still need no padding between them. Single-bit and other packed genes
+  keep sharing one block of `ulong` words, so adjacent bit flips stay merged. Seeded results must not change.
+  Exception to the "same generated code" rule.
+- [ ] **27. All integer types.** `sbyte`, `byte`, `short`, `ushort`, `uint`, `long`, `ulong` next to `int`
+  (`IntegerOperators` already handles them). `[Domain]` gets `(long, long)` and `(ulong, ulong)` constructors and the
+  generator keeps integer bounds exact. A domain stays required. Not planned: `Half`, `decimal`, dates, `[Flags]`.
+- [ ] **28. Smaller-type suggestion.** Info diagnostic, not a warning, when an integer `Span` gene's domain fits a smaller
+  type and switching saves at least 64 bytes per record. Never for scalars or permutation genes. Id GA047. Needs 27.
+- [ ] **29. `bool` genes and `BitSet`.** `[Gene] partial bool X { get; set; }` (1 bit) and
+  `[Gene(Length = 200)] partial BitSet Selected { get; }` with an indexer, `Length`, `CountSet()`, `SetBits` and bulk
+  and/or/xor. A `BitSet` starts on its own word and its unused bits stay 0, so it works on whole words: popcnt/tzcnt through
+  `BitOperations`, `Vector<T>` for bulk operations. The TeamSplit sample uses it. Id GA048.
+- [ ] **30. `Span<TEnum>` genes**. Stored as the enum's underlying type, items always move whole, mutation
+  picks another declared member. User code can write undeclared values through the span. Needs 27.
+- [ ] **31. Mixed-type structs**. `Span<Layer>` for `record struct Layer(int Units, float Dropout, ...)`,
+  stored as contiguous items like nested genomes, with `[Domain]` and operators per field. Needs 26. Ids GA049-GA050.
+
 ## Later
 
 - [ ] **8. Runtime-sized problems.** Lengths and domains only known at run time.

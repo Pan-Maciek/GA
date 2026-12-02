@@ -68,22 +68,23 @@ and partial properties.
 ### Genome: the representation
 A `ref partial struct` (preferably `readonly`) is a **view** over one individual's slice of the
 population storage. It lives only as long as you hold it. The population is one pinned,
-cache-line-aligned buffer holding a fixed-size *record* per individual, and each record is split
-into *lanes* ordered by alignment:
+cache-line-aligned buffer holding a fixed-size *record* per individual, and each gene is one
+contiguous *block* at a fixed offset in it:
 
 ```
 individual i at byte i * RecordSize:
-┌──────────────┬──────────────┬─────────────┬───────────┬─────────┐
-│ double lane  │ bit lane     │ float lane  │ int lane  │ padding │  RecordSize = multiple of 8
-│              │ (ulong words)│             │           │         │
-└──────────────┴──────────────┴─────────────┴───────────┴─────────┘
+┌───────────────┬──────────────┬──────────────┬─────────┬────────────────┐
+│ bit block     │ 8-byte genes │ 4-byte genes │ padding │ nested genomes │  RecordSize = multiple of 8
+│ (ulong words) │ (double)     │ (float, int) │         │                │
+└───────────────┴──────────────┴──────────────┴─────────┴────────────────┘
 ```
 
-All of an individual's genes are therefore adjacent in memory, and copying an individual is one
-block copy (nested genomes follow the lanes, see below). To the engine a record is just `RecordSize` bytes; only the generated genome knows what
-is inside. The view holds a single `ref byte` to its record, and the generator bakes every lane's byte
-offset in as a constant, so a gene access is a fixed offset from that reference with no bounds
-checks. Each gene gets a contiguous range in its lane, so an operator runs one tight loop over a span.
+Binary and enum genes are packed together in the bit block. The other genes are ordered by the size of their
+scalars, then by declaration, so no padding is needed between them; they are padded
+to a multiple of 8 as a whole. All of an individual's genes are adjacent in memory, and copying an individual is one block copy. To the
+engine a record is just `RecordSize` bytes; only the generated genome knows what is inside. The view holds a single
+`ref byte` to its record, and the generator bakes every gene's byte offset in as a constant, so reading a scalar gene
+compiles to a single load without bounds checks, and an operator runs one tight loop over a gene's span.
 Scores and constraint violations are kept in separate dense `double[]` arrays, not in the records,
 because tournament selection reads them at random indices.
 
@@ -100,20 +101,20 @@ because tournament selection reads them at random indices.
 
 `T` can be `float`, `double`, `int`, or any struct whose fields all share one of those types, for
 example `record struct Point(float X, float Y)`. Nested structs are fine too. A `Span<Point>` is just
-a reinterpretation of the float lane.
+a view over contiguous floats.
 
 The values a gene may take are set with `[Domain(min, max)]` (both inclusive), separately from the
 `[Gene]` / `[BinaryGene]` attribute that picks the representation. Real genes without `[Domain]` use
 [-1, 1]; integer genes must declare one (GA033).
 
 An enum gene's values are the enum's declared members, so it takes no `[Domain]`. It stores the
-*index* of a member in the bit lane, using the fewest bits that fit them (4 members → 2 bits, 5 → 3).
+*index* of a member in the bit block, using the fewest bits that fit them (4 members → 2 bits, 5 → 3).
 Members that share a value count once, and `[Flags]` combinations that aren't declared are never
 produced. Its operators only ever write a whole valid index, so the gene always holds a declared
 value. Setting an undeclared value such as `(Direction)42` throws. Enum genes are scalar
 `{ get; set; }` properties only; for several, declare several properties.
 
-A **permutation gene** is always a permutation of `0..n-1` (each value exactly once), stored in the int lane. It is
+A **permutation gene** is always a permutation of `0..n-1` (each value exactly once), stored as ints. It is
 declared as `[PermutationGene(Length = n)] public partial Span<int> Name { get; }` with n >= 1, takes no `[Domain]`,
 and cannot be combined with `[Gene]` or `[BinaryGene]` (GA044). It starts as a random permutation (Fisher-Yates), and
 its crossovers and mutations keep it one, so no repair or penalty is needed for orderings such as tours, schedules
@@ -145,9 +146,9 @@ A `Span` of ref structs is impossible, so several children are a `GenomeSpan<T>`
 returns a view (an `IndexOutOfRangeException` outside `[0, Length)`), and `foreach`, all without allocating. Nested
 genomes are views like any other: writes go straight to the parent's record.
 
-- **Storage.** The parent's own lanes keep their layout at the start of the record. The nested blocks follow in
+- **Storage.** The parent's own genes keep their layout at the start of the record. The nested blocks follow in
   declaration order, each a contiguous child record (`Length` of them for a `GenomeSpan`), and the generator bakes their
-  offsets in as constants. The record size is the sum: own lanes + every child's `RecordSize` x its `Length`. Children can
+  offsets in as constants. The record size is the sum: own genes + every child's `RecordSize` x its `Length`. Children can
   nest further, to any depth up to 32, and a genome may consist only of nested genomes.
 - **Operators.** The parent's `Randomize`, `Mutate` (both overloads) and `Crossover` call the child's generated ones on
   each nested view, after the parent's own genes and in declaration order. A child therefore keeps its own per-gene
@@ -344,7 +345,7 @@ sealed record Pulse(float Low, float High) : IRate
 ### Generated code is documented
 Like the Regex source generator, the output is meant to be read:
 
-- each genome starts with a **layout table** (lane, range, gene, type, totals, default mutation rate)
+- each genome starts with a **layout table** (position, gene, type, totals, default mutation rate)
 - every gene accessor has **`<remarks>`** shown in IntelliSense: storage, domain, encoding resolution,
   and both operators with their effective parameters
 - each operator call in `Randomize` / `Mutate` / `Crossover` is preceded by a one-line explanation

@@ -11,7 +11,7 @@ namespace GA.Generators;
 
 // All model types are value-equatable so the incremental pipeline can cache them.
 
-internal enum Lane { Single, Double, Int32, Bits }
+internal enum Storage { Single, Double, Int32, Bits }
 
 /// <summary>What a gene encodes; decides its storage, the operators it accepts and its defaults.</summary>
 internal enum GeneKind { Real, Integer, Binary, Enum, Permutation }
@@ -51,12 +51,12 @@ internal sealed record GeneModel(
     GeneShape Shape,
     string PropertyType,   // fully qualified type of the property (e.g. global::System.Span<global::Point>)
     string ElementType,    // fully qualified element type (e.g. global::Point)
-    bool ElementIsScalar,  // element type is the lane scalar itself
+    bool ElementIsScalar,  // element type is the storage scalar itself
     GeneKind Kind,
-    Lane Lane,             // where the gene is stored
-    Lane ValueLane,        // the scalar type of its values and bounds (Int32 for enum indices)
+    Storage Storage,             // where the gene is stored
+    Storage ValueStorage,        // the scalar type of its values and bounds (Int32 for enum indices)
     int Length,            // items for Span<T> genes, 1 otherwise
-    int Count,             // scalars in the lane (or bits for Lane.Bits)
+    int Count,             // scalars in the storage (or bits for Storage.Bits)
     double Min,
     double Max,
     bool Gray,
@@ -66,7 +66,7 @@ internal sealed record GeneModel(
     double MutationRateFactor = 1) // effective mutation rate = min(1, rate * factor); 0 = never mutated
 {
     /// <summary>Values are whole numbers: integer genes, binary-encoded ints and enum indices.</summary>
-    public bool IsInteger => ValueLane == Lane.Int32;
+    public bool IsInteger => ValueStorage == Storage.Int32;
 
     /// <summary>The gene is mutated by rearranging its items, once per gene: a permutation gene or a Span gene with a sequence mutation.</summary>
     public bool IsSequenceMutated => Mutation.Kind is OpKind.Inversion or OpKind.Swap or OpKind.Insertion or OpKind.Scramble;
@@ -142,7 +142,7 @@ internal sealed record GenomeModel(
     FitnessModel? Fitness,
     OptionsModel? Options,
     EquatableArray<DiagnosticInfo> Diagnostics,
-    EquatableArray<NestedModel> Nested = default); // nested genomes: their blocks follow the own lanes in a record
+    EquatableArray<NestedModel> Nested = default); // nested genomes: their blocks follow the own genes in a record
 
 internal sealed record LocationInfo(string FilePath, TextSpan Span, LinePositionSpan LineSpan)
 {
@@ -175,12 +175,12 @@ internal static class Text
         _ => "enum",
     };
 
-    /// <summary>The C# keyword of a lane's scalar.</summary>
-    public static string Keyword(this Lane lane) => lane switch
+    /// <summary>The C# keyword of the scalar a gene is stored as.</summary>
+    public static string Keyword(this Storage storage) => storage switch
     {
-        Lane.Single => "float",
-        Lane.Double => "double",
-        Lane.Int32 => "int",
+        Storage.Single => "float",
+        Storage.Double => "double",
+        Storage.Int32 => "int",
         _ => "ulong",
     };
 

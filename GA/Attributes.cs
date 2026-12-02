@@ -97,7 +97,7 @@ public sealed class BinaryGeneAttribute : Attribute
 
 /// <summary>
 /// A permutation gene: <c>[PermutationGene(Length = n)] public partial Span&lt;int&gt; Name { get; }</c>, always a
-/// permutation of 0..n-1 (each value exactly once), stored in the int lane. It takes no <see cref="DomainAttribute"/>
+/// permutation of 0..n-1 (each value exactly once), stored as ints. It takes no <see cref="DomainAttribute"/>
 /// and cannot be combined with <see cref="GeneAttribute"/> or <see cref="BinaryGeneAttribute"/>; the get-only
 /// <c>Span&lt;int&gt;</c> shape is the only one allowed (GA044).
 /// <para>

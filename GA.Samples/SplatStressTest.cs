@@ -85,10 +85,10 @@ public readonly struct SplatBlockBlendCrossover : ICrossover<float>
 
 public record struct Vec2(float X, float Y);
 
-/// <summary>7 contiguous floats (flattened automatically into the float lane by GA.Generators).</summary>
+/// <summary>7 contiguous floats (stored as contiguous floats by GA.Generators).</summary>
 public record struct GaussianSplat(Vec2 Center, Vec2 LogScale, float Angle, float Weight, float Sharpness);
 
-/// <summary>5 members -> packed into 3 bits in the bit lane; non-power-of-two exercises index bounds.</summary>
+/// <summary>5 members -> packed into 3 bits in the bit block; non-power-of-two exercises index bounds.</summary>
 public enum BlendKind
 {
     Additive,
@@ -98,7 +98,7 @@ public enum BlendKind
     Quadratic,
 }
 
-/// <summary>3 members -> packed into 2 bits in the bit lane.</summary>
+/// <summary>3 members -> packed into 2 bits in the bit block.</summary>
 public enum SymmetryKind
 {
     None,
@@ -107,7 +107,7 @@ public enum SymmetryKind
 }
 
 // =================================================================================================
-// Full-spectrum genome: exercises ALL 4 lanes (double, bits, float, int), all gene shapes,
+// Full-spectrum genome: exercises all 4 storage types (double, bits, float, int), all gene shapes,
 // nested structs, cross-64-bit-word binary genes, enums, and custom operators.
 // =================================================================================================
 
@@ -116,23 +116,23 @@ public readonly ref partial struct SplatScene
 {
     public const int MaxSplats = 32;
 
-    // 1. Float lane: 32 nested structs x 7 floats = 224 floats (896 bytes), custom mutation + crossover.
+    // 1. Float genes: 32 nested structs x 7 floats = 224 floats (896 bytes), custom mutation + crossover.
     [Gene(Length = MaxSplats), Domain(-1.0, 1.0)]
     [Mutation<CauchyGaussianMutation>, Crossover<SplatBlockBlendCrossover>]
     public partial Span<GaussianSplat> Splats { get; }
 
-    // 2. Double lane: 4 high-precision tone-mapping parameters (gain, bias, contrast, falloff).
+    // 2. Double genes: 4 high-precision tone-mapping parameters (gain, bias, contrast, falloff).
     [Gene(Length = 4), Domain(-1.5, 1.5), GaussianMutation(0.03), SbxCrossover(20)]
     public partial Span<double> Tone { get; }
 
-    // 3. Int lane (Span<int> + ref int): multi-resolution octave per splat + active splat budget.
+    // 3. Int genes (Span<int> + ref int): multi-resolution octave per splat + active splat budget.
     [Gene(Length = MaxSplats), Domain(0, 3), CreepMutation(1), TwoPointCrossover]
     public partial Span<int> Octave { get; }
 
     [Gene, Domain(12, MaxSplats), CreepMutation(2), ArithmeticCrossover]
     public partial ref int ActiveCount { get; }
 
-    // 4. Bit lane: 2 enums + 5 fixed-point binary genes = 150 bits across 3 ulong words,
+    // 4. Bit genes: 2 enums + 5 fixed-point binary genes = 150 bits across 3 ulong words,
     //    deliberately straddling both bit-64 and bit-128 word boundaries!
     [Gene]
     public partial BlendKind Blend { get; set; }
@@ -620,7 +620,7 @@ public static class SplatStressTest
         Console.WriteLine("  STRESS TEST: Constrained Anisotropic 2D Gaussian Splatting & Wavefield GA");
         Console.WriteLine("================================================================================");
         Console.WriteLine($"  Hardware   : {threads} logical CPUs | Vector256={Vector256.IsHardwareAccelerated} | AVX2={Avx2.IsSupported} | FMA={Fma.IsSupported}");
-        Console.WriteLine($"  Genome     : SplatScene ({SplatScene.RecordSize} B/record, {SplatScene.GeneCount} mutable units across all 4 lanes)");
+        Console.WriteLine($"  Genome     : SplatScene ({SplatScene.RecordSize} B/record, {SplatScene.GeneCount} mutable units across all 4 storage types)");
         Console.WriteLine($"               + CompactSplatScene ({CompactSplatScene.RecordSize} B/record, {CompactSplatScene.GeneCount} mutable units)");
         Console.WriteLine($"  Canvas     : {SplatProblem.Width}x{SplatProblem.Height} ({SplatProblem.Pixels:N0} px = {SplatProblem.Pixels * sizeof(float) / 1024} KB stackalloc in L1d cache)");
         Console.WriteLine();
@@ -791,11 +791,11 @@ public static class SplatStressTest
 
         // -----------------------------------------------------------------------------------------
         // Phase 3: Engine Torture & Invariant Verification
-        //          1. Parallel vs Serial bit-exact determinism across all 4 lanes + Repair + Constraints
+        //          1. Parallel vs Serial bit-exact determinism across all 4 storage types + Repair + Constraints
         //          2. Domain, enum, and feasibility rule invariants on 2,048 individuals
         //          3. Zero-byte steady-state allocation guard
         // -----------------------------------------------------------------------------------------
-        Console.WriteLine("[Phase 3/3] Determinism, Lane Invariant & Zero-Allocation Torture Check");
+        Console.WriteLine("[Phase 3/3] Determinism, Gene Invariant & Zero-Allocation Torture Check");
         var sw3 = Stopwatch.StartNew();
 
         var detPar = new GeneticAlgorithm<SplatScene>(problem, o => o with { PopulationSize = 512, Seed = 424242UL, Parallel = true });
@@ -814,7 +814,7 @@ public static class SplatStressTest
         sw3.Stop();
 
         long rssMb = proc.WorkingSet64 / (1024 * 1024);
-        Console.WriteLine($"  -> Parallel vs Serial (512 pop x 36 gens, all 4 lanes + Repair + 2 Constraints): BIT-EXACT MATCH");
+        Console.WriteLine($"  -> Parallel vs Serial (512 pop x 36 gens, all 4 storage types + Repair + 2 Constraints): BIT-EXACT MATCH");
         Console.WriteLine($"  -> Domain, cross-word BitCodec, Enum & Deb feasibility invariants (7,680 individuals): ALL PASSED");
         Console.WriteLine($"  -> Serial steady-state Step() heap allocation: {allocSingleStep} bytes | Process RSS: {rssMb} MB ({sw3.ElapsedMilliseconds} ms)");
         Console.WriteLine();
@@ -884,11 +884,11 @@ public static class SplatStressTest
         {
             SplatScene g = ga[i];
             foreach (float f in MemoryMarshal.Cast<GaussianSplat, float>(g.Splats))
-                if (!(f >= -1f && f <= 1f)) throw new InvalidOperationException($"Float lane out of domain: {f}");
+                if (!(f >= -1f && f <= 1f)) throw new InvalidOperationException($"Float genes out of domain: {f}");
             foreach (double d in g.Tone)
-                if (!(d >= -1.5 && d <= 1.5)) throw new InvalidOperationException($"Double lane out of domain: {d}");
+                if (!(d >= -1.5 && d <= 1.5)) throw new InvalidOperationException($"Double genes out of domain: {d}");
             foreach (int o in g.Octave)
-                if (o is < 0 or > 3) throw new InvalidOperationException($"Int lane Octave out of domain: {o}");
+                if (o is < 0 or > 3) throw new InvalidOperationException($"Int genes Octave out of domain: {o}");
             if (g.ActiveCount is < 12 or > SplatScene.MaxSplats)
                 throw new InvalidOperationException($"Ref int ActiveCount out of domain: {g.ActiveCount}");
             if (!Enum.IsDefined(g.Blend) || !Enum.IsDefined(g.Symmetry))

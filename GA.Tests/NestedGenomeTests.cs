@@ -8,7 +8,7 @@ namespace GA.Tests;
 
 public enum Fuel { Petrol, Diesel, Electric }
 
-/// <summary>Every lane: float, double, int, and the bit lane (binary and enum genes).</summary>
+/// <summary>Every storage type: float, double, int, and bits (binary and enum genes).</summary>
 [Genome]
 public readonly ref partial struct Engine
 {
@@ -19,7 +19,7 @@ public readonly ref partial struct Engine
     [Gene] public partial Fuel Fuel { get; set; }
 }
 
-/// <summary>Floats, ints, and a permutation in the int lane.</summary>
+/// <summary>Floats, ints, and a permutation.</summary>
 [Genome]
 public readonly ref partial struct Wheel
 {
