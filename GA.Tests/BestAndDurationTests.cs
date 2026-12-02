@@ -24,6 +24,29 @@ public class BestAndDurationTests
     }
 
     [Fact]
+    public void Stagnant_generations_count_since_the_last_improvement()
+    {
+        var ga = GeneticAlgorithm.Create<Sphere>(Wild);
+        Assert.Equal(0, ga.StagnantGenerations);
+        int expected = 0, longest = 0, improvements = 0;
+        double best = ga.BestFitness;
+        for (int i = 0; i < 200; i++)
+        {
+            ga.Step();
+            if (ga.BestFitness < best) { expected = 0; improvements++; }
+            else expected++;
+            best = ga.BestFitness;
+            longest = Math.Max(longest, expected);
+            Assert.Equal(expected, ga.StagnantGenerations);
+        }
+        Assert.True(improvements > 0 && longest > 1, "the test needs both improvements and stagnation");
+
+        var stopped = GeneticAlgorithm.Create<Sphere>(Wild);
+        stopped.Run(100_000, g => g.StagnantGenerations >= 5);
+        Assert.Equal(5, stopped.StagnantGenerations);
+    }
+
+    [Fact]
     public void Best_matches_a_reevaluation_of_its_genes()
     {
         var ga = GeneticAlgorithm.Create<Sphere>(Wild);

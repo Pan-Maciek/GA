@@ -96,6 +96,7 @@ public class GeneticAlgorithm<TGenome>
     private double _bestScore;                      // canonical score and violation of _bestStore's record
     private double _bestViolation;
     private bool _hasBest;
+    private int _bestGeneration;                    // the generation _bestStore's record comes from
     private long _elapsedTicks;
 
     /// <summary>Adjusts the problem's default options, e.g. <c>o =&gt; o with { Seed = 1 }</c>.</summary>
@@ -174,6 +175,12 @@ public class GeneticAlgorithm<TGenome>
     /// <see cref="GaOptions.MaxDuration"/> by the <c>Run</c> overloads.
     /// </summary>
     public TimeSpan Elapsed => TimeSpan.FromTicks(_elapsedTicks);
+
+    /// <summary>
+    /// Generations since <see cref="Best"/> last improved; 0 right after an improvement. Any strict improvement counts,
+    /// however small. For stop conditions, e.g. <c>ga.Run(stop: g =&gt; g.StagnantGenerations &gt;= 200)</c>.
+    /// </summary>
+    public int StagnantGenerations => Generation - _bestGeneration;
 
     /// <summary>
     /// Index in the current population of this generation's best individual (see <see cref="Scores"/>, <see cref="this[int]"/>).
@@ -373,7 +380,7 @@ public class GeneticAlgorithm<TGenome>
         double violation = _violations[best], score = _scores[best];
         if (_hasBest && !(violation != _bestViolation ? violation < _bestViolation : score > _bestScore)) return;
         _current.CopyTo(best, _bestStore, 0);
-        (_bestScore, _bestViolation, _hasBest) = (score, violation, true);
+        (_bestScore, _bestViolation, _hasBest, _bestGeneration) = (score, violation, true, Generation);
     }
 
     private void ForRange(int start, int end, Action<int, int> body)

@@ -17,7 +17,8 @@ of that analysis. Tick a box only when the change is merged into the main workin
 ## Wave 1
 
 Status: items 2 (docs), 3, 4, 5, 6, 7, 9, 12 and 16 are implemented in the worktree
-`.claude/worktrees/agent-ae3834679e7452a91`, not yet in the main working tree. Nothing is committed.
+`.claude/worktrees/agent-ae3834679e7452a91`, committed on its branch
+`worktree-agent-ae3834679e7452a91`, not yet merged into the main working tree.
 
 ### A. Engine and selection
 - [ ] **5. Keep the best solution.** The engine copies the best individual ever seen into its own one-record storage.
@@ -56,8 +57,8 @@ Status: items 2 (docs), 3, 4, 5, 6, 7, 9, 12 and 16 are implemented in the workt
 - [ ] **1. Small chunks for slow fitness.** Chunks hold at least 16 individuals, so a population of 50 uses 4 of 12 cores.
   Proposal: measure evaluation time and shrink chunks down to 1 when fitness is slow.
 - [ ] **2. Re-scoring.** Optional `Reevaluate()` that re-scores the whole population after manual edits.
-- [ ] **6b. Other stop conditions.** `StagnantGenerations` (generations since the best last improved), a
-  `CancellationToken` on `Run`, and a returned stop reason.
+- [ ] **6b. Other stop conditions.** `StagnantGenerations` (generations since the best last improved) is implemented.
+  Undecided: a `CancellationToken` on `Run`, and a returned stop reason.
 - [ ] **10. Pluggable replacement.** Who survives into the next generation. Today: elites + children. Proposal: add
   (μ+λ), the best N of parents and children together. NSGA-II needs it.
 - [ ] **11. Rates that change during a run.** Proposal: a `GaOptions` callback called once per generation that returns the

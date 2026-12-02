@@ -304,6 +304,9 @@ something else: the index of the best individual of the *current* generation (se
 overshoot by one generation. The budget belongs to the engine, not to a `Run` call: after it is used up, a
 further `Run` returns immediately. Calling `Step` directly ignores it.
 
+`StagnantGenerations` counts the generations since `Best` last improved (by any amount), so a run can give up when it
+is stuck: `ga.Run(stop: g => g.StagnantGenerations >= 200)`. `MaxGenerations` and `MaxDuration` still apply.
+
 Genes written through a view (`ga[i]`) between steps are not re-scored, so that individual's stored fitness
 goes stale. The best-ever copy is not affected by such writes.
 
