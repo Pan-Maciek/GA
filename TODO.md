@@ -16,53 +16,50 @@ of that analysis. Tick a box only when the change is merged into the main workin
 
 ## Wave 1
 
-Status: items 2 (docs), 3, 4, 5, 6, 7, 9, 12 and 16 are implemented in the worktree
-`.claude/worktrees/agent-ae3834679e7452a91`, committed on its branch
-`worktree-agent-ae3834679e7452a91`, not yet merged into the main working tree.
+Status: everything ticked below is merged into `main`.
 
 ### A. Engine and selection
-- [ ] **5. Keep the best solution.** The engine copies the best individual ever seen into its own one-record storage.
+- [x] **5. Keep the best solution.** The engine copies the best individual ever seen into its own one-record storage.
   `Best`, `BestFitness`, `BestViolation` and `BestIsFeasible` describe that copy, so nothing is lost with `EliteCount = 0`.
   `BestIndex` stays the best of the *current* generation. `Best` is a live view: it stays valid, but shows the new best
   after an improvement. `SnapshotBest()` returns a `Solution<TGenome>` (genes, fitness, violation) that never changes.
-- [ ] **6. Duration limit.** `Elapsed` = total time spent in the initial evaluation and in `Step`. `GaOptions.MaxDuration`
+- [x] **6. Duration limit.** `Elapsed` = total time spent in the initial evaluation and in `Step`. `GaOptions.MaxDuration`
   (`TimeSpan?`, default none) ends every `Run` overload once `Elapsed` reaches it. It is checked between generations, so a
   run can overshoot by one generation. It is a budget for the engine, not per `Run` call.
-- [ ] **9. Rank selection.** `Selection.Rank(pressure = 2)`, linear ranking, pressure in [1, 2]. Ties share their average
+- [x] **9. Rank selection.** `Selection.Rank(pressure = 2)`, linear ranking, pressure in [1, 2]. Ties share their average
   rank; ranking follows the feasibility rules.
 - **2. Re-scoring.** Dropped: `[Initialize]` and `[Repair]` cover the usual reasons.
 
 ### B. Generator: gene granularity
-- [ ] **3. Atomic items by default.** Uniform, single-point and two-point crossover move whole items of struct genes
+- [x] **3. Atomic items by default.** Uniform, single-point and two-point crossover move whole items of struct genes
   (a `Point` is never split). Opt out with `PerScalar = true`. Numeric crossovers (blend, SBX, arithmetic) stay per scalar.
-- [ ] **12. Per-gene mutation rate.** `MutationRateFactor` (default 1) on `[Gene]` and `[BinaryGene]` multiplies the
+- [x] **12. Per-gene mutation rate.** `MutationRateFactor` (default 1) on `[Gene]` and `[BinaryGene]` multiplies the
   mutation rate of that gene, capped at 1. 0 = never mutated (crossover still applies). Ids GA042-GA043.
 
 ### C. Initialisation
-- [ ] **4. `[Initialize]` on a `[Problem]`.** Called once per individual: `void Name(G g, int index)`,
+- [x] **4. `[Initialize]` on a `[Problem]`.** Called once per individual: `void Name(G g, int index)`,
   `(G g, ref Rng rng)` or `(G g, int index, ref Rng rng)`. A `Span<G>` is impossible because genomes are ref structs.
   Order: randomize every gene, `[Initialize]`, `[Repair]`, evaluate. Whatever the method does not write therefore keeps
   its random value, so nothing has to be tracked. It reuses GA035-GA038; GA039-GA041 stayed unused.
 
-## Wave 2 (implemented on top of wave 1 in the same worktree)
+## Wave 2
 
-- [ ] **7. Permutation genes.** `[PermutationGene(Length = n)] partial Span<int> Name { get; }`, always a permutation of
+- [x] **7. Permutation genes.** `[PermutationGene(Length = n)] partial Span<int> Name { get; }`, always a permutation of
   0..n-1. Crossover: OX1 (default), PMX, cycle. Mutation: inversion (default), swap, insertion, scramble. O(n), no
-  allocations. Counts as n decision variables (D) and 1 mutable unit (U). Comes with a TSP sample. Uses GA044; GA045-GA049 stayed unused.
-- [ ] **16. Sequence mutations on ordinary `Span` genes.** The same four mutations, moving whole items. Applied once per
+  allocations. Counts as n decision variables (D) and 1 mutable unit (U). Comes with a TSP sample. Uses GA044.
+- [x] **16. Sequence mutations on ordinary `Span` genes.** The same four mutations, moving whole items. Applied once per
   gene with the mutation rate, so such a gene also counts as 1 unit.
 
-## Waiting for a decision
+## Wave 3, and items waiting for a decision (unticked)
 
-- [ ] **1. Small chunks for slow fitness.** Implemented: each generation measures thread time per individual (two clock
+- [x] **1. Small chunks for slow fitness.** Implemented: each generation measures thread time per individual (two clock
   readings per thread) and sizes the next generation's chunks from it, 1 to 512. 5 ms fitness, population 50,
   12 threads: 81 ms -> 25.5 ms per generation. No measurable change for cheap fitness.
-- **2. Re-scoring.** Dropped: `[Initialize]` and `[Repair]` cover the usual reasons.
-- [ ] **6b. Other stop conditions.** Implemented: `StagnantGenerations`, a `CancellationToken` on every `Run`, and a
+- [x] **6b. Other stop conditions.** Implemented: `StagnantGenerations`, a `CancellationToken` on every `Run`, and a
   returned `StopReason`. Cancellation takes effect after the current generation.
 - **10. Pluggable replacement.** Postponed until NSGA-II needs it.
-- [ ] **11. Rates that change during a run.** Implemented: `Rate.Fixed`, `Rate.Decay`, `Rate.Stagnation` or a custom `IRate`.
-- [ ] **13. Nested genomes.** Implemented: `[Gene] partial Engine Engine { get; }` and
+- [x] **11. Rates that change during a run.** Implemented: `Rate.Fixed`, `Rate.Decay`, `Rate.Stagnation` or a custom `IRate`.
+- [x] **13. Nested genomes.** Implemented: `[Gene] partial Engine Engine { get; }` and
   `[Gene(Length = 4)] partial GenomeSpan<Wheel> Wheels { get; }`, with the `Car` sample. Each child is a contiguous block
   in the parent's record and keeps its own operators; D and U are summed. Children must be in the same project (GA045),
   and a genome cannot contain itself (GA046).
