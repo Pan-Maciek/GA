@@ -45,3 +45,57 @@ public readonly ref partial struct Wide
         return sum;
     }
 }
+
+/// <summary>SBX crossover on 64 doubles; the mutation is the default Gaussian.</summary>
+[Genome]
+public readonly ref partial struct SbxWide
+{
+    [Gene(Length = 64), Domain(-5.12, 5.12), SbxCrossover(15)]
+    public partial Span<double> X { get; }
+
+    [Fitness(Goal.Minimize)]
+    public double SumOfSquares()
+    {
+        double sum = 0;
+        foreach (double x in X) sum += x * x;
+        return sum;
+    }
+}
+
+/// <summary>
+/// Every built-in mutation, on spans above and below the length (8) where they switch from geometric skips to one
+/// trial per gene. Uniform crossover is cheap, so mutation dominates.
+/// </summary>
+[Genome]
+public readonly ref partial struct Mutations
+{
+    [Gene(Length = 32), Domain(-1, 1), GaussianMutation(0.1), UniformCrossover]
+    public partial Span<double> Gaussian { get; }
+
+    [Gene(Length = 6), Domain(-1, 1), GaussianMutation(0.1), UniformCrossover]
+    public partial Span<double> GaussianShort { get; }
+
+    [Gene(Length = 32), Domain(-1, 1), RandomResetMutation, UniformCrossover]
+    public partial Span<float> Reset { get; }
+
+    [Gene(Length = 6), Domain(-1, 1), RandomResetMutation, UniformCrossover]
+    public partial Span<float> ResetShort { get; }
+
+    [Gene(Length = 32), Domain(0, 1000), CreepMutation(5), UniformCrossover]
+    public partial Span<int> Creep { get; }
+
+    [Gene(Length = 6), Domain(0, 1000), CreepMutation(5), UniformCrossover]
+    public partial Span<int> CreepShort { get; }
+
+    [Gene(Length = 32), Domain(0, 1000), RandomResetMutation, UniformCrossover]
+    public partial Span<int> IntReset { get; }
+
+    [Gene(Length = 6), Domain(0, 1000), RandomResetMutation, UniformCrossover]
+    public partial Span<int> IntResetShort { get; }
+
+    [BinaryGene(Bits = 32), Domain(-1, 1)]
+    public partial float Bits { get; set; }
+
+    [Fitness(Goal.Maximize)]
+    public double F() => Gaussian[0] + GaussianShort[1] + Reset[2] + ResetShort[3] + Creep[4] + CreepShort[5] + IntReset[6] + IntResetShort[0] + Bits;
+}
