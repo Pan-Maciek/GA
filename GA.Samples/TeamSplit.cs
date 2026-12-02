@@ -1,11 +1,11 @@
 namespace GA.Samples;
 
-/// <summary>Which team each player is on: 0 = red, 1 = blue.</summary>
+/// <summary>Who is on the blue team; everyone else is on the red team.</summary>
 [Genome]
 public readonly ref partial struct TeamSplit
 {
-    [Gene(Length = 20), Domain(0, 1)]
-    public partial Span<int> Team { get; }
+    [Gene(Length = 20)]
+    public partial BitSet Blue { get; }
 }
 
 /// <summary>
@@ -33,34 +33,32 @@ public sealed partial class TeamSplitProblem
     public int[] Skills { get; } =
         [7511, 9271, 7729, 7502, 8420, 9723, 3211, 3125, 8487, 7894, 3150, 1642, 7416, 5070, 2423, 1585, 8925, 786, 9855, 6590];
 
+    private readonly int _total;
+
+    public TeamSplitProblem() => _total = Skills.Sum();
+
     [Fitness(Goal.Minimize)]
     public float SkillGap(TeamSplit split)
     {
-        int red = 0, blue = 0;
-        for (int i = 0; i < Skills.Length; i++)
-        {
-            if (split.Team[i] == 0) red += Skills[i];
-            else blue += Skills[i];
-        }
-        return Math.Abs(red - blue);
+        int blue = 0;
+        foreach (int i in split.Blue.SetBits) blue += Skills[i];
+        return Math.Abs(_total - 2 * blue); // red = total - blue
     }
 
     [Repair]
     public void BalanceTeams(TeamSplit split, ref Rng rng)
     {
-        var team = split.Team;
-        int blue = 0;
-        foreach (var t in team) blue += t;
-
-        int half = team.Length / 2;
+        var isBlue = split.Blue;
+        int blue = isBlue.CountSet();
+        int half = isBlue.Length / 2;
         while (blue != half)
         {
             // Move a random player from the bigger team to the smaller one.
-            int from = blue > half ? 1 : 0;
-            int i = rng.NextInt(team.Length);
-            if (team[i] != from) continue;
-            team[i] = 1 - from;
-            blue += from == 1 ? -1 : 1;
+            bool fromBlue = blue > half;
+            int i = rng.NextInt(isBlue.Length);
+            if (isBlue[i] != fromBlue) continue;
+            isBlue.Flip(i);
+            blue += fromBlue ? -1 : 1;
         }
     }
 
@@ -69,7 +67,7 @@ public sealed partial class TeamSplitProblem
         var red = new List<int>();
         var blue = new List<int>();
         for (int i = 0; i < Skills.Length; i++)
-            (split.Team[i] == 0 ? red : blue).Add(Skills[i]);
+            (split.Blue[i] ? blue : red).Add(Skills[i]);
         return $"    red  ({red.Count}): {string.Join(" ", red)} = {red.Sum()}\n" +
                $"    blue ({blue.Count}): {string.Join(" ", blue)} = {blue.Sum()}";
     }

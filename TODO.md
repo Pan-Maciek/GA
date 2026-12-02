@@ -79,7 +79,7 @@ One implementing agent at a time: every item touches the parser, layout and emit
   generator keeps integer bounds exact. A domain stays required. Not planned: `Half`, `decimal`, dates, `[Flags]`.
 - [ ] **28. Smaller-type suggestion.** Info diagnostic, not a warning, when an integer `Span` gene's domain fits a smaller
   type and switching saves at least 64 bytes per record. Never for scalars or permutation genes. Id GA047. Needs 27.
-- [ ] **29. `bool` genes and `BitSet`.** `[Gene] partial bool X { get; set; }` (1 bit) and
+- [x] **29. `bool` genes and `BitSet`.** `[Gene] partial bool X { get; set; }` (1 bit) and
   `[Gene(Length = 200)] partial BitSet Selected { get; }` with an indexer, `Length`, `CountSet()`, `SetBits` and bulk
   and/or/xor. A `BitSet` starts on its own word and its unused bits stay 0, so it works on whole words: popcnt/tzcnt through
   `BitOperations`, `Vector<T>` for bulk operations. The TeamSplit sample uses it. Id GA048.

@@ -23,6 +23,10 @@ public sealed class GenomeAttribute : Attribute;
 /// operators (random reset to another member, uniform crossover of whole values) only ever produce declared values.
 /// </para>
 /// <para>
+/// Flags are <c>partial bool Name { get; set; }</c>, or <c>partial BitSet Name { get; }</c> with <see cref="Length"/> set,
+/// without a domain: one bit each (see <see cref="BitSet"/>).
+/// </para>
+/// <para>
 /// <c>T</c> may also be another <see cref="GenomeAttribute"/> struct declared in the same project: <c>partial Engine Engine { get; }</c>
 /// nests one genome, <c>[Gene(Length = 4)] partial GenomeSpan&lt;Wheel&gt; Wheels { get; }</c> several. The child lives inside the
 /// parent's record and the parent's operators call the child's own, so it takes no <see cref="DomainAttribute"/> and no operator

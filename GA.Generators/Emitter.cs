@@ -54,9 +54,10 @@ internal static class Emitter
     public static string Emit(GenomeModel model)
     {
         // ---- layout: one block per gene, see Layout.cs -------------------------------------
-        var offsets = Place(model.Genes, out int bitCount, out long ownBytes);
+        var offsets = Place(model.Genes, out int words, out long ownBytes);
         int ownSize = (int)ownBytes;
         var placed = model.Genes.Select((gene, i) => new Placed(gene, offsets[i])).ToList();
+        int bitCount = placed.Where(p => p.InBits).Sum(p => p.Gene.Count);
         var heuristic = OptionsHeuristic.Compute(model.Genes, model.Nested);
         // Nested genomes follow the own genes, one contiguous block each, in declaration order.
         var nestedOffsets = NestedOffsets(ownSize, model.Nested);
@@ -72,7 +73,7 @@ internal static class Emitter
         // valid; they are only left out when they would clash with user members (GA018).
         bool complete = model.ImplementsInterface;
         string genomeInterface = model.SelfEvaluating ? "ISelfEvaluatingGenome" : "IGenome";
-        EmitLayoutComment(w, model, placed, nested, bitCount, heuristic, ownSize);
+        EmitLayoutComment(w, model, placed, nested, bitCount, words, heuristic, ownSize);
         w.Line(GeneratedCode);
         w.Line(complete
             ? $"ref partial struct {model.Name} : global::GA.{genomeInterface}<{model.Name}>"
@@ -88,10 +89,10 @@ internal static class Emitter
         if (bitCount > 0)
         {
             w.Line();
-            w.Line($"// Bit block: {Plural(bitCount, "bit")}, bytes [0, {8 * Words(bitCount)}) of the record.");
-            w.Line($"private readonly global::System.Span<ulong> __bits => {MemoryMarshal}.CreateSpan(ref {Unsafe}.As<byte, ulong>(ref this.__data), {Words(bitCount)});");
+            w.Line($"// Bit block: {Plural(bitCount, "bit")}, bytes [0, {8 * words}) of the record.");
+            w.Line($"private readonly global::System.Span<ulong> __bits => {MemoryMarshal}.CreateSpan(ref {Unsafe}.As<byte, ulong>(ref this.__data), {words});");
         }
-        if (placed.Any(p => !p.InBits))
+        if (placed.Any(p => !p.InBits || p.Gene.Shape == GeneShape.BitSet))
         {
             w.Line();
             w.Line("// The offsets are constants, so after inlining an access is a single load or store.");
@@ -131,7 +132,7 @@ internal static class Emitter
         {
             w.Line();
             w.Line("/// <summary>Size in bytes of one individual's record in the population buffer.</summary>");
-            w.Line($"/// <remarks>{RecordSummary(placed, bitCount, nested, recordSize)}</remarks>");
+            w.Line($"/// <remarks>{RecordSummary(placed, bitCount, words, nested, recordSize)}</remarks>");
             var structGenes = placed.Where(p => !p.Gene.ElementIsScalar && !p.InBits)
                 .GroupBy(p => p.Gene.ElementType).Select(g => g.First()).ToList();
             if (structGenes.Count == 0 && nested.Count == 0)
@@ -491,10 +492,10 @@ internal static class Emitter
         w.Close(";");
     }
 
-    private static string RecordSummary(List<Placed> placed, int bitCount, List<PlacedNested> nested, int recordSize)
+    private static string RecordSummary(List<Placed> placed, int bitCount, int words, List<PlacedNested> nested, int recordSize)
     {
         var parts = new List<string>();
-        if (bitCount > 0) parts.Add($"{Plural(bitCount, "bit")} in {Plural(Words(bitCount), "ulong")} at byte 0");
+        if (bitCount > 0) parts.Add($"{Plural(bitCount, "bit")} in {Plural(words, "ulong")} at byte 0");
         foreach (var p in placed.Where(p => !p.InBits).OrderBy(p => p.Offset))
             parts.Add($"{p.Gene.Name} at byte {p.Offset}");
         foreach (var n in nested)
@@ -505,7 +506,7 @@ internal static class Emitter
     // ---- documentation --------------------------------------------------------------------
 
     private static void EmitLayoutComment(
-        CodeWriter w, GenomeModel model, List<Placed> placed, List<PlacedNested> nested, int bitCount, OptionsHeuristic heuristic, int ownSize)
+        CodeWriter w, GenomeModel model, List<Placed> placed, List<PlacedNested> nested, int bitCount, int words, OptionsHeuristic heuristic, int ownSize)
     {
         var rows = placed.Select(p => new[] { p.Where, p.Gene.Name, TypeText(p) }).ToList();
         var header = new[] { "Where", "Gene", "Type" };
@@ -536,7 +537,7 @@ internal static class Emitter
         w.Line("//");
         int Scalars(Storage storage) => placed.Where(p => p.Gene.Storage == storage).Sum(p => p.Gene.Count);
         w.Line($"//   Totals: {Scalars(Storage.Single)} float, {Scalars(Storage.Double)} double, {Scalars(Storage.Int32)} int, " +
-               $"{bitCount} bits ({Plural(Words(bitCount), "ulong word")}) = {heuristic.Units} mutable units.");
+               $"{bitCount} bits ({Plural(words, "ulong word")}) = {heuristic.Units} mutable units.");
         if (nested.Count > 0)
             w.Line($"//   The units above and the recommended options include the nested genomes, each counted once per child.");
         w.Line($"//   Recommended options: {heuristic.Summary}.");
@@ -576,6 +577,7 @@ internal static class Emitter
                     : Number((g.Max - g.Min) / steps);
                 lines.Add(("Encoding", $"{g.Count}-bit fixed point{(g.Gray ? ", Gray-coded" : "")}; step ≈ {resolution}"));
             }
+            if (g.Kind == GeneKind.Bool) lines.Add(("Encoding", "1 bit per flag"));
             lines.Add(("Domain", g.Kind == GeneKind.Binary || g.Count == 1 ? Domain(p) : $"{Domain(p)} for every scalar"));
             lines.Add(("Initial", "uniform random in the domain"));
             if (g.IsSequenceMutated)
@@ -586,7 +588,7 @@ internal static class Emitter
         {
             _ when g.IsSequenceMutated => $"at most once per gene, with probability = mutation rate (default 1 / {geneCount}); moves whole items",
             GeneKind.Enum => $"each enum gene with probability = mutation rate (default 1 / {geneCount})",
-            GeneKind.Binary => "each bit independently, with probability = mutation rate",
+            GeneKind.Binary or GeneKind.Bool => "each bit independently, with probability = mutation rate",
             _ => $"each scalar independently, with probability = mutation rate (default 1 / {geneCount})",
         }));
         if (g.MutationRateFactor != 1)
@@ -673,6 +675,8 @@ internal static class Emitter
             GeneShape.Span when g.Kind == GeneKind.Permutation => $"Span<int>, permutation of 0..{g.Length - 1} (D = {g.Length}, U = 1)",
             GeneShape.Span when g.IsSequenceMutated => $"Span<{element}>, {g.Length} × {element}{items} (U = 1)",
             GeneShape.Span => $"Span<{element}>, {g.Length} × {element}{items}",
+            GeneShape.BitSet => $"BitSet, {Plural(g.Count, "flag")}",
+            _ when g.Kind == GeneKind.Bool => "bool (1 bit)",
             GeneShape.Ref => $"ref {element}{items}",
             GeneShape.RefReadOnly => $"ref readonly {element}{items}",
             _ when g.Kind == GeneKind.Enum => $"{element} ({Plural(g.EnumMembers.Length, "value")}, {Plural(g.Count, "bit")})",
@@ -685,6 +689,7 @@ internal static class Emitter
 
     private static string Domain(Placed p) => p.Gene.Kind == GeneKind.Enum
         ? "{ " + string.Join(", ", p.Gene.EnumMembers.Select(MemberName)) + " }"
+        : p.Gene.Kind == GeneKind.Bool ? "{ false, true }"
         : p.Gene.Kind == GeneKind.Permutation ? $"permutations of 0..{p.Gene.Length - 1}"
         : $"[{Number(p.Gene.Min)}, {Number(p.Gene.Max)}]";
 
@@ -774,6 +779,8 @@ internal static class Emitter
     {
         var g = p.Gene;
         if (g.Storage != Storage.Bits) return ItemExpression(p);
+        if (g.Shape == GeneShape.BitSet) return $"new global::GA.BitSet(ref this.__Ref<ulong>({p.Offset / 8}), {g.Count})";
+        if (g.Kind == GeneKind.Bool) return $"(this.__bits[{p.Offset / 64}] & {1UL << (p.Offset % 64)}UL) != 0";
         if (g.Kind == GeneKind.Enum)
         {
             // Operators only write indices < count; the default arm maps anything else to the first value.
@@ -800,6 +807,8 @@ internal static class Emitter
             GeneShape.Span => (g.PropertyType, p.ItemsOf("this"), null),
             GeneShape.Ref => ($"ref {g.ElementType}", $"ref {ItemExpression(p)}", null),
             GeneShape.RefReadOnly => ($"ref readonly {g.ElementType}", $"ref {ItemExpression(p)}", null),
+            GeneShape.BitSet => (g.PropertyType, ValueExpression(p), null),
+            _ when g.Kind == GeneKind.Bool => ("bool", ValueExpression(p), $"global::GA.BitCodec.Write(this.__bits, {p.Offset}, 1, value ? 1UL : 0UL)"),
             _ when g.Kind == GeneKind.Enum => (g.ElementType, ValueExpression(p), EnumSetter(p)),
             _ when g.Kind == GeneKind.Binary => (g.ElementType, ValueExpression(p), g.IsInteger
                 ? $"global::GA.BitCodec.EncodeInteger({BitArgs(p)}, value)"
@@ -855,7 +864,7 @@ internal static class Emitter
         return g.Kind switch
         {
             GeneKind.Enum => $"global::GA.EnumOperators.Randomize(genome.__bits, {p.Offset}, {g.Count}, {g.EnumMembers.Length}, ref rng);",
-            GeneKind.Binary => $"global::GA.BitOperators.Randomize(genome.__bits, {p.Offset}, {g.Count}, ref rng);",
+            GeneKind.Binary or GeneKind.Bool => $"global::GA.BitOperators.Randomize(genome.__bits, {p.Offset}, {g.Count}, ref rng);",
             GeneKind.Permutation => $"global::GA.PermutationOperators.Randomize({p.ScalarsOf("genome")}, ref rng);",
             GeneKind.Integer => $"global::GA.IntegerOperators.RandomUniform<int>({p.ScalarsOf("genome")}, {Min(p)}, {Max(p)}, ref rng);",
             _ => $"global::GA.RealOperators.RandomUniform<{t}>({p.ScalarsOf("genome")}, {Min(p)}, {Max(p)}, ref rng);",
@@ -941,7 +950,7 @@ internal static class Emitter
         var coveredBitFlip = new HashSet<Placed>();
         List<Placed>? currentRun = null;
         int runEnd = -1;
-        foreach (var p in placed.Where(p => p.InBits))
+        foreach (var p in placed.Where(p => p.InBits).OrderBy(p => p.Offset))
         {
             if (p.Gene.Mutation.Kind == OpKind.BitFlip && p.Gene.MutationRateFactor != 0)
             {
@@ -1056,7 +1065,7 @@ internal static class Emitter
 
         if (g.Kind == GeneKind.Enum)
             return $"global::GA.EnumOperators.Uniform(a.__bits, b.__bits, child.__bits, {p.Offset}, {g.Count}, ref rng);";
-        if (g.Kind == GeneKind.Binary)
+        if (g.Kind is GeneKind.Binary or GeneKind.Bool)
             return $"global::GA.BitOperators.{op.Kind}(a.__bits, b.__bits, child.__bits, {p.Offset}, {g.Count}, ref rng);";
 
         string spans = $"{p.ScalarsOf("a")}, {p.ScalarsOf("b")}, {p.ScalarsOf("child")}";
@@ -1098,6 +1107,8 @@ internal static class Emitter
             string sep = i == 0 ? "" : ", ";
             w.Line(p.Gene.Shape == GeneShape.Span
                 ? $"sb.Append(\"{sep}{p.Gene.Name} = [\"); __AppendJoin(sb, {p.ItemsOf("this")}); sb.Append(']');"
+                : p.Gene.Shape == GeneShape.BitSet
+                ? $"sb.Append(\"{sep}{p.Gene.Name} = \").Append({ValueExpression(p)}.ToString());"
                 : $"sb.Append(\"{sep}{p.Gene.Name} = \").Append(__Format({ValueExpression(p)}));");
         }
         for (int i = 0; i < nested.Count; i++)

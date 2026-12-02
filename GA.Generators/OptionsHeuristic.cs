@@ -10,7 +10,7 @@ namespace GA.Generators;
 /// </summary>
 /// <remarks>
 /// D = decision variables: every real/integer scalar counts once (a <c>Point(X, Y)</c> is 2), and a
-/// binary or enum gene counts once however many bits encode it.
+/// binary or enum gene counts once however many bits encode it. Every flag of a bool gene or <c>BitSet</c> counts once.
 /// U = mutable units: scalars, enum genes and the bits of binary genes, i.e. what the mutation rate applies to.
 /// A permutation gene is n decision variables (its items) but exactly one mutable unit, and so is a real or integer
 /// <c>Span</c> gene with a sequence mutation: it is mutated at most once as a whole.
@@ -64,6 +64,7 @@ internal sealed record OptionsHeuristic(
             {
                 case GeneKind.Enum: enums++; break; // one decision variable and one mutable unit, whatever its bit count
                 case GeneKind.Binary: binary++; bits += g.Count; break;
+                case GeneKind.Bool: binary += g.Count; bits += g.Count; break; // every flag is a variable and a unit
                 case GeneKind.Permutation: permutations++; permutationItems += g.Count; break; // n variables, one unit
                 case GeneKind.Integer: integer += g.Count; break;
                 default: real += g.Count; break;

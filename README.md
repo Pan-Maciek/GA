@@ -79,7 +79,7 @@ individual i at byte i * RecordSize:
 └───────────────┴──────────────┴──────────────┴─────────┴────────────────┘
 ```
 
-Binary and enum genes are packed together in the bit block. The other genes are ordered by the size of their
+Binary, enum and `bool` genes are packed together in the bit block, followed by the `BitSet`s, each on its own word. The other genes are ordered by the size of their
 scalars, then by declaration, so no padding is needed between them; they are padded
 to a multiple of 8 as a whole. All of an individual's genes are adjacent in memory, and copying an individual is one block copy. To the
 engine a record is just `RecordSize` bytes; only the generated genome knows what is inside. The view holds a single
@@ -95,6 +95,8 @@ because tournament selection reads them at random indices.
 | `T { get; set; }` | `[Gene, Domain(-1, 1)] public partial double Bias { get; set; }` |
 | Binary scalar | `[BinaryGene(Bits = 12), Domain(0, 1)] public partial float Ratio { get; set; }` |
 | Enum | `[Gene] public partial Direction Heading { get; set; }` |
+| Flag | `[Gene] public partial bool Enabled { get; set; }` |
+| Flags | `[Gene(Length = 200)] public partial BitSet Selected { get; }` |
 | Permutation | `[PermutationGene(Length = 30)] public partial Span<int> Tour { get; }` |
 | Nested genome | `[Gene] public partial Engine Engine { get; }` |
 | Nested genomes | `[Gene(Length = 4)] public partial GenomeSpan<Wheel> Wheels { get; }` |
@@ -113,6 +115,17 @@ Members that share a value count once, and `[Flags]` combinations that aren't de
 produced. Its operators only ever write a whole valid index, so the gene always holds a declared
 value. Setting an undeclared value such as `(Direction)42` throws. Enum genes are scalar
 `{ get; set; }` properties only; for several, declare several properties.
+
+A **`bool` gene** takes one bit, and a **`BitSet`** one bit per flag. Neither takes a `[Domain]`; they use the operators of
+binary genes, and every flag counts as one decision variable and one mutable unit. A `BitSet` is a view with an indexer,
+`Set`, `Flip`, `CountSet()`, `Clear()`, `And` / `Or` / `Xor` and `SetBits`, which enumerates the set flags:
+
+```csharp
+foreach (int i in pack.Selected.SetBits) weight += Weights[i];
+pack.Selected.Set(7, true);          // or: var selected = pack.Selected; selected[7] = true;
+```
+
+It works on whole 64-bit words, with popcnt, tzcnt and SIMD where the CPU has them.
 
 A **permutation gene** is always a permutation of `0..n-1` (each value exactly once), stored as ints. It is
 declared as `[PermutationGene(Length = n)] public partial Span<int> Name { get; }` with n >= 1, takes no `[Domain]`,
@@ -244,7 +257,7 @@ The generator gives every genome a `static GaOptions RecommendedOptions`, derive
 from its complexity:
 
 - **D**: decision variables. Every real or integer scalar counts once, and each binary or enum gene
-  counts once regardless of its bit count.
+  counts once regardless of its bit count. Every `bool` / `BitSet` flag counts once.
 - **U**: mutable units, meaning scalars, enum genes and the bits of binary genes. What the mutation rate applies to.
 
 Nested genomes add their children's D and U, times each `Length`. A permutation gene of n items is n decision variables (D) but exactly **one** mutable unit (U): a mutation
@@ -280,7 +293,7 @@ Operators are chosen per gene with attributes. Their parameters are compile-time
 into the generated calls. Mutation rate is a runtime option (`GaOptions.MutationRate`, default
 1 / number of mutable units) and applies per scalar, per enum gene, per bit, and once per permutation or sequence-mutated gene.
 
-| | Real | Integer | Binary | Enum | Permutation |
+| | Real | Integer | Binary, `bool`, `BitSet` | Enum | Permutation |
 |---|---|---|---|---|---|
 | Mutation | **`[GaussianMutation(σ)]`**, `[RandomResetMutation]`, `[Mutation<T>]`, sequence mutations (`Span` genes) | **`[RandomResetMutation]`**, `[CreepMutation(step)]`, `[Mutation<T>]`, sequence mutations (`Span` genes) | **bit flip** | **`[RandomResetMutation]`** (always to a different member) | **`[InversionMutation]`**, `[SwapMutation]`, `[InsertionMutation]`, `[ScrambleMutation]` |
 | Crossover | **`[BlendCrossover(α)]`**, `[SbxCrossover(η)]`, `[ArithmeticCrossover]`, `[UniformCrossover]`, `[SinglePointCrossover]`, `[TwoPointCrossover]`, `[Crossover<T>]` | **`[UniformCrossover]`**, `[ArithmeticCrossover]`, `[SinglePointCrossover]`, `[TwoPointCrossover]`, `[Crossover<T>]` | **`[UniformCrossover]`**, `[SinglePointCrossover]`, `[TwoPointCrossover]` | **`[UniformCrossover]`** (whole value from one parent) | **`[OrderCrossover]`** (OX1), `[PartiallyMappedCrossover]` (PMX), `[CycleCrossover]` (CX) |
@@ -446,6 +459,7 @@ a run with the same seed is identical whether it runs in parallel or sequentiall
 | GA042 | `MutationRateFactor` is negative, NaN or infinite |
 | GA045 | Invalid nested genome gene: a setter, `ref` or `Span` shape; `GenomeSpan` without `Length >= 1`; `Length` on a single child; `[BinaryGene]`, `[PermutationGene]` or `[Domain]` on it; a child that is not a usable `[Genome]` or comes from another assembly; a record beyond 1 GiB |
 | GA046 | A genome contains itself directly or through other genomes, or nests more than 32 levels deep |
+| GA048 | Invalid `bool` / `BitSet` gene: `[BinaryGene]`, `[Domain]`, `ref` or `Span<bool>` shape, missing `Length`, or a `BitSet` with a setter |
 | GA044 | Invalid permutation gene: not a get-only `partial Span<int>`, `Length` below 1, or combined with `[Gene]`, `[BinaryGene]` or `[Domain]` |
 
 Invalid genes still get a throwing stub (and an invalid genome `[Fitness]` a throwing `DefaultProblem`),

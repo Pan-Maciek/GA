@@ -21,6 +21,7 @@ internal static class Parser
     private const string BinaryGeneAttribute = "GA.BinaryGeneAttribute";
     private const string PermutationGeneAttribute = "GA.PermutationGeneAttribute";
     private const string GenomeSpanType = "GA.GenomeSpan`1";
+    private const string BitSetType = "GA.BitSet";
     private const string DomainAttribute = "GA.DomainAttribute";
     private const string FitnessAttribute = "GA.FitnessAttribute";
     private const string OptionsAttribute = "GA.OptionsAttribute";
@@ -79,6 +80,9 @@ internal static class Parser
              OpKind.Uniform, OpKind.SinglePoint, OpKind.TwoPoint, OpKind.Arithmetic, OpKind.CustomCrossover],
             new(OpKind.RandomReset, 0, null, true), new(OpKind.Uniform, 0, null, true)),
         [GeneKind.Binary] = (
+            [OpKind.Uniform, OpKind.SinglePoint, OpKind.TwoPoint],
+            new(OpKind.BitFlip, 0, null, true), new(OpKind.Uniform, 0, null, true)),
+        [GeneKind.Bool] = (
             [OpKind.Uniform, OpKind.SinglePoint, OpKind.TwoPoint],
             new(OpKind.BitFlip, 0, null, true), new(OpKind.Uniform, 0, null, true)),
         [GeneKind.Enum] = (
@@ -567,6 +571,9 @@ internal static class Parser
             }
         }
 
+        if (IsBoolGene(property))
+            return ParseBoolGene(property, isBinary, domainAttr is not null, length, factor, location, compilation, diagnostics, errorsBefore, ct);
+
         // ---- shape ----------------------------------------------------------------------
         GeneShape shape;
         ITypeSymbol element;
@@ -685,6 +692,56 @@ internal static class Parser
             mutation,
             crossover,
             MutationRateFactor: factor);
+    }
+
+    private static bool IsBitSet(ITypeSymbol type) => type is INamedTypeSymbol named && FullName(named) == BitSetType;
+
+    /// <summary>The property is a bool, a BitSet or (to point at BitSet) a Span of bools, in any shape.</summary>
+    private static bool IsBoolGene(IPropertySymbol property) =>
+        property.Type.SpecialType == SpecialType.System_Boolean || IsBitSet(property.Type) ||
+        property.Type is INamedTypeSymbol { IsGenericType: true, TypeArguments.Length: 1 } span &&
+        span.ConstructedFrom.ToDisplayString() == "System.Span<T>" && span.TypeArguments[0].SpecialType == SpecialType.System_Boolean;
+
+    /// <summary>
+    /// <c>[Gene] partial bool Name { get; set; }</c> or <c>[Gene(Length = n)] partial BitSet Name { get; }</c>:
+    /// one bit per flag, with the bit operators of binary genes.
+    /// </summary>
+    private static GeneModel? ParseBoolGene(
+        IPropertySymbol property, bool isBinary, bool hasDomain, int length, double factor, LocationInfo? location,
+        Compilation compilation, List<DiagnosticInfo> diagnostics, int errorsBefore, CancellationToken ct)
+    {
+        string name = property.Name;
+        bool isSet = IsBitSet(property.Type);
+        void Invalid(string reason) => Report(diagnostics, Diagnostics.InvalidBoolGene, location, name, reason);
+
+        if (isBinary)
+            Invalid("use [Gene]; flags are always stored as one bit each");
+        if (hasDomain)
+            Invalid("[Domain] does not apply; the values are false and true");
+        if (property.ReturnsByRef || property.ReturnsByRefReadonly)
+            Invalid("a single bit cannot be returned by reference; declare it as 'partial bool Name { get; set; }' or 'partial BitSet Name { get; }'");
+        else if (!isSet && property.Type.SpecialType != SpecialType.System_Boolean)
+            Invalid("use 'partial BitSet Name { get; }' instead of Span<bool>");
+        else if (isSet && property.SetMethod is not null)
+            Invalid("BitSet genes must be get-only");
+        if (isSet && length is < 1 or > int.MaxValue / 2)
+            Invalid("BitSet genes require Length >= 1 (and at most 1073741823)");
+        if (!isSet && length > 1 && property.Type.SpecialType == SpecialType.System_Boolean)
+            Invalid("Length is only valid for BitSet genes");
+        if (!IsFinite(factor) || factor < 0)
+            Report(diagnostics, Diagnostics.InvalidMutationRateFactor, location, name, Format(factor));
+
+        var shape = isSet ? GeneShape.BitSet : GeneShape.Value;
+        var mutation = ParseOperator(property, true, GeneKind.Bool, shape, Storage.Bits, compilation, location, diagnostics);
+        var crossover = ParseOperator(property, false, GeneKind.Bool, shape, Storage.Bits, compilation, location, diagnostics);
+        if (CountErrors(diagnostics) > errorsBefore) return null;
+
+        int count = isSet ? length : 1;
+        return new GeneModel(
+            name, Accessors(property, ct), shape,
+            property.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+            ElementType: "bool", ElementIsScalar: true, GeneKind.Bool, Storage.Bits, ValueStorage: Storage.Bits,
+            Length: count, Count: count, Min: 0, Max: 1, Gray: false, mutation, crossover, MutationRateFactor: factor);
     }
 
     // ---- nested genomes -------------------------------------------------------------------

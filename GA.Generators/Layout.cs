@@ -9,7 +9,7 @@ namespace GA.Generators;
 /// </summary>
 /// <remarks>
 /// A record is a sequence of blocks at fixed byte offsets: first the bit block (<c>ulong</c> words shared by all bit-packed
-/// genes), then one block per other gene, largest scalar first and otherwise in declaration order, so no block needs
+/// genes; each <c>BitSet</c> starts on its own word after the small ones), then one block per other gene, largest scalar first and otherwise in declaration order, so no block needs
 /// padding in front of it. That part is padded to a multiple of 8. The nested genomes follow in declaration order, each a
 /// contiguous block of <c>Length</c> child records; every child record size is a multiple of 8, so the alignment holds.
 /// </remarks>
@@ -26,18 +26,19 @@ internal static class Layout
     /// in the bit block, which starts at byte 0); <paramref name="ownSize"/> is the size of all of them, padded to 8 bytes
     /// (a long, so the parser can reject sizes beyond int).
     /// </summary>
-    public static int[] Place(IEnumerable<GeneModel> genes, out int bitCount, out long ownSize)
+    public static int[] Place(IEnumerable<GeneModel> genes, out int words, out long ownSize)
     {
         var all = genes.ToArray();
         var offsets = new int[all.Length];
-        bitCount = 0;
-        for (int i = 0; i < all.Length; i++)
+        int bit = 0;
+        foreach (int i in Enumerable.Range(0, all.Length).Where(i => all[i].Storage == Storage.Bits).OrderBy(i => all[i].Shape == GeneShape.BitSet)) // stable
         {
-            if (all[i].Storage != Storage.Bits) continue;
-            offsets[i] = bitCount;
-            bitCount += all[i].Count;
+            if (all[i].Shape == GeneShape.BitSet) bit = 64 * Words(bit);
+            offsets[i] = bit;
+            bit += all[i].Count;
         }
-        long offset = 8L * Words(bitCount);
+        words = Words(bit);
+        long offset = 8L * words;
         foreach (int i in Enumerable.Range(0, all.Length).Where(i => all[i].Storage != Storage.Bits).OrderByDescending(i => all[i].Storage.Size())) // stable
         {
             offsets[i] = (int)offset;
