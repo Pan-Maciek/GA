@@ -1,0 +1,73 @@
+namespace GA.Tests;
+
+public record struct Rgb(byte R, byte G, byte B);
+
+[Genome]
+public readonly ref partial struct Integers
+{
+    [Gene, Domain(-100, 100)] public partial sbyte S8 { get; set; }
+    [Gene(Length = 3), Domain(5, 255)] public partial Span<byte> U8 { get; }
+    [Gene, Domain(-30000, 30000), CreepMutation(500)] public partial ref short S16 { get; }
+    [Gene, Domain(0, 65535), ArithmeticCrossover] public partial ushort U16 { get; set; }
+    [Gene(Length = 4), Domain(3_000_000_000, 4_000_000_000)] public partial Span<uint> U32 { get; }
+    [Gene, Domain(long.MaxValue - 2, long.MaxValue)] public partial long S64 { get; set; }
+    [Gene, Domain(long.MinValue, long.MinValue + 1)] public partial long Low { get; set; }
+    [Gene, Domain(ulong.MaxValue - 3, ulong.MaxValue)] public partial ulong U64 { get; set; }
+    [Gene(Length = 2), Domain(1, 200)] public partial Span<Rgb> Colors { get; }
+
+    [Fitness] public double Sum() => S8 + U8[0] + S16 + U16 + U32[0] + Colors[1].B;
+}
+
+public class IntegerGeneTests
+{
+    [Fact]
+    public void Record_is_packed_by_size()
+    {
+        // 3 x 8 + 4 x 4 + 2 x 2 + (1 + 3 + 6) = 54, padded to 56.
+        Assert.Equal(56, Integers.RecordSize);
+        Assert.Equal(1 + 3 + 1 + 1 + 4 + 3 + 6, Integers.GeneCount);
+    }
+
+    [Fact]
+    public void Every_type_stays_in_its_exact_domain_and_varies()
+    {
+        var ga = GeneticAlgorithm.Create<Integers>(o => o with { Seed = 2, PopulationSize = 300, MutationRate = Rate.Fixed(0.3f) });
+        var longs = new HashSet<long>();
+        var ulongs = new HashSet<ulong>();
+        for (int generation = 0; generation < 30; generation++)
+        {
+            for (int i = 0; i < ga.PopulationSize; i++)
+            {
+                var g = ga[i];
+                Assert.InRange(g.S8, (sbyte)-100, (sbyte)100);
+                foreach (byte b in g.U8) Assert.InRange(b, (byte)5, (byte)255);
+                Assert.InRange(g.S16, (short)-30000, (short)30000);
+                foreach (uint u in g.U32) Assert.InRange(u, 3_000_000_000u, 4_000_000_000u);
+                Assert.InRange(g.S64, long.MaxValue - 2, long.MaxValue);
+                Assert.InRange(g.Low, long.MinValue, long.MinValue + 1);
+                Assert.InRange(g.U64, ulong.MaxValue - 3, ulong.MaxValue);
+                foreach (var c in g.Colors) Assert.InRange(c.G, (byte)1, (byte)200);
+                longs.Add(g.S64);
+                ulongs.Add(g.U64);
+            }
+            ga.Step();
+        }
+        Assert.Equal(3, longs.Count);
+        Assert.Equal(4, ulongs.Count);
+    }
+
+    [Theory]
+    [InlineData("GA028", "[Gene, Domain(0, 256)] public partial byte X { get; set; }")]
+    [InlineData("GA028", "[Gene, Domain(-1, 5)] public partial uint X { get; set; }")]
+    [InlineData("GA028", "[Gene, Domain(0UL, 9223372036854775808UL)] public partial long X { get; set; }")]
+    [InlineData("GA028", "[Gene, Domain(0.0, 18446744073709551616.0)] public partial ulong X { get; set; }")]
+    [InlineData("GA009", "[Gene, Domain(long.MaxValue, long.MaxValue - 1)] public partial long X { get; set; }")]
+    [InlineData("GA033", "[Gene] public partial byte X { get; set; }")]
+    [InlineData("GA008", "[BinaryGene, Domain(0, 5)] public partial long X { get; set; }")]
+    [InlineData("GA007", "[Gene] public partial char X { get; set; }")]
+    public void Invalid_integer_genes_are_reported(string id, string gene)
+    {
+        var result = GeneratorTests.Run("[Genome] public ref partial struct G { " + gene + " }");
+        Assert.Equal(id, Assert.Single(result.GeneratorDiagnostics).Id);
+    }
+}

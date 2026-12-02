@@ -14,7 +14,7 @@ public sealed class GenomeAttribute : Attribute;
 /// <item><c>partial ref T Name { get; }</c></item>
 /// <item><c>partial T Name { get; set; }</c></item>
 /// </list>
-/// <c>T</c> is <c>float</c>, <c>double</c>, <c>int</c>, or a struct whose fields are all of one of those types
+/// <c>T</c> is <c>float</c>, <c>double</c>, an integer type from <c>sbyte</c> to <c>ulong</c>, or a struct whose fields are all of one of those types
 /// (for example <c>record struct Point(float X, float Y)</c>).
 /// The values each scalar may take are set with <see cref="DomainAttribute"/>.
 /// <para>
@@ -63,14 +63,20 @@ public sealed class GeneAttribute : Attribute
 /// </summary>
 /// <remarks>
 /// Optional for <c>float</c> and <c>double</c> genes, which default to [-1, 1].
-/// Required for <c>int</c> genes: there is no sensible default range for counts, indices or choices.
+/// Required for integer genes: there is no sensible default range for counts, indices or choices.
 /// </remarks>
 [AttributeUsage(AttributeTargets.Property, Inherited = false)]
 public sealed class DomainAttribute(double min, double max) : Attribute
 {
-    /// <summary>Lower bound of every scalar in the gene.</summary>
+    /// <summary>Whole bounds, exact over the whole range of <c>long</c> (a <c>double</c> is exact only up to 2^53).</summary>
+    public DomainAttribute(long min, long max) : this((double)min, (double)max) { }
+
+    /// <summary>Whole bounds above <c>long.MaxValue</c>, for <c>ulong</c> genes.</summary>
+    public DomainAttribute(ulong min, ulong max) : this((double)min, (double)max) { }
+
+    /// <summary>Lower bound of every scalar in the gene. Rounded beyond 2^53; generated code uses the exact value.</summary>
     public double Min { get; } = min;
-    /// <summary>Upper bound of every scalar in the gene.</summary>
+    /// <summary>Upper bound of every scalar in the gene. Rounded beyond 2^53; generated code uses the exact value.</summary>
     public double Max { get; } = max;
 }
 

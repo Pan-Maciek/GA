@@ -545,6 +545,7 @@ internal static class Parser
 
         // Erroneous arguments (Kind == Error) are reported by the compiler; they are ignored here.
         double? min = null, max = null;
+        decimal? exactMin = null, exactMax = null; // whole bounds, exact also beyond 2^53
         int length = 0;
         int? bits = null;
         bool gray = true;
@@ -556,6 +557,8 @@ internal static class Parser
             {
                 min = TryGetDouble(domainAttr.ConstructorArguments[0]);
                 max = TryGetDouble(domainAttr.ConstructorArguments[1]);
+                exactMin = TryGetInteger(domainAttr.ConstructorArguments[0]);
+                exactMax = TryGetInteger(domainAttr.ConstructorArguments[1]);
             }
             // An argument that failed to bind is already a compiler error; don't add a second one.
             domainErroneous = min is null || max is null;
@@ -615,7 +618,7 @@ internal static class Parser
         {
             if (shape != GeneShape.Value)
                 Report(diagnostics, Diagnostics.InvalidBinaryGene, location, name, "must be declared as 'partial T Name { get; set; }'");
-            if (!TryScalarStorage(element, out valueStorage))
+            if (!TryScalarStorage(element, out valueStorage) || valueStorage is not (Storage.Single or Storage.Double or Storage.Int32))
             {
                 Report(diagnostics, Diagnostics.InvalidBinaryGene, location, name, "type must be float, double or int");
                 return null;
@@ -642,16 +645,17 @@ internal static class Parser
         }
 
         // ---- domain: validated before anything is computed from it ------------------------
-        bool isInteger = valueStorage == Storage.Int32;
+        bool isInteger = valueStorage.IsInteger();
         if (isInteger && domainAttr is null)
             Report(diagnostics, Diagnostics.IntegerGeneRequiresDomain, location, name);
         bool domainSupplied = !domainErroneous && (domainAttr is not null || !isInteger);
         min ??= isInteger ? 0 : -1;
         max ??= isInteger ? 0 : 1;
-        bool domainValid = domainSupplied && IsFinite(min.Value) && IsFinite(max.Value) && min.Value <= max.Value;
+        bool domainValid = domainSupplied && IsFinite(min.Value) && IsFinite(max.Value) &&
+            (exactMin is { } lo && exactMax is { } hi ? lo <= hi : min.Value <= max.Value);
         if (domainSupplied && !domainValid)
             Report(diagnostics, Diagnostics.InvalidDomain, location, name, Format(min.Value), Format(max.Value));
-        else if (domainValid && DomainProblem(valueStorage, min.Value, max.Value) is { } problem)
+        else if (domainValid && DomainProblem(valueStorage, min.Value, max.Value, exactMin, exactMax) is { } problem)
         {
             Report(diagnostics, Diagnostics.DomainNotRepresentable, location, name, Format(min.Value), Format(max.Value), valueStorage.Keyword(), problem);
             domainValid = false;
@@ -673,7 +677,7 @@ internal static class Parser
 
         if (CountErrors(diagnostics) > errorsBefore) return null;
 
-        bool scalar = element.SpecialType is SpecialType.System_Single or SpecialType.System_Double or SpecialType.System_Int32;
+        bool scalar = TryScalarStorage(element, out _);
         return new GeneModel(
             name,
             Accessors(property, ct),
@@ -691,7 +695,9 @@ internal static class Parser
             gray,
             mutation,
             crossover,
-            MutationRateFactor: factor);
+            MutationRateFactor: factor,
+            IntegerMin: isInteger ? exactMin!.Value : 0,
+            IntegerMax: isInteger ? exactMax!.Value : 0);
     }
 
     private static bool IsBitSet(ITypeSymbol type) => type is INamedTypeSymbol named && FullName(named) == BitSetType;
@@ -1072,16 +1078,17 @@ internal static class Parser
     }
 
     /// <summary>Why a finite, ordered domain cannot be used for the given scalar type, or null when it can.</summary>
-    private static string? DomainProblem(Storage storage, double min, double max)
+    private static string? DomainProblem(Storage storage, double min, double max, decimal? exactMin, decimal? exactMax)
     {
         switch (storage)
         {
-            case Storage.Int32:
-                if (min < int.MinValue || max > int.MaxValue)
-                    return $"bounds must be within [{int.MinValue.ToString(CultureInfo.InvariantCulture)}, {int.MaxValue.ToString(CultureInfo.InvariantCulture)}]";
+            case var _ when storage.IsInteger():
+                var (lowest, highest) = storage.Limits();
+                string range = $"bounds must be within [{lowest.ToString(CultureInfo.InvariantCulture)}, {highest.ToString(CultureInfo.InvariantCulture)}]";
+                if (min < (double)lowest || max > (double)highest) return range;
                 if (Math.Floor(min) != min || Math.Floor(max) != max)
                     return "bounds of integer genes must be whole numbers";
-                return null;
+                return exactMin is { } lo && exactMax is { } hi && lo >= lowest && hi <= highest ? null : range;
             case Storage.Single:
                 if (Math.Abs(min) > float.MaxValue || Math.Abs(max) > float.MaxValue)
                     return $"bounds must be within ±{Format(float.MaxValue)}";
@@ -1405,7 +1412,14 @@ internal static class Parser
         {
             case SpecialType.System_Single: storage = Storage.Single; return true;
             case SpecialType.System_Double: storage = Storage.Double; return true;
+            case SpecialType.System_SByte: storage = Storage.SByte; return true;
+            case SpecialType.System_Byte: storage = Storage.Byte; return true;
+            case SpecialType.System_Int16: storage = Storage.Int16; return true;
+            case SpecialType.System_UInt16: storage = Storage.UInt16; return true;
             case SpecialType.System_Int32: storage = Storage.Int32; return true;
+            case SpecialType.System_UInt32: storage = Storage.UInt32; return true;
+            case SpecialType.System_Int64: storage = Storage.Int64; return true;
+            case SpecialType.System_UInt64: storage = Storage.UInt64; return true;
             default: storage = default; return false;
         }
     }
@@ -1474,7 +1488,13 @@ internal static class Parser
     {
         Storage.Single => SpecialType.System_Single,
         Storage.Double => SpecialType.System_Double,
+        Storage.SByte => SpecialType.System_SByte,
+        Storage.Byte => SpecialType.System_Byte,
+        Storage.Int16 => SpecialType.System_Int16,
+        Storage.UInt16 => SpecialType.System_UInt16,
         Storage.Int32 => SpecialType.System_Int32,
+        Storage.UInt32 => SpecialType.System_UInt32,
+        Storage.Int64 => SpecialType.System_Int64,
         _ => SpecialType.System_UInt64,
     };
 
@@ -1540,6 +1560,22 @@ internal static class Parser
             ulong ul => ul,
             _ => null,
         };
+    }
+
+    /// <summary>The exact value of a whole number that fits a long or ulong; null for anything else.</summary>
+    private static decimal? TryGetInteger(TypedConstant constant)
+    {
+        if (!IsUsable(constant)) return null;
+        switch (constant.Value)
+        {
+            case long l: return l;
+            case ulong ul: return ul;
+            default:
+                // Not (decimal)double: that conversion rounds to 15 digits.
+                if (TryGetDouble(constant) is not { } value || Math.Floor(value) != value) return null;
+                if (value >= long.MinValue && value < 9223372036854775808.0) return (long)value;
+                return value >= 0 && value < 18446744073709551616.0 ? (ulong)value : null;
+        }
     }
 
     private static bool IsFinite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);

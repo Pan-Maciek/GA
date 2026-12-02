@@ -38,7 +38,7 @@ internal static class Diagnostics
 
     public static readonly DiagnosticDescriptor UnsupportedGeneType = Error(
         "GA007", "Unsupported gene type",
-        "Gene '{0}' has unsupported type '{1}'; use float, double, int, bool, BitSet, an enum, or a struct whose fields are all float, double or int");
+        "Gene '{0}' has unsupported type '{1}'; use float, double, an integer type up to 64 bits, bool, BitSet, an enum, or a struct whose fields all have the same numeric type");
 
     public static readonly DiagnosticDescriptor InvalidBinaryGene = Error(
         "GA008", "Invalid binary gene",

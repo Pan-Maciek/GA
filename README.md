@@ -74,8 +74,8 @@ contiguous *block* at a fixed offset in it:
 ```
 individual i at byte i * RecordSize:
 ┌───────────────┬──────────────┬──────────────┬─────────┬────────────────┐
-│ bit block     │ 8-byte genes │ 4-byte genes │ padding │ nested genomes │  RecordSize = multiple of 8
-│ (ulong words) │ (double)     │ (float, int) │         │                │
+│ bit block     │ 8-byte genes │ 4, 2, 1-byte │ padding │ nested genomes │  RecordSize = multiple of 8
+│ (ulong words) │ (double, …)  │ genes        │         │                │
 └───────────────┴──────────────┴──────────────┴─────────┴────────────────┘
 ```
 
@@ -101,13 +101,14 @@ because tournament selection reads them at random indices.
 | Nested genome | `[Gene] public partial Engine Engine { get; }` |
 | Nested genomes | `[Gene(Length = 4)] public partial GenomeSpan<Wheel> Wheels { get; }` |
 
-`T` can be `float`, `double`, `int`, or any struct whose fields all share one of those types, for
+`T` can be `float`, `double`, any integer type from `sbyte` to `ulong`, or any struct whose fields all share one of those types, for
 example `record struct Point(float X, float Y)`. Nested structs are fine too. A `Span<Point>` is just
 a view over contiguous floats.
 
 The values a gene may take are set with `[Domain(min, max)]` (both inclusive), separately from the
 `[Gene]` / `[BinaryGene]` attribute that picks the representation. Real genes without `[Domain]` use
-[-1, 1]; integer genes must declare one (GA033).
+[-1, 1]; integer genes must declare one (GA033). Integer bounds are exact up to the limits of `long` and `ulong`.
+Binary genes are `float`, `double` or `int`.
 
 An enum gene's values are the enum's declared members, so it takes no `[Domain]`. It stores the
 *index* of a member in the bit block, using the fewest bits that fit them (4 members → 2 bits, 5 → 3).
@@ -115,6 +116,9 @@ Members that share a value count once, and `[Flags]` combinations that aren't de
 produced. Its operators only ever write a whole valid index, so the gene always holds a declared
 value. Setting an undeclared value such as `(Direction)42` throws. Enum genes are scalar
 `{ get; set; }` properties only; for several, declare several properties.
+
+A **binary gene** is Gray-coded by default, so neighbouring values differ in one bit. `[BinaryGene(Gray = false)]` uses
+regular binary coding instead, where one flipped bit can change the value by up to half the domain.
 
 A **`bool` gene** takes one bit, and a **`BitSet`** one bit per flag. Neither takes a `[Domain]`; they use the operators of
 binary genes, and every flag counts as one decision variable and one mutable unit. A `BitSet` is a view with an indexer,
@@ -424,6 +428,10 @@ sealed record RandomSelection : ISelection, IParentSelector
         => rng.NextInt(population.Scores.Length);
 }
 ```
+
+`SkipUnchangedChildren = true` copies the score of a child that is identical to one of its parents instead of evaluating
+it again. With a deterministic fitness this never changes results. It pays off for expensive fitness (tens of microseconds
+and up) and costs a few percent for cheap fitness, so it is off by default. Don't use it with a random fitness.
 
 Elitism is independent of the method: the `EliteCount` best are always copied over unchanged. With constraints,
 the wheel methods never give an infeasible genome a larger slice than a feasible one.

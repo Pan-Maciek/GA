@@ -63,7 +63,8 @@ Status: everything ticked below is merged into `main`.
   `[Gene(Length = 4)] partial GenomeSpan<Wheel> Wheels { get; }`, with the `Car` sample. Each child is a contiguous block
   in the parent's record and keeps its own operators; D and U are summed. Children must be in the same project (GA045),
   and a genome cannot contain itself (GA046).
-- [ ] **17. Skip unchanged children.** Saves about 4% of evaluations at the default rates.
+- [x] **17. Skip unchanged children.** Implemented as `GaOptions.SkipUnchangedChildren`, off by default: about 6% faster
+  with a 41 us fitness (`splat`), 1-10% slower with cheap fitness. Same results either way for a deterministic fitness.
 - [ ] **19. Uniform crossover bias, tournaments without replacement.**
 
 ## Wave 4: gene types
@@ -74,7 +75,7 @@ One implementing agent at a time: every item touches the parser, layout and emit
   alignment (8, 4, 2, 1 bytes), so scalar genes still need no padding between them. Single-bit and other packed genes
   keep sharing one block of `ulong` words, so adjacent bit flips stay merged. Seeded results must not change.
   Exception to the "same generated code" rule.
-- [ ] **27. All integer types.** `sbyte`, `byte`, `short`, `ushort`, `uint`, `long`, `ulong` next to `int`
+- [x] **27. All integer types.** `sbyte`, `byte`, `short`, `ushort`, `uint`, `long`, `ulong` next to `int`
   (`IntegerOperators` already handles them). `[Domain]` gets `(long, long)` and `(ulong, ulong)` constructors and the
   generator keeps integer bounds exact. A domain stays required. Not planned: `Half`, `decimal`, dates, `[Flags]`.
 - [ ] **28. Smaller-type suggestion.** Info diagnostic, not a warning, when an integer `Span` gene's domain fits a smaller

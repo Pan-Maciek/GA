@@ -16,7 +16,13 @@ namespace GA.Generators;
 internal static class Layout
 {
     /// <summary>Bytes per scalar, or per 64-bit word of the bit block.</summary>
-    public static int Size(this Storage storage) => storage is Storage.Single or Storage.Int32 ? 4 : 8;
+    public static int Size(this Storage storage) => storage switch
+    {
+        Storage.SByte or Storage.Byte => 1,
+        Storage.Int16 or Storage.UInt16 => 2,
+        Storage.Single or Storage.Int32 or Storage.UInt32 => 4,
+        _ => 8,
+    };
 
     /// <summary>64-bit words needed for <paramref name="bits"/> bits.</summary>
     public static int Words(int bits) => (int)(((long)bits + 63) / 64);

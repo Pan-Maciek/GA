@@ -536,7 +536,10 @@ internal static class Emitter
         }
         w.Line("//");
         int Scalars(Storage storage) => placed.Where(p => p.Gene.Storage == storage).Sum(p => p.Gene.Count);
-        w.Line($"//   Totals: {Scalars(Storage.Single)} float, {Scalars(Storage.Double)} double, {Scalars(Storage.Int32)} int, " +
+        // The other integer types are listed only when used.
+        string others = string.Concat(new[] { Storage.SByte, Storage.Byte, Storage.Int16, Storage.UInt16, Storage.UInt32, Storage.Int64, Storage.UInt64 }
+            .Where(s => Scalars(s) > 0).Select(s => $"{Scalars(s)} {s.Keyword()}, "));
+        w.Line($"//   Totals: {Scalars(Storage.Single)} float, {Scalars(Storage.Double)} double, {Scalars(Storage.Int32)} int, {others}" +
                $"{bitCount} bits ({Plural(words, "ulong word")}) = {heuristic.Units} mutable units.");
         if (nested.Count > 0)
             w.Line($"//   The units above and the recommended options include the nested genomes, each counted once per child.");
@@ -866,7 +869,7 @@ internal static class Emitter
             GeneKind.Enum => $"global::GA.EnumOperators.Randomize(genome.__bits, {p.Offset}, {g.Count}, {g.EnumMembers.Length}, ref rng);",
             GeneKind.Binary or GeneKind.Bool => $"global::GA.BitOperators.Randomize(genome.__bits, {p.Offset}, {g.Count}, ref rng);",
             GeneKind.Permutation => $"global::GA.PermutationOperators.Randomize({p.ScalarsOf("genome")}, ref rng);",
-            GeneKind.Integer => $"global::GA.IntegerOperators.RandomUniform<int>({p.ScalarsOf("genome")}, {Min(p)}, {Max(p)}, ref rng);",
+            GeneKind.Integer => $"global::GA.IntegerOperators.RandomUniform<{t}>({p.ScalarsOf("genome")}, {Min(p)}, {Max(p)}, ref rng);",
             _ => $"global::GA.RealOperators.RandomUniform<{t}>({p.ScalarsOf("genome")}, {Min(p)}, {Max(p)}, ref rng);",
         };
     }
@@ -1051,7 +1054,7 @@ internal static class Emitter
             OpKind.BitFlip => $"global::GA.BitOperators.Flip(genome.__bits, {p.Offset}, {g.Count}, {rateOrSkip}, ref rng);",
             OpKind.Gaussian => $"global::GA.RealOperators.Gaussian<{t}>({span}, {Min(p)}, {Max(p)}, {Literal(op.Parameter, t)}, {rateOrSkip}, ref rng);",
             OpKind.RandomReset => $"global::GA.{family}.RandomReset<{t}>({span}, {Min(p)}, {Max(p)}, {rateOrSkip}, ref rng);",
-            OpKind.Creep => $"global::GA.IntegerOperators.Creep<int>({span}, {Min(p)}, {Max(p)}, {Long(op.Parameter)}, {rateOrSkip}, ref rng);",
+            OpKind.Creep => $"global::GA.IntegerOperators.Creep<{t}>({span}, {Min(p)}, {Max(p)}, {Long(op.Parameter)}, {rateOrSkip}, ref rng);",
             OpKind.CustomMutation => $"__Mutate<{op.CustomType}, {t}>({span}, {Min(p)}, {Max(p)}, {rateOrSkip}, ref rng);",
             _ => $"// unsupported mutation {op.Kind}",
         };
@@ -1145,8 +1148,11 @@ internal static class Emitter
 
     // ---- literals -------------------------------------------------------------------------
 
-    private static string Min(Placed p) => Literal(p.Gene.Min, p.Scalar);
-    private static string Max(Placed p) => Literal(p.Gene.Max, p.Scalar);
+    private static string Min(Placed p) => p.Gene.Kind == GeneKind.Integer ? Integer(p.Gene.IntegerMin) : Literal(p.Gene.Min, p.Scalar);
+    private static string Max(Placed p) => p.Gene.Kind == GeneKind.Integer ? Integer(p.Gene.IntegerMax) : Literal(p.Gene.Max, p.Scalar);
+
+    /// <summary>An integer literal; as a constant argument it converts to the gene's scalar type, which it fits (GA028).</summary>
+    private static string Integer(decimal value) => value.ToString("F0", CultureInfo.InvariantCulture);
 
     /// <summary>
     /// A C# literal of the given scalar type. The parser guarantees finite values that fit the type

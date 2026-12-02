@@ -11,7 +11,8 @@ namespace GA.Generators;
 
 // All model types are value-equatable so the incremental pipeline can cache them.
 
-internal enum Storage { Single, Double, Int32, Bits }
+/// <summary>The scalar type a gene is stored as, or bits of the shared bit block.</summary>
+internal enum Storage { Single, Double, SByte, Byte, Int16, UInt16, Int32, UInt32, Int64, UInt64, Bits }
 
 /// <summary>What a gene encodes; decides its storage, the operators it accepts and its defaults.</summary>
 internal enum GeneKind { Real, Integer, Binary, Enum, Permutation, Bool }
@@ -53,8 +54,8 @@ internal sealed record GeneModel(
     string ElementType,    // fully qualified element type (e.g. global::Point)
     bool ElementIsScalar,  // element type is the storage scalar itself
     GeneKind Kind,
-    Storage Storage,             // where the gene is stored
-    Storage ValueStorage,        // the scalar type of its values and bounds (Int32 for enum indices)
+    Storage Storage,       // where the gene is stored
+    Storage ValueStorage,  // the scalar type of its values and bounds (Int32 for enum indices)
     int Length,            // items for Span<T> genes, 1 otherwise
     int Count,             // scalars in the storage (or bits for Storage.Bits)
     double Min,
@@ -63,10 +64,12 @@ internal sealed record GeneModel(
     OpModel Mutation,
     OpModel Crossover,
     EquatableArray<string> EnumMembers = default, // enum genes: the declared values (fully qualified, distinct), in index order
-    double MutationRateFactor = 1) // effective mutation rate = min(1, rate * factor); 0 = never mutated
+    double MutationRateFactor = 1, // effective mutation rate = min(1, rate * factor); 0 = never mutated
+    decimal IntegerMin = 0,        // integer genes: the exact bounds (a double is exact only up to 2^53)
+    decimal IntegerMax = 0)
 {
     /// <summary>Values are whole numbers: integer genes, binary-encoded ints and enum indices.</summary>
-    public bool IsInteger => ValueStorage == Storage.Int32;
+    public bool IsInteger => ValueStorage.IsInteger();
 
     /// <summary>The gene is mutated by rearranging its items, once per gene: a permutation gene or a Span gene with a sequence mutation.</summary>
     public bool IsSequenceMutated => Mutation.Kind is OpKind.Inversion or OpKind.Swap or OpKind.Insertion or OpKind.Scramble;
@@ -176,12 +179,33 @@ internal static class Text
         _ => "enum",
     };
 
+    public static bool IsInteger(this Storage storage) => storage is >= Storage.SByte and <= Storage.UInt64;
+
+    /// <summary>The smallest and largest value of an integer storage type.</summary>
+    public static (decimal Min, decimal Max) Limits(this Storage storage) => storage switch
+    {
+        Storage.SByte => (sbyte.MinValue, sbyte.MaxValue),
+        Storage.Byte => (byte.MinValue, byte.MaxValue),
+        Storage.Int16 => (short.MinValue, short.MaxValue),
+        Storage.UInt16 => (ushort.MinValue, ushort.MaxValue),
+        Storage.Int32 => (int.MinValue, int.MaxValue),
+        Storage.UInt32 => (uint.MinValue, uint.MaxValue),
+        Storage.Int64 => (long.MinValue, long.MaxValue),
+        _ => (ulong.MinValue, ulong.MaxValue),
+    };
+
     /// <summary>The C# keyword of the scalar a gene is stored as.</summary>
     public static string Keyword(this Storage storage) => storage switch
     {
         Storage.Single => "float",
         Storage.Double => "double",
+        Storage.SByte => "sbyte",
+        Storage.Byte => "byte",
+        Storage.Int16 => "short",
+        Storage.UInt16 => "ushort",
         Storage.Int32 => "int",
+        Storage.UInt32 => "uint",
+        Storage.Int64 => "long",
         _ => "ulong",
     };
 
