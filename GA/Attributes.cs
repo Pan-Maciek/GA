@@ -22,12 +22,28 @@ public sealed class GenomeAttribute : Attribute;
 /// stores the index of one of the enum's declared members in the fewest bits that fit them, and its
 /// operators (random reset to another member, uniform crossover of whole values) only ever produce declared values.
 /// </para>
+/// <para>
+/// A <c>Span&lt;T&gt;</c> gene of real or integer kind may use a sequence mutation (<see cref="InversionMutationAttribute"/>,
+/// <see cref="SwapMutationAttribute"/>, <see cref="InsertionMutationAttribute"/>, <see cref="ScrambleMutationAttribute"/>)
+/// instead of a per-scalar one; it then counts as one mutable unit. Permutations use <see cref="PermutationGeneAttribute"/>.
+/// </para>
 /// </summary>
 [AttributeUsage(AttributeTargets.Property, Inherited = false)]
 public sealed class GeneAttribute : Attribute
 {
     /// <summary>Number of items for <c>Span&lt;T&gt;</c> genes.</summary>
     public int Length { get; set; }
+
+    /// <summary>
+    /// Scales the mutation rate of this gene: its effective per-scalar (per-bit) rate is
+    /// <c>min(1, MutationRate * MutationRateFactor)</c>. Default 1. 0 means the gene is never mutated
+    /// (crossover still applies); values above 1 mutate it more often. Must be finite and not negative (GA042).
+    /// </summary>
+    /// <remarks>
+    /// Custom mutation operators receive the effective rate. The generated <c>GeneCount</c>, the recommended
+    /// options and the default mutation rate 1 / U still count this gene as unscaled.
+    /// </remarks>
+    public double MutationRateFactor { get; set; } = 1;
 }
 
 /// <summary>
@@ -60,6 +76,47 @@ public sealed class BinaryGeneAttribute : Attribute
     public int Bits { get; set; }
     /// <summary>Use Gray coding, so neighbouring values differ by a single bit. Default true.</summary>
     public bool Gray { get; set; } = true;
+
+    /// <summary>
+    /// Scales the mutation rate of this gene: its effective per-scalar (per-bit) rate is
+    /// <c>min(1, MutationRate * MutationRateFactor)</c>. Default 1. 0 means the gene is never mutated
+    /// (crossover still applies); values above 1 mutate it more often. Must be finite and not negative (GA042).
+    /// </summary>
+    /// <remarks>
+    /// Custom mutation operators receive the effective rate. The generated <c>GeneCount</c>, the recommended
+    /// options and the default mutation rate 1 / U still count this gene as unscaled.
+    /// </remarks>
+    public double MutationRateFactor { get; set; } = 1;
+}
+
+/// <summary>
+/// A permutation gene: <c>[PermutationGene(Length = n)] public partial Span&lt;int&gt; Name { get; }</c>, always a
+/// permutation of 0..n-1 (each value exactly once), stored in the int lane. It takes no <see cref="DomainAttribute"/>
+/// and cannot be combined with <see cref="GeneAttribute"/> or <see cref="BinaryGeneAttribute"/>; the get-only
+/// <c>Span&lt;int&gt;</c> shape is the only one allowed (GA044).
+/// <para>
+/// Initialised with a random permutation (Fisher-Yates). The crossovers are <see cref="OrderCrossoverAttribute"/>
+/// (default), <see cref="PartiallyMappedCrossoverAttribute"/> and <see cref="CycleCrossoverAttribute"/>; the mutations
+/// <see cref="InversionMutationAttribute"/> (default), <see cref="SwapMutationAttribute"/>,
+/// <see cref="InsertionMutationAttribute"/> and <see cref="ScrambleMutationAttribute"/>. All of them keep the gene a
+/// permutation, so every child is valid without repair. Do not write duplicates or out-of-range values through the span.
+/// </para>
+/// <para>
+/// Complexity: the gene counts as <c>Length</c> decision variables (D) but as exactly one mutable unit (U): a mutation
+/// is applied at most once per gene and child, with probability = mutation rate.
+/// </para>
+/// </summary>
+[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+public sealed class PermutationGeneAttribute : Attribute
+{
+    /// <summary>Number of items n (at least 1); the gene holds a permutation of 0..n-1.</summary>
+    public int Length { get; set; }
+
+    /// <summary>
+    /// Scales the mutation rate of this gene: it is mutated with probability <c>min(1, MutationRate * MutationRateFactor)</c>.
+    /// Default 1. 0 means the gene is never mutated (crossover still applies). Must be finite and not negative (GA042).
+    /// </summary>
+    public double MutationRateFactor { get; set; } = 1;
 }
 
 /// <summary>
@@ -137,6 +194,18 @@ public sealed class ConstraintAttribute : Attribute;
 [AttributeUsage(AttributeTargets.Method, Inherited = false)]
 public sealed class RepairAttribute : Attribute;
 
+/// <summary>
+/// Marks a method of a <see cref="ProblemAttribute"/> class that seeds the initial population, e.g. with known
+/// solutions: <c>void Name(MyGenome genome, int index)</c>, <c>void Name(MyGenome genome, ref Rng rng)</c> or
+/// <c>void Name(MyGenome genome, int index, ref Rng rng)</c>. It is called once per individual of the initial
+/// population (<c>index</c> is 0 .. PopulationSize-1), after every gene was randomized and before
+/// <see cref="RepairAttribute"/> and evaluation. Genes it does not write keep their random values, so it can
+/// return early for indices that have no known solution. Values are not clamped to the genes' domains.
+/// At most one per genome. Runs in parallel, so it must only touch the genome it is given.
+/// </summary>
+[AttributeUsage(AttributeTargets.Method, Inherited = false)]
+public sealed class InitializeAttribute : Attribute;
+
 // ---------------------------------------------------------------------------------------------
 // Mutation operators
 // ---------------------------------------------------------------------------------------------
@@ -159,6 +228,40 @@ public sealed class CreepMutationAttribute(int step = 1) : Attribute
     public int Step { get; } = step;
 }
 
+/// <summary>
+/// Reverses the items between two distinct random positions. Default for permutation genes; also allowed on
+/// <c>[Gene(Length = n)] Span&lt;T&gt;</c> genes of real and integer kind (items move whole). Applied at most once per
+/// gene and child, with probability = mutation rate (the gene counts as one mutable unit).
+/// </summary>
+/// <remarks>
+/// On ordinary genes the sequence mutations only rearrange existing values: new values come from crossover and
+/// initialisation. Not applicable to <c>ref</c>/value genes, binary genes and enum genes (GA012).
+/// </remarks>
+[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+public sealed class InversionMutationAttribute : Attribute;
+
+/// <summary>
+/// Exchanges the items at two distinct random positions. Allowed on permutation genes and on
+/// <c>[Gene(Length = n)] Span&lt;T&gt;</c> genes of real and integer kind; see <see cref="InversionMutationAttribute"/>.
+/// </summary>
+[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+public sealed class SwapMutationAttribute : Attribute;
+
+/// <summary>
+/// Removes the item at a random position and inserts it at another, shifting the items between. Allowed on permutation
+/// genes and on <c>[Gene(Length = n)] Span&lt;T&gt;</c> genes of real and integer kind; see <see cref="InversionMutationAttribute"/>.
+/// </summary>
+[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+public sealed class InsertionMutationAttribute : Attribute;
+
+/// <summary>
+/// Shuffles the items between two distinct random positions (the shuffle may leave them unchanged by chance).
+/// Allowed on permutation genes and on <c>[Gene(Length = n)] Span&lt;T&gt;</c> genes of real and integer kind;
+/// see <see cref="InversionMutationAttribute"/>.
+/// </summary>
+[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+public sealed class ScrambleMutationAttribute : Attribute;
+
 /// <summary>Uses a custom <see cref="IMutation{T}"/> implementation.</summary>
 [AttributeUsage(AttributeTargets.Property, Inherited = false)]
 public sealed class MutationAttribute<TOperator> : Attribute;
@@ -167,17 +270,47 @@ public sealed class MutationAttribute<TOperator> : Attribute;
 // Crossover operators
 // ---------------------------------------------------------------------------------------------
 
-/// <summary>Each scalar (or bit) is taken from a random parent. Default for integer and binary genes.</summary>
+/// <summary>
+/// Each item (or bit) is taken from a random parent. Default for integer and binary genes.
+/// A struct item such as <c>Point(X, Y)</c> is moved whole, unless <see cref="PerScalar"/> is set.
+/// </summary>
 [AttributeUsage(AttributeTargets.Property, Inherited = false)]
-public sealed class UniformCrossoverAttribute : Attribute;
+public sealed class UniformCrossoverAttribute : Attribute
+{
+    /// <summary>
+    /// Work on single scalars instead of whole items. Only matters for genes whose item is a struct of several
+    /// scalars (e.g. <c>Span&lt;Point&gt;</c>); it has no effect on scalar items and binary genes. Default false.
+    /// </summary>
+    public bool PerScalar { get; set; }
+}
 
-/// <summary>Prefix from parent A, suffix from parent B, cut at a random point within the gene.</summary>
+/// <summary>
+/// Prefix from parent A, suffix from parent B, cut at a random point within the gene. The cut falls between
+/// items, never inside a struct item, unless <see cref="PerScalar"/> is set.
+/// </summary>
 [AttributeUsage(AttributeTargets.Property, Inherited = false)]
-public sealed class SinglePointCrossoverAttribute : Attribute;
+public sealed class SinglePointCrossoverAttribute : Attribute
+{
+    /// <summary>
+    /// Work on single scalars instead of whole items. Only matters for genes whose item is a struct of several
+    /// scalars (e.g. <c>Span&lt;Point&gt;</c>); it has no effect on scalar items and binary genes. Default false.
+    /// </summary>
+    public bool PerScalar { get; set; }
+}
 
-/// <summary>Middle section from parent B, the rest from parent A.</summary>
+/// <summary>
+/// Middle section from parent B, the rest from parent A. Cuts fall between items, never inside a struct item,
+/// unless <see cref="PerScalar"/> is set.
+/// </summary>
 [AttributeUsage(AttributeTargets.Property, Inherited = false)]
-public sealed class TwoPointCrossoverAttribute : Attribute;
+public sealed class TwoPointCrossoverAttribute : Attribute
+{
+    /// <summary>
+    /// Work on single scalars instead of whole items. Only matters for genes whose item is a struct of several
+    /// scalars (e.g. <c>Span&lt;Point&gt;</c>); it has no effect on scalar items and binary genes. Default false.
+    /// </summary>
+    public bool PerScalar { get; set; }
+}
 
 /// <summary>child = t*a + (1-t)*b with a random t per gene. Real and integer genes.</summary>
 [AttributeUsage(AttributeTargets.Property, Inherited = false)]
@@ -196,6 +329,27 @@ public sealed class SbxCrossoverAttribute(double eta = 15) : Attribute
 {
     public double Eta { get; } = eta;
 }
+
+/// <summary>
+/// Order crossover (OX1) for permutation genes, and their default: a random section of parent A stays in place and the
+/// remaining values follow in the order of parent B, starting after the section. O(n).
+/// </summary>
+[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+public sealed class OrderCrossoverAttribute : Attribute;
+
+/// <summary>
+/// Partially mapped crossover (PMX) for permutation genes: a random section of parent A stays in place, every other
+/// position takes parent B's value, mapped through the section's value pairs when it would repeat one. O(n).
+/// </summary>
+[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+public sealed class PartiallyMappedCrossoverAttribute : Attribute;
+
+/// <summary>
+/// Cycle crossover (CX) for permutation genes: the positions split into cycles of the mapping A to B; the cycles are
+/// taken alternately from A and B, starting with a random parent. Every value keeps a position it has in a parent. O(n).
+/// </summary>
+[AttributeUsage(AttributeTargets.Property, Inherited = false)]
+public sealed class CycleCrossoverAttribute : Attribute;
 
 /// <summary>Uses a custom <see cref="ICrossover{T}"/> implementation.</summary>
 [AttributeUsage(AttributeTargets.Property, Inherited = false)]

@@ -14,7 +14,7 @@ namespace GA.Generators;
 internal enum Lane { Single, Double, Int32, Bits }
 
 /// <summary>What a gene encodes; decides its storage, the operators it accepts and its defaults.</summary>
-internal enum GeneKind { Real, Integer, Binary, Enum }
+internal enum GeneKind { Real, Integer, Binary, Enum, Permutation }
 
 internal enum GeneShape { Span, Ref, RefReadOnly, Value }
 
@@ -22,11 +22,15 @@ internal enum OpKind
 {
     // mutation
     Gaussian, RandomReset, Creep, BitFlip, CustomMutation,
+    // sequence mutations: permutation genes, and Span genes of real and integer kind
+    Inversion, Swap, Insertion, Scramble,
     // crossover
     Uniform, SinglePoint, TwoPoint, Arithmetic, Blend, Sbx, CustomCrossover,
+    // permutation crossovers
+    OrderX, Pmx, CycleX,
 }
 
-internal sealed record OpModel(OpKind Kind, double Parameter, string? CustomType, bool IsDefault = false);
+internal sealed record OpModel(OpKind Kind, double Parameter, string? CustomType, bool IsDefault = false, bool PerScalar = false);
 
 /// <summary>
 /// The accessors of a partial property definition, mirrored by the generated implementation (partial
@@ -58,10 +62,14 @@ internal sealed record GeneModel(
     bool Gray,
     OpModel Mutation,
     OpModel Crossover,
-    EquatableArray<string> EnumMembers = default) // enum genes: the declared values (fully qualified, distinct), in index order
+    EquatableArray<string> EnumMembers = default, // enum genes: the declared values (fully qualified, distinct), in index order
+    double MutationRateFactor = 1) // effective mutation rate = min(1, rate * factor); 0 = never mutated
 {
     /// <summary>Values are whole numbers: integer genes, binary-encoded ints and enum indices.</summary>
     public bool IsInteger => ValueLane == Lane.Int32;
+
+    /// <summary>The gene is mutated by rearranging its items, once per gene: a permutation gene or a Span gene with a sequence mutation.</summary>
+    public bool IsSequenceMutated => Mutation.Kind is OpKind.Inversion or OpKind.Swap or OpKind.Insertion or OpKind.Scramble;
 }
 
 /// <summary>An invalid gene: implemented as a throwing stub so its diagnostic is not buried in cascading errors.</summary>
@@ -79,6 +87,9 @@ internal sealed record ConstraintModel(string MethodName, string GenomeType, str
 /// <summary>A [Repair] method of a problem; <see cref="TakesRng"/> when it has a second <c>ref Rng</c> parameter.</summary>
 internal sealed record RepairModel(string MethodName, string GenomeType, string ArgumentPrefix, bool TakesRng);
 
+/// <summary>An [Initialize] method of a problem; takes an <c>int index</c> and/or a <c>ref Rng</c> after the genome.</summary>
+internal sealed record InitializeModel(string MethodName, string GenomeType, string ArgumentPrefix, bool TakesIndex, bool TakesRng);
+
 /// <summary>An [Options] method. <see cref="GenomeType"/> is the targeted genome, or null for all genomes.</summary>
 internal sealed record OptionsModel(string MethodName, string? GenomeType, bool TakesDefaults);
 
@@ -91,6 +102,7 @@ internal sealed record ProblemModel(
     EquatableArray<OptionsModel> Options,
     EquatableArray<ConstraintModel> Constraints,
     EquatableArray<RepairModel> Repairs,
+    EquatableArray<InitializeModel> Initializers,
     EquatableArray<DiagnosticInfo> Diagnostics);
 
 internal sealed record ContainingTypeModel(string Keyword, string Name);
@@ -137,6 +149,7 @@ internal static class Text
         GeneKind.Real => "real",
         GeneKind.Integer => "integer",
         GeneKind.Binary => "binary",
+        GeneKind.Permutation => "permutation",
         _ => "enum",
     };
 

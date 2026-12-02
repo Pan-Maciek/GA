@@ -154,7 +154,9 @@ internal static class Emitter
             }
 
             w.Line();
-            w.Line("/// <summary>Independently mutable units: scalars, bits of binary genes, and one per enum gene.</summary>");
+            w.Line(placed.Any(p => p.Gene.IsSequenceMutated)
+                ? "/// <summary>Independently mutable units: scalars, bits of binary genes, and one per enum, permutation or sequence-mutated gene.</summary>"
+                : "/// <summary>Independently mutable units: scalars, bits of binary genes, and one per enum gene.</summary>");
             w.Line($"public static int GeneCount => {geneCount};");
 
             EmitRecommendedOptions(w, heuristic);
@@ -171,7 +173,9 @@ internal static class Emitter
             w.Open();
             foreach (var p in placed)
             {
-                w.Line($"// {p.Gene.Name}: {Where(p)}, uniform in {Domain(p)}.");
+                w.Line(p.Gene.Kind == GeneKind.Permutation
+                    ? $"// {p.Gene.Name}: {Where(p)}, random permutation of 0..{p.Gene.Length - 1} (Fisher-Yates)."
+                    : $"// {p.Gene.Name}: {Where(p)}, uniform in {Domain(p)}.");
                 w.Line(RandomizeCall(p));
             }
             w.Close();
@@ -265,6 +269,8 @@ internal static class Emitter
                 w.Line($"//   {"",-24}   subject to {string.Join(", ", constraints)} (Deb's feasibility rules)");
             if (model.Repairs.FirstOrDefault(r => r.GenomeType == f.GenomeType) is { } repair)
                 w.Line($"//   {"",-24}   repaired by {repair.MethodName}() before evaluation");
+            if (model.Initializers.FirstOrDefault(r => r.GenomeType == f.GenomeType) is { } init)
+                w.Line($"//   {"",-24}   initial population seeded by {init.MethodName}()");
         }
         w.Line("//");
         w.Line("// The engine calls IProblem<T>.Evaluate once per chunk of individuals; the loop below");
@@ -288,6 +294,8 @@ internal static class Emitter
             EmitConstraintMembers(w, f.GenomeType!, model.Constraints.Where(c => c.GenomeType == f.GenomeType).ToList());
             if (model.Repairs.FirstOrDefault(r => r.GenomeType == f.GenomeType) is { } repair)
                 EmitRepair(w, f.GenomeType!, repair);
+            if (model.Initializers.FirstOrDefault(r => r.GenomeType == f.GenomeType) is { } initialize)
+                EmitInitialize(w, f.GenomeType!, initialize);
         }
         if (model.Constraints.Length > 0)
         {
@@ -394,6 +402,22 @@ internal static class Emitter
         {
             w.Line($"this.{r.MethodName}({r.ArgumentPrefix}genome);");
         }
+        w.Close();
+        w.Close();
+    }
+
+    private static void EmitInitialize(CodeWriter w, string genomeType, InitializeModel r)
+    {
+        string iface = $"global::GA.IProblem<{genomeType}>";
+        w.Line();
+        w.Line($"/// <summary>Calls <c>{r.MethodName}</c> on individuals [<paramref name=\"start\"/>, <paramref name=\"end\"/>) of the initial population, after they were randomized.</summary>");
+        w.Line($"void {iface}.Initialize(global::GA.PopulationStorage population, int start, int end, ulong seed, ulong stream)");
+        w.Open();
+        w.Line("for (int i = start; i < end; i++)");
+        w.Open();
+        w.Line($"var genome = population.View<{genomeType}>(i);");
+        if (r.TakesRng) w.Line("var rng = new global::GA.Rng(seed, stream, (ulong)i);");
+        w.Line($"this.{r.MethodName}({r.ArgumentPrefix}genome{(r.TakesIndex ? ", i" : "")}{(r.TakesRng ? ", ref rng" : "")});");
         w.Close();
         w.Close();
     }
@@ -513,6 +537,12 @@ internal static class Emitter
             lines.Add(("Values", Domain(p)));
             lines.Add(("Initial", "uniform random declared value"));
         }
+        else if (g.Kind == GeneKind.Permutation)
+        {
+            lines.Add(("Encoding", $"permutation of 0..{g.Length - 1} in the int lane; every operator keeps each value exactly once"));
+            lines.Add(("Initial", "uniformly random permutation (Fisher-Yates)"));
+            lines.Add(("Complexity", $"{g.Length} decision variables, 1 mutable unit"));
+        }
         else
         {
             if (g.Kind == GeneKind.Binary)
@@ -525,14 +555,23 @@ internal static class Emitter
             }
             lines.Add(("Domain", g.Kind == GeneKind.Binary || g.Count == 1 ? Domain(p) : $"{Domain(p)} for every scalar"));
             lines.Add(("Initial", "uniform random in the domain"));
+            if (g.IsSequenceMutated)
+                lines.Add(("Complexity", $"{g.Count} decision variables, 1 mutable unit (the gene is mutated as a whole)"));
         }
         lines.Add(("Mutation", MutationText(p, brief: false)));
         lines.Add(("", g.Kind switch
         {
+            _ when g.IsSequenceMutated => $"at most once per gene, with probability = mutation rate (default 1 / {geneCount}); moves whole items",
             GeneKind.Enum => $"each enum gene with probability = mutation rate (default 1 / {geneCount})",
             GeneKind.Binary => "each bit independently, with probability = mutation rate",
             _ => $"each scalar independently, with probability = mutation rate (default 1 / {geneCount})",
         }));
+        if (g.MutationRateFactor != 1)
+            lines.Add(("", g.MutationRateFactor == 0
+                ? "MutationRateFactor = 0: never mutated (crossover still applies)"
+                : $"MutationRateFactor = {Number(g.MutationRateFactor)}: effective rate = min(1, mutation rate × {Number(g.MutationRateFactor)})"));
+        if (g.IsSequenceMutated && g.Kind != GeneKind.Permutation)
+            lines.Add(("", "only rearranges existing values: new values come from crossover and initialisation"));
         lines.Add(("Crossover", CrossoverText(p, brief: false)));
         if (g.Mutation.IsDefault || g.Crossover.IsDefault)
             lines.Add(("", $"defaults for {g.Kind.Label()} genes; override with an operator attribute"));
@@ -554,6 +593,8 @@ internal static class Emitter
         string items = g.ElementIsScalar || p.InBits ? "" : $" ({perItem} {p.Lane.Display}s each)";
         return g.Shape switch
         {
+            GeneShape.Span when g.Kind == GeneKind.Permutation => $"Span<int>, permutation of 0..{g.Length - 1} (D = {g.Length}, U = 1)",
+            GeneShape.Span when g.IsSequenceMutated => $"Span<{element}>, {g.Length} × {element}{items} (U = 1)",
             GeneShape.Span => $"Span<{element}>, {g.Length} × {element}{items}",
             GeneShape.Ref => $"ref {element}{items}",
             GeneShape.RefReadOnly => $"ref readonly {element}{items}",
@@ -571,6 +612,7 @@ internal static class Emitter
 
     private static string Domain(Placed p) => p.Gene.Kind == GeneKind.Enum
         ? "{ " + string.Join(", ", p.Gene.EnumMembers.Select(MemberName)) + " }"
+        : p.Gene.Kind == GeneKind.Permutation ? $"permutations of 0..{p.Gene.Length - 1}"
         : $"[{Number(p.Gene.Min)}, {Number(p.Gene.Max)}]";
 
     private static string MemberName(string fullyQualified) => fullyQualified.Substring(fullyQualified.LastIndexOf('.') + 1).TrimStart('@');
@@ -590,6 +632,10 @@ internal static class Emitter
                 ? $"creep ±{Number(op.Parameter)}"
                 : $"creep: x += ±U{{1..{Number(op.Parameter)}}}, clamped to the domain",
             OpKind.BitFlip => "bit flip",
+            OpKind.Inversion => brief ? "inversion" : "inversion: reverse the items between two distinct random positions",
+            OpKind.Swap => brief ? "swap" : "swap: exchange the items at two distinct random positions",
+            OpKind.Insertion => brief ? "insertion" : "insertion: move one item to another random position, shifting those in between",
+            OpKind.Scramble => brief ? "scramble" : "scramble: shuffle the items between two distinct random positions (may leave them unchanged by chance)",
             OpKind.CustomMutation => $"custom {TypeName(op.CustomType!)}.Mutate",
             _ => op.Kind.ToString(),
         };
@@ -599,12 +645,27 @@ internal static class Emitter
     {
         var op = p.Gene.Crossover;
         string unit = p.InBits ? "bit" : "scalar";
+        // Struct items: whole items by default, single scalars with PerScalar = true. Scalar items need no remark.
+        bool structItems = !p.InBits && !p.Gene.ElementIsScalar && op.Kind is OpKind.Uniform or OpKind.SinglePoint or OpKind.TwoPoint;
+        bool atomic = structItems && !op.PerScalar;
+        string itemName = TypeName(p.Gene.ElementType);
+        string mode = !structItems ? "" : atomic ? ", per item" : ", per scalar";
         return op.Kind switch
         {
             OpKind.Uniform when p.Gene.Kind == GeneKind.Enum => brief ? "uniform" : "uniform: the whole value taken from a random parent",
+            OpKind.Uniform when structItems => brief
+                ? $"uniform{mode}"
+                : atomic ? $"uniform: each whole item ({itemName}) taken from a random parent, never mixing its scalars"
+                         : "uniform per scalar: each scalar taken from a random parent, so an item can mix both parents",
             OpKind.Uniform => brief ? "uniform" : $"uniform: each {unit} taken from a random parent",
-            OpKind.SinglePoint => brief ? "single point" : "single point: prefix from parent A, suffix from parent B (cut inside this gene)",
-            OpKind.TwoPoint => brief ? "two point" : "two point: middle section from parent B, the rest from parent A",
+            OpKind.SinglePoint => brief
+                ? $"single point{mode}"
+                : "single point: prefix from parent A, suffix from parent B (" +
+                  (!structItems ? "cut inside this gene" : atomic ? "cut between items" : "per scalar: the cut may fall inside an item") + ")",
+            OpKind.TwoPoint => brief
+                ? $"two point{mode}"
+                : "two point: middle section from parent B, the rest from parent A" +
+                  (!structItems ? "" : atomic ? " (cuts between items)" : " (per scalar: cuts may fall inside an item)"),
             OpKind.Arithmetic => brief
                 ? "arithmetic"
                 : $"arithmetic: child = t·a + (1 − t)·b with one t ~ U(0, 1) for the whole gene{(p.Gene.IsInteger ? ", rounded" : "")}",
@@ -614,6 +675,9 @@ internal static class Emitter
             OpKind.Sbx => brief
                 ? $"SBX (η = {Number(op.Parameter)})"
                 : $"simulated binary (η = {Number(op.Parameter)}): larger η keeps children closer to the parents",
+            OpKind.OrderX => brief ? "order (OX1)" : "order crossover (OX1): a random section of parent A stays in place, the other values follow in the order of parent B",
+            OpKind.Pmx => brief ? "PMX" : "partially mapped (PMX): a random section of parent A stays in place, other positions take parent B's value, mapped through the section's pairs on a clash",
+            OpKind.CycleX => brief ? "cycle (CX)" : "cycle (CX): whole cycles of positions taken alternately from the parents, the first from a random one",
             OpKind.CustomCrossover => $"custom {TypeName(op.CustomType!)}.Crossover",
             _ => op.Kind.ToString(),
         };
@@ -628,6 +692,10 @@ internal static class Emitter
         string slice = p.SliceOf("this");
         return g.ElementIsScalar ? slice : $"{MemoryMarshal}.Cast<{p.Lane.Type}, {g.ElementType}>({slice})";
     }
+
+    /// <summary>The gene's items as a span of its item type (whole structs for struct items), over <paramref name="instance"/>'s storage.</summary>
+    private static string ItemsOf(Placed p, string instance) =>
+        p.Gene.ElementIsScalar ? p.SliceOf(instance) : $"{MemoryMarshal}.Cast<{p.Lane.Type}, {p.Gene.ElementType}>({p.SliceOf(instance)})";
 
     /// <summary>Variable expression for the single item of a non-Span, non-binary gene.</summary>
     private static string ItemExpression(Placed p) =>
@@ -728,18 +796,49 @@ internal static class Emitter
         {
             GeneKind.Enum => $"global::GA.EnumOperators.Randomize(genome.__bits, {p.Offset}, {g.Count}, {g.EnumMembers.Length}, ref rng);",
             GeneKind.Binary => $"global::GA.BitOperators.Randomize(genome.__bits, {p.Offset}, {g.Count}, ref rng);",
+            GeneKind.Permutation => $"global::GA.PermutationOperators.Randomize({p.SliceOf("genome")}, ref rng);",
             GeneKind.Integer => $"global::GA.IntegerOperators.RandomUniform<int>({p.SliceOf("genome")}, {Min(p)}, {Max(p)}, ref rng);",
             _ => $"global::GA.RealOperators.RandomUniform<{t}>({p.SliceOf("genome")}, {Min(p)}, {Max(p)}, ref rng);",
         };
     }
 
-    private sealed record MutationStep(string Comment, string Call, bool UsesSkip);
+    /// <param name="Call">Null when the gene is never mutated (factor 0).</param>
+    /// <param name="Factor">Mutation rate factor of the gene(s): the call uses the rate or skip scaled by it.</param>
+    private sealed record MutationStep(string Comment, string? Call, bool UsesSkip, double Factor = 1);
+
+    /// <summary>Local names of the rate and skip scaled by a factor other than 1 (e.g. <c>rate2</c>, <c>skip2</c>).</summary>
+    private static string RateName(List<double> factors, double factor) =>
+        factor == 1 ? "rate" : "rate" + (factors.IndexOf(factor) + 1);
+
+    private static string SkipName(List<double> factors, double factor) =>
+        factor == 1 ? "skip" : "skip" + (factors.IndexOf(factor) + 1);
+
+    private static string FactorSuffix(double factor) => factor == 1 ? "" : factor == 0 ? ", never mutated (MutationRateFactor = 0)" : $", rate × {Number(factor)}";
+
+    private static void EmitMutationSteps(CodeWriter w, List<MutationStep> steps, List<double> factors, bool rateIsLocal)
+    {
+        // rateIsLocal: the method receives a skip, so "rate" is derived from it when some step needs it.
+        bool needsRate = steps.Any(s => s.Call is not null && s.Factor == 1 && !s.UsesSkip) || factors.Count > 0;
+        if (rateIsLocal && needsRate) w.Line("float rate = skip.Rate;");
+        foreach (double f in factors)
+        {
+            string rate = RateName(factors, f);
+            w.Line($"float {rate} = (float)global::System.Math.Min(1d, rate * {Literal(f, "double")}); // MutationRateFactor = {Number(f)}");
+            if (steps.Any(s => s.Factor == f && s.UsesSkip))
+                w.Line($"var {SkipName(factors, f)} = new global::GA.GeometricSkip({rate});");
+        }
+        foreach (var step in steps)
+        {
+            w.Line(step.Comment);
+            if (step.Call is not null) w.Line(step.Call);
+        }
+    }
 
     private static void EmitMutate(CodeWriter w, string modelName, List<Placed> placed)
     {
-        var steps = BuildMutationSteps(placed);
+        var factors = new List<double>();
+        var steps = BuildMutationSteps(placed, factors);
         bool anyUsesSkip = steps.Any(s => s.UsesSkip);
-        bool anyNeedsRate = steps.Any(s => !s.UsesSkip);
 
         if (anyUsesSkip)
         {
@@ -754,12 +853,7 @@ internal static class Emitter
             w.Line(Never);
             w.Line($"public static void Mutate({modelName} genome, global::GA.GeometricSkip skip, ref global::GA.Rng rng)");
             w.Open();
-            if (anyNeedsRate) w.Line("float rate = skip.Rate;");
-            foreach (var step in steps)
-            {
-                w.Line(step.Comment);
-                w.Line(step.Call);
-            }
+            EmitMutationSteps(w, steps, factors, rateIsLocal: true);
             w.Close();
         }
         else
@@ -770,11 +864,7 @@ internal static class Emitter
             w.Line(Never);
             w.Line($"public static void Mutate({modelName} genome, float rate, ref global::GA.Rng rng)");
             w.Open();
-            foreach (var step in steps)
-            {
-                w.Line(step.Comment);
-                w.Line(step.Call);
-            }
+            EmitMutationSteps(w, steps, factors, rateIsLocal: false);
             w.Close();
 
             w.Line();
@@ -784,7 +874,7 @@ internal static class Emitter
         }
     }
 
-    private static List<MutationStep> BuildMutationSteps(List<Placed> placed)
+    private static List<MutationStep> BuildMutationSteps(List<Placed> placed, List<double> factors)
     {
         // Group contiguous bit-flip (binary) genes in the bit lane so a whole run flips in a single pass.
         var bitFlipRuns = new Dictionary<Placed, List<Placed>>();
@@ -793,9 +883,9 @@ internal static class Emitter
         int runEnd = -1;
         foreach (var p in placed.Where(p => p.InBits))
         {
-            if (p.Gene.Mutation.Kind == OpKind.BitFlip)
+            if (p.Gene.Mutation.Kind == OpKind.BitFlip && p.Gene.MutationRateFactor != 0)
             {
-                if (currentRun is not null && p.Offset == runEnd)
+                if (currentRun is not null && p.Offset == runEnd && p.Gene.MutationRateFactor == currentRun[0].Gene.MutationRateFactor)
                 {
                     currentRun.Add(p);
                     coveredBitFlip.Add(p);
@@ -825,19 +915,29 @@ internal static class Emitter
                 int count = run.Sum(x => x.Gene.Count);
                 bool usesSkip = count >= BernoulliThreshold;
                 string names = string.Join(", ", run.Select(x => x.Gene.Name));
-                string rateArg = usesSkip ? "skip" : "rate";
+                double runFactor = run[0].Gene.MutationRateFactor;
+                if (runFactor != 1 && !factors.Contains(runFactor)) factors.Add(runFactor);
+                string rateArg = usesSkip ? SkipName(factors, runFactor) : RateName(factors, runFactor);
                 steps.Add(new MutationStep(
-                    $"// {names}: bits [{offset}, {offset + count}), bit flip.",
+                    $"// {names}: bits [{offset}, {offset + count}), bit flip{FactorSuffix(runFactor)}.",
                     $"global::GA.BitOperators.Flip(genome.__bits, {offset}, {count}, {rateArg}, ref rng);",
-                    usesSkip));
+                    usesSkip, runFactor));
                 continue;
             }
 
+            double factor = p.Gene.MutationRateFactor;
+            if (factor == 0)
+            {
+                steps.Add(new MutationStep($"// {p.Gene.Name}: {Where(p)}, {MutationText(p, brief: true)}{FactorSuffix(0)}.", null, false, 0));
+                continue;
+            }
+            if (factor != 1 && !factors.Contains(factor)) factors.Add(factor);
+
             bool skipGene = UsesGeometricSkip(p);
             steps.Add(new MutationStep(
-                $"// {p.Gene.Name}: {Where(p)}, {MutationText(p, brief: true)}.",
-                MutationCall(p, skipGene ? "skip" : "rate"),
-                skipGene));
+                $"// {p.Gene.Name}: {Where(p)}, {MutationText(p, brief: true)}{FactorSuffix(factor)}.",
+                MutationCall(p, skipGene ? SkipName(factors, factor) : RateName(factors, factor)),
+                skipGene, factor));
         }
         return steps;
     }
@@ -845,7 +945,8 @@ internal static class Emitter
     private static bool UsesGeometricSkip(Placed p)
     {
         var g = p.Gene;
-        if (g.Kind == GeneKind.Enum || g.Mutation.Kind == OpKind.CustomMutation) return false;
+        // Sequence mutations happen once per gene with the rate itself: nothing to skip over.
+        if (g.Kind == GeneKind.Enum || g.Mutation.Kind == OpKind.CustomMutation || g.IsSequenceMutated) return false;
         return g.Count >= BernoulliThreshold;
     }
 
@@ -860,6 +961,8 @@ internal static class Emitter
             return $"global::GA.EnumOperators.Reset(genome.__bits, {p.Offset}, {g.Count}, {g.EnumMembers.Length}, {rateOrSkip}, ref rng);";
         return op.Kind switch
         {
+            OpKind.Inversion or OpKind.Swap or OpKind.Insertion or OpKind.Scramble =>
+                $"global::GA.SequenceOperators.{op.Kind}<{g.ElementType}>({ItemsOf(p, "genome")}, {rateOrSkip}, ref rng);",
             OpKind.BitFlip => $"global::GA.BitOperators.Flip(genome.__bits, {p.Offset}, {g.Count}, {rateOrSkip}, ref rng);",
             OpKind.Gaussian => $"global::GA.RealOperators.Gaussian<{t}>({span}, {Min(p)}, {Max(p)}, {Literal(op.Parameter, t)}, {rateOrSkip}, ref rng);",
             OpKind.RandomReset => $"global::GA.{family}.RandomReset<{t}>({span}, {Min(p)}, {Max(p)}, {rateOrSkip}, ref rng);",
@@ -881,6 +984,17 @@ internal static class Emitter
             return $"global::GA.BitOperators.{op.Kind}(a.__bits, b.__bits, child.__bits, {p.Offset}, {g.Count}, ref rng);";
 
         string spans = $"{p.SliceOf("a")}, {p.SliceOf("b")}, {p.SliceOf("child")}";
+        if (g.Kind == GeneKind.Permutation)
+        {
+            string method = op.Kind switch { OpKind.Pmx => "PartiallyMappedCrossover", OpKind.CycleX => "CycleCrossover", _ => "OrderCrossover" };
+            return $"global::GA.PermutationOperators.{method}({spans}, ref rng);";
+        }
+        if (op.Kind is OpKind.Uniform or OpKind.SinglePoint or OpKind.TwoPoint && !g.ElementIsScalar && !op.PerScalar)
+        {
+            // Whole items: the operator runs over spans of the struct item type, so it never splits one.
+            string items = $"{MemoryMarshal}.Cast<{t}, {g.ElementType}>({p.SliceOf("a")}), {MemoryMarshal}.Cast<{t}, {g.ElementType}>({p.SliceOf("b")}), {MemoryMarshal}.Cast<{t}, {g.ElementType}>({p.SliceOf("child")})";
+            return $"global::GA.CrossoverOperators.{op.Kind}<{g.ElementType}>({items}, ref rng);";
+        }
         string family = g.Kind == GeneKind.Integer ? "IntegerOperators" : "RealOperators";
         return op.Kind switch
         {

@@ -48,6 +48,20 @@ public sealed partial class BackpackProblem
             genome.Items[i] = Math.Min(genome.Items[i], Items[i].MaxCount);
     }
 
+    /// <summary>Seeds individual 0 with a greedy pack (best value per kg first); the rest of the population stays random.</summary>
+    [Initialize]
+    public void GreedyStart(BackpackGenome genome, int index)
+    {
+        if (index != 0) return;
+        int free = Capacity;
+        foreach (int i in Enumerable.Range(0, Items.Count).OrderByDescending(i => (double)Items[i].Value / Items[i].Weight))
+        {
+            int count = Math.Min(Items[i].MaxCount, free / Items[i].Weight);
+            genome.Items[i] = count;
+            free -= count * Items[i].Weight;
+        }
+    }
+
     [Options]
     public GaOptions Options(GaOptions defaults) => defaults with { PopulationSize = 200 };
 

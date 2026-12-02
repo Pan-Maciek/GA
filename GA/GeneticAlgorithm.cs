@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 
@@ -32,6 +33,13 @@ public sealed record GaOptions
 
     /// <summary>Generation budget used by <see cref="GeneticAlgorithm{TGenome}.Run()"/> and the stop-condition overload.</summary>
     public int MaxGenerations { get; init; } = 1000;
+
+    /// <summary>
+    /// Time budget of the engine; null (the default) means no limit. Every <c>Run</c> overload stops once
+    /// <see cref="GeneticAlgorithm{TGenome}.Elapsed"/> reaches it, checked before each generation, so a run can overshoot
+    /// by up to one generation. Must be positive.
+    /// </summary>
+    public TimeSpan? MaxDuration { get; init; }
 }
 
 public static class GeneticAlgorithm
@@ -84,6 +92,11 @@ public class GeneticAlgorithm<TGenome>
     private double[] _violations;      // total constraint violation, 0 = feasible (all zero when unconstrained)
     private double[] _nextViolations;
     private int _bestIndex;
+    private readonly PopulationStorage _bestStore;  // one record: the best individual ever seen
+    private double _bestScore;                      // canonical score and violation of _bestStore's record
+    private double _bestViolation;
+    private bool _hasBest;
+    private long _elapsedTicks;
 
     /// <summary>Adjusts the problem's default options, e.g. <c>o =&gt; o with { Seed = 1 }</c>.</summary>
     public GeneticAlgorithm(IProblem<TGenome> problem, Func<GaOptions, GaOptions> configure)
@@ -111,6 +124,8 @@ public class GeneticAlgorithm<TGenome>
         // At least one slot must be bred, otherwise the population can never change.
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(Options.EliteCount, Options.PopulationSize, nameof(GaOptions.EliteCount));
         ArgumentNullException.ThrowIfNull(Options.Selection, nameof(GaOptions.Selection));
+        if (Options.MaxDuration is TimeSpan maxDuration)
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(maxDuration, TimeSpan.Zero, nameof(GaOptions.MaxDuration));
         if (Options.MutationRate is float mutationRate) ThrowIfNotProbability(mutationRate, nameof(GaOptions.MutationRate));
         ThrowIfNotProbability(Options.CrossoverRate, nameof(GaOptions.CrossoverRate));
         if (Options.MaxDegreeOfParallelism is int maxDegree)
@@ -131,6 +146,7 @@ public class GeneticAlgorithm<TGenome>
         _nextScores = new double[n];
         _violations = new double[n];
         _nextViolations = new double[n];
+        _bestStore = PopulationStorage.For<TGenome>(1);
         _selector = Options.Selection.CreateSelector(n, _elite.Length)
             ?? throw new ArgumentException("CreateSelector returned null.", nameof(GaOptions.Selection));
         _initRange = InitRange;
@@ -141,8 +157,10 @@ public class GeneticAlgorithm<TGenome>
         if (effectiveDegree > 1)
             _runner = new ParallelChunkRunner(effectiveDegree - 1);
 
+        long start = Stopwatch.GetTimestamp();
         ForRange(0, n, _initRange);
         UpdateBest();
+        _elapsedTicks = Stopwatch.GetElapsedTime(start).Ticks;
     }
 
     public GaOptions Options { get; }
@@ -150,28 +168,54 @@ public class GeneticAlgorithm<TGenome>
     public int PopulationSize => _scores.Length;
     public int Generation { get; private set; }
 
-    public int BestIndex => _bestIndex;
-
-    /// <summary>Fitness of the best individual, as returned by the [Fitness] method.</summary>
-    /// <remarks>
-    /// With constraints, "best" follows the feasibility rules: this is the fittest feasible individual when there
-    /// is one, otherwise the least violating one. Check <see cref="BestIsFeasible"/> before trusting it.
-    /// </remarks>
-    public double BestFitness => GetFitness(_bestIndex);
-
-    /// <summary>Total constraint violation of the best individual; 0 when it is feasible (or there are no constraints).</summary>
-    public double BestViolation => _violations[_bestIndex];
-
-    /// <summary>Whether the best individual satisfies every constraint.</summary>
-    public bool BestIsFeasible => _violations[_bestIndex] == 0;
+    /// <summary>
+    /// Time spent so far on the initial population (in the constructor) and inside <see cref="Step"/>, which includes
+    /// the generations of every <c>Run</c>. It does not count time between calls. Compared with
+    /// <see cref="GaOptions.MaxDuration"/> by the <c>Run</c> overloads.
+    /// </summary>
+    public TimeSpan Elapsed => TimeSpan.FromTicks(_elapsedTicks);
 
     /// <summary>
-    /// View of the current best individual. It points into the population buffers, so it is
-    /// only valid until the next <see cref="Step"/>.
+    /// Index in the current population of this generation's best individual (see <see cref="Scores"/>, <see cref="this[int]"/>).
+    /// This is not the best ever seen: that is <see cref="Best"/>, and it can be better than every current individual
+    /// when <see cref="GaOptions.EliteCount"/> is 0.
     /// </summary>
-    public TGenome Best => this[_bestIndex];
+    public int BestIndex => _bestIndex;
 
-    /// <summary>View of individual <paramref name="index"/>; valid until the next <see cref="Step"/>.</summary>
+    /// <summary>Fitness of the best individual ever seen (including the initial population), as returned by the [Fitness] method.</summary>
+    /// <remarks>
+    /// With constraints, "best" follows the feasibility rules: this is the fittest feasible individual when there
+    /// is one, otherwise the least violating one. Check <see cref="BestIsFeasible"/> before trusting it. It never
+    /// regresses, even with <see cref="GaOptions.EliteCount"/> 0.
+    /// </remarks>
+    public double BestFitness => _minimize ? -_bestScore : _bestScore;
+
+    /// <summary>Total constraint violation of <see cref="Best"/>; 0 when it is feasible (or there are no constraints).</summary>
+    public double BestViolation => _bestViolation;
+
+    /// <summary>Whether <see cref="Best"/> satisfies every constraint.</summary>
+    public bool BestIsFeasible => _bestViolation == 0;
+
+    /// <summary>
+    /// The best individual ever seen, kept in a buffer of its own. The view stays valid for as long as the engine lives
+    /// and is not affected by later <see cref="Step"/>s or by changes to the population, but it is live: it shows the
+    /// new best after an improvement. Use <see cref="SnapshotBest"/> for a copy that never changes.
+    /// </summary>
+    public TGenome Best => _bestStore.View<TGenome>(0);
+
+    /// <summary>Copies <see cref="Best"/> into a <see cref="Solution{TGenome}"/> that never changes afterwards. Allocates.</summary>
+    public Solution<TGenome> SnapshotBest()
+    {
+        var storage = PopulationStorage.For<TGenome>(1);
+        _bestStore.CopyTo(0, storage, 0);
+        return new Solution<TGenome>(storage, BestFitness, _bestViolation);
+    }
+
+    /// <summary>
+    /// View of individual <paramref name="index"/>; valid until the next <see cref="Step"/>. Genes written through a view
+    /// between steps are not re-scored: <see cref="GetFitness"/>, <see cref="Scores"/> and the best-ever record keep the
+    /// stored values, which go stale for that individual.
+    /// </summary>
     public TGenome this[int index] => _current.View<TGenome>(index);
 
     /// <summary>Fitness of individual <paramref name="index"/>, as returned by the [Fitness] method.</summary>
@@ -192,22 +236,34 @@ public class GeneticAlgorithm<TGenome>
     /// <summary>Runs until <paramref name="stop"/> returns true or <see cref="GaOptions.MaxGenerations"/> is reached.</summary>
     public void Run(Func<GeneticAlgorithm<TGenome>, bool> stop) => Run(Options.MaxGenerations, stop);
 
+    /// <summary>
+    /// Runs up to <paramref name="generations"/> generations, stopping early once <see cref="Elapsed"/> reaches
+    /// <see cref="GaOptions.MaxDuration"/>. That is checked before each generation and a generation is never interrupted,
+    /// so a run can overshoot by one generation. The budget belongs to the engine, not to a call: once it is used up,
+    /// further <c>Run</c> calls return immediately. <see cref="Step"/> ignores it.
+    /// </summary>
     public void Run(int generations)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(generations);
-        for (int i = 0; i < generations; i++) Step();
+        for (int i = 0; i < generations && !OutOfTime(); i++) Step();
     }
 
-    /// <summary>Runs until <paramref name="stop"/> returns true or <paramref name="maxGenerations"/> is reached.</summary>
+    /// <summary>
+    /// Runs until <paramref name="stop"/> returns true, <paramref name="maxGenerations"/> is reached or the
+    /// <see cref="GaOptions.MaxDuration"/> budget is used up (see <see cref="Run(int)"/>).
+    /// </summary>
     public void Run(int maxGenerations, Func<GeneticAlgorithm<TGenome>, bool> stop)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(maxGenerations);
         ArgumentNullException.ThrowIfNull(stop);
-        for (int i = 0; i < maxGenerations && !stop(this); i++) Step();
+        for (int i = 0; i < maxGenerations && !OutOfTime() && !stop(this); i++) Step();
     }
+
+    private bool OutOfTime() => Options.MaxDuration is TimeSpan max && _elapsedTicks >= max.Ticks;
 
     public void Step()
     {
+        long start = Stopwatch.GetTimestamp();
         int elite = _elite.Length;
         SelectElite();
         for (int k = 0; k < elite; k++)
@@ -227,6 +283,7 @@ public class GeneticAlgorithm<TGenome>
         (_violations, _nextViolations) = (_nextViolations, _violations);
         Generation++;
         UpdateBest();
+        _elapsedTicks += Stopwatch.GetElapsedTime(start).Ticks;
     }
 
     private static void ThrowIfNotProbability(float value, string paramName)
@@ -242,6 +299,7 @@ public class GeneticAlgorithm<TGenome>
             var rng = new Rng(_seed, ulong.MaxValue, (ulong)i);
             TGenome.Randomize(_current.View<TGenome>(i), ref rng);
         }
+        _problem.Initialize(_current, start, end, _seed, InitializeStream);
         _problem.Repair(_current, start, end, _seed, RepairStream(0));
         _problem.Evaluate(_current, _scores, start, end);
         if (_constrained) _problem.EvaluateConstraints(_current, _violations, start, end);
@@ -280,6 +338,9 @@ public class GeneticAlgorithm<TGenome>
     /// <summary>Rng stream for repairing generation <paramref name="generation"/>; disjoint from the breeding streams (0, 1, ...) and initialisation (ulong.MaxValue).</summary>
     private static ulong RepairStream(int generation) => ulong.MaxValue - 1 - (ulong)generation;
 
+    /// <summary>Rng stream for <c>[Initialize]</c>: 2^63 is above the breeding streams (generations, below 2^31) and below the repair streams (ulong.MaxValue - 1 - generation) and initialisation (ulong.MaxValue).</summary>
+    private const ulong InitializeStream = 1UL << 63;
+
     private SelectionContext CreateSelectionContext() => new(_scores, _violations, _elite, _constrained, Generation);
 
     /// <summary>Fills <see cref="_elite"/> with the indices of the top individuals (best first).</summary>
@@ -307,6 +368,12 @@ public class GeneticAlgorithm<TGenome>
         for (int i = 1; i < _scores.Length; i++)
             if (SelectionMath.Better(_scores, _violations, i, best)) best = i;
         _bestIndex = best;
+
+        // Keep a copy of the best ever seen, replaced only by a strictly better one.
+        double violation = _violations[best], score = _scores[best];
+        if (_hasBest && !(violation != _bestViolation ? violation < _bestViolation : score > _bestScore)) return;
+        _current.CopyTo(best, _bestStore, 0);
+        (_bestScore, _bestViolation, _hasBest) = (score, violation, true);
     }
 
     private void ForRange(int start, int end, Action<int, int> body)

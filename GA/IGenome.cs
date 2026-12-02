@@ -104,6 +104,13 @@ public interface IProblem<TGenome>
     /// between threads. Generated problems call their <see cref="RepairAttribute"/> method.
     /// </summary>
     void Repair(PopulationStorage population, int start, int end, ulong seed, ulong stream) { }
+
+    /// <summary>
+    /// Seeds individuals [<paramref name="start"/>, <paramref name="end"/>) of the initial population after they were
+    /// randomized and before they are repaired. Individual <c>i</c> uses <c>new Rng(seed, stream, i)</c>.
+    /// Generated problems call their <see cref="InitializeAttribute"/> method.
+    /// </summary>
+    void Initialize(PopulationStorage population, int start, int end, ulong seed, ulong stream) { }
 }
 
 /// <summary>Custom mutation operator, used with <see cref="MutationAttribute{TOperator}"/>.</summary>

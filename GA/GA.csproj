@@ -8,6 +8,10 @@
     <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);_PackGenerator</TargetsForTfmSpecificContentInPackage>
   </PropertyGroup>
   <ItemGroup>
+    <!-- The tests call the permutation crossovers with fixed cut points. -->
+    <InternalsVisibleTo Include="GA.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <!--
       Ship the generator inside the GA package so consumers get it automatically.
       PrivateAssets="all" keeps GA.Generators out of the nuspec dependencies: it is bundled under

@@ -201,7 +201,24 @@ public class GeneratorTests
         { "GA037", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { [Fitness] public float F(G g) => 0; [Repair] public void A(G g) { } [Repair] public void B(G g) { } }" },
         { "GA038", "[Genome] public readonly ref partial struct H { [Gene] public partial ref float X { get; } [Constraint] public float C() => 0; }" },
         { "GA038", "[Genome] public readonly ref partial struct H { [Gene] public partial ref float X { get; } [Repair] public void R() { } }" },
+        { "GA035", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { [Fitness] public float F(G g) => 0; [Initialize] public void I(G g) { } }" },
+        { "GA035", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { [Fitness] public float F(G g) => 0; [Initialize] public void I(G g, float x) { } }" },
+        { "GA035", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { [Fitness] public float F(G g) => 0; [Initialize] public void I(G g, ref int i) { } }" },
+        { "GA035", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { [Fitness] public float F(G g) => 0; [Initialize] public void I(G g, Rng rng) { } }" },
+        { "GA035", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { [Fitness] public float F(G g) => 0; [Initialize] public void I(G g, ref Rng rng, int index) { } }" },
+        { "GA035", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { [Fitness] public float F(G g) => 0; [Initialize] public void I(G g, int a, int b) { } }" },
+        { "GA035", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { [Fitness] public float F(G g) => 0; [Initialize] public int I(G g, int index) => 0; }" },
+        { "GA035", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { [Fitness] public float F(G g) => 0; [Initialize] public static void I(G g, int index) { } }" },
+        { "GA035", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { [Fitness] public float F(G g) => 0; [Initialize, Repair] public void I(G g, int index) { } }" },
+        { "GA036", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } } [Genome] public readonly ref partial struct H { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { [Fitness] public float F(G g) => 0; [Initialize] public void I(H h, int index) { } }" },
+        { "GA037", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { [Fitness] public float F(G g) => 0; [Initialize] public void A(G g, int index) { } [Initialize] public void B(G g, ref Rng rng) { } }" },
+        { "GA038", "[Genome] public readonly ref partial struct H { [Gene] public partial ref float X { get; } [Initialize] public void I(int index) { } }" },
         { "GA012", "public enum E { A, B } [Genome] public ref partial struct G { [Gene, SinglePointCrossover] public partial E X { get; set; } }" },
+        { "GA042", "[Genome] public ref partial struct G { [Gene(MutationRateFactor = -1)] public partial ref float X { get; } }" },
+        { "GA042", "[Genome] public ref partial struct G { [Gene(MutationRateFactor = double.NaN)] public partial ref float X { get; } }" },
+        { "GA042", "[Genome] public ref partial struct G { [Gene(MutationRateFactor = double.PositiveInfinity), Domain(0, 3)] public partial ref int X { get; } }" },
+        { "GA042", "[Genome] public ref partial struct G { [BinaryGene(MutationRateFactor = -0.5), Domain(0, 1)] public partial float X { get; set; } }" },
+        { "GA042", "public enum E { A, B } [Genome] public ref partial struct G { [Gene(MutationRateFactor = -2)] public partial E X { get; set; } }" },
     };
 
     [Theory]
@@ -210,6 +227,26 @@ public class GeneratorTests
     {
         var result = Run(source);
         Assert.Contains(result.GeneratorDiagnostics, d => d.Id == id);
+    }
+
+    [Theory]
+    [InlineData("int index")]
+    [InlineData("ref Rng rng")]
+    [InlineData("int index, ref Rng rng")]
+    public void Accepts_initialize_signatures(string parameters)
+    {
+        var result = Run("[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } } " +
+            $"[Problem] public sealed partial class P {{ [Fitness] public float F(G g) => 0; [Initialize] public void I(in G g, {parameters}) {{ }} }}");
+        Assert.Empty(result.GeneratorDiagnostics);
+        Assert.Empty(result.CompilationErrors);
+        Assert.Contains(result.Sources, s => s.Contains("IProblem<global::G>.Initialize"));
+    }
+
+    [Fact]
+    public void Problems_without_initialize_emit_no_initialize_member()
+    {
+        var result = Run(ValidSource);
+        Assert.DoesNotContain(result.Sources, s => s.Contains(".Initialize("));
     }
 
     [Theory]
@@ -230,5 +267,98 @@ public class GeneratorTests
         var result = Run(source);
         Assert.NotEmpty(result.GeneratorDiagnostics);
         Assert.Empty(result.CompilationErrors);
+    }
+
+    [Fact]
+    public void Factor_one_generates_the_same_code_as_no_factor()
+    {
+        const string body = "public enum E {{ A, B, C }} [Genome] public readonly ref partial struct G {{ " +
+            "[Gene(Length = 20{0}), Domain(-1, 1)] public partial Span<float> S {{ get; }} " +
+            "[BinaryGene(Bits = 20{0}), Domain(0, 1)] public partial float B {{ get; set; }} " +
+            "[Gene({1})] public partial E M {{ get; set; }} }}";
+        var plain = Run(string.Format(body, "", ""));
+        var one = Run(string.Format(body, ", MutationRateFactor = 1", "MutationRateFactor = 1"));
+        Assert.Empty(plain.CompilationErrors);
+        Assert.Equal(plain.Sources, one.Sources);
+        string g = plain.Sources.Single();
+        Assert.Contains("global::GA.BitOperators.Flip(genome.__bits, 0, 20, skip, ref rng);", g);
+        Assert.Contains("float rate = skip.Rate;", g);
+        Assert.DoesNotContain("MutationRateFactor", g);
+    }
+
+    [Fact]
+    public void Rate_factor_is_emitted_and_documented()
+    {
+        var result = Run("""
+            public enum E { A, B, C }
+            [Genome]
+            public readonly ref partial struct G
+            {
+                [Gene(Length = 20, MutationRateFactor = 0.5), Domain(-1, 1)] public partial Span<float> S { get; }
+                [Gene(Length = 20, MutationRateFactor = 0.5), Domain(-1, 1)] public partial Span<float> T { get; }
+                [BinaryGene(Bits = 20, MutationRateFactor = 2), Domain(0, 1)] public partial float B1 { get; set; }
+                [BinaryGene(Bits = 20, MutationRateFactor = 3), Domain(0, 1)] public partial float B2 { get; set; }
+                [Gene(MutationRateFactor = 0)] public partial E Frozen { get; set; }
+            }
+            """);
+        Assert.Empty(result.GeneratorDiagnostics);
+        Assert.Empty(result.CompilationErrors);
+        string g = result.Sources.Single();
+        // S and T share a factor: one scaled rate and one scaled skip.
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(g, @"var skip1 = "));
+        Assert.Contains("rate, ref rng)", g.Replace("skip1", "rate")); // sanity
+        Assert.Contains("// B1: bits [0, 20), bit flip, rate × 2.", g);   // different factors: not merged
+        Assert.Contains("// B2: bits [20, 40), bit flip, rate × 3.", g);
+        Assert.Contains("// Frozen: bits [40, 42), random reset, never mutated (MutationRateFactor = 0).", g);
+        Assert.DoesNotContain("EnumOperators.Reset", g);
+        Assert.Contains("MutationRateFactor = 0.5: effective rate = min(1, mutation rate × 0.5)", g);
+        Assert.Contains("MutationRateFactor = 0: never mutated (crossover still applies)", g);
+    }
+
+    [Fact]
+    public void Adjacent_binary_genes_merge_only_with_the_same_factor()
+    {
+        var result = Run("""
+            [Genome]
+            public readonly ref partial struct G
+            {
+                [BinaryGene(Bits = 12, MutationRateFactor = 2), Domain(0, 1)] public partial float A { get; set; }
+                [BinaryGene(Bits = 12, MutationRateFactor = 2), Domain(0, 1)] public partial float B { get; set; }
+                [BinaryGene(Bits = 12), Domain(0, 1)] public partial float C { get; set; }
+            }
+            """);
+        Assert.Empty(result.CompilationErrors);
+        string g = result.Sources.Single();
+        Assert.Contains("// A, B: bits [0, 24), bit flip, rate × 2.", g);
+        Assert.Contains("// C: bits [24, 36), bit flip.", g);
+    }
+
+    [Fact]
+    public void Atomic_crossover_is_documented_per_item_or_per_scalar()
+    {
+        var result = Run("""
+            public record struct Pt(float X, float Y);
+            [Genome]
+            public readonly ref partial struct G
+            {
+                [Gene(Length = 4), Domain(0, 1), UniformCrossover] public partial Span<Pt> A { get; }
+                [Gene(Length = 4), Domain(0, 1), SinglePointCrossover(PerScalar = true)] public partial Span<Pt> B { get; }
+                [Gene(Length = 4), Domain(0, 1), TwoPointCrossover] public partial Span<Pt> C { get; }
+                [Gene(Length = 4), Domain(0, 1), UniformCrossover] public partial Span<float> D { get; }
+            }
+            """);
+        Assert.Empty(result.GeneratorDiagnostics);
+        Assert.Empty(result.CompilationErrors);
+        string g = result.Sources.Single();
+        Assert.Contains("CrossoverOperators.Uniform<global::Pt>(", g);
+        Assert.Contains("CrossoverOperators.SinglePoint<float>(", g);
+        Assert.Contains("CrossoverOperators.TwoPoint<global::Pt>(", g);
+        Assert.Contains("CrossoverOperators.Uniform<float>(", g);
+        Assert.Contains("uniform, per item.", g);
+        Assert.Contains("single point, per scalar.", g);
+        Assert.Contains("two point, per item.", g);
+        Assert.Contains("uniform: each whole item (Pt) taken from a random parent", g);
+        Assert.Contains("single point: prefix from parent A, suffix from parent B (per scalar: the cut may fall inside an item)", g);
+        Assert.Contains("(cuts between items)", g);
     }
 }

@@ -46,7 +46,7 @@ For problems with no data, put `[Fitness]` directly on the genome and use
 |---|---|
 | `GA` | Runtime: attributes, `IGenome<T>` / `IProblem<T>`, operators, `Rng`, `GeneticAlgorithm<T>` |
 | `GA.Generators` | Incremental source generator (netstandard2.0), shipped inside the GA package |
-| `GA.Samples` | Point spreading, Rastrigin, curve fitting, plus constraint and repair samples: backpack (both), tin can (`[Constraint]` only), team split (`[Repair]` with an `Rng`). Generated code lands in `obj/.../generated` |
+| `GA.Samples` | Point spreading, Rastrigin, curve fitting, plus constraint and repair samples: backpack (all three; a greedy starting pack via `[Initialize]`), tin can (`[Constraint]` only), team split (`[Repair]` with an `Rng`), and a travelling salesman problem on a circle with a known optimum (`[PermutationGene]`). Generated code lands in `obj/.../generated` |
 | `GA.Tests` | Generator diagnostics, bit operators, engine determinism and correctness |
 | `GA.Benchmarks` | BenchmarkDotNet: a whole generation (`EngineBenchmarks`), and each operator, record copies and evaluation on their own (`OperatorBenchmarks`) |
 
@@ -94,6 +94,7 @@ because tournament selection reads them at random indices.
 | `T { get; set; }` | `[Gene, Domain(-1, 1)] public partial double Bias { get; set; }` |
 | Binary scalar | `[BinaryGene(Bits = 12), Domain(0, 1)] public partial float Ratio { get; set; }` |
 | Enum | `[Gene] public partial Direction Heading { get; set; }` |
+| Permutation | `[PermutationGene(Length = 30)] public partial Span<int> Tour { get; }` |
 
 `T` can be `float`, `double`, `int`, or any struct whose fields all share one of those types, for
 example `record struct Point(float X, float Y)`. Nested structs are fine too. A `Span<Point>` is just
@@ -110,14 +111,22 @@ produced. Its operators only ever write a whole valid index, so the gene always 
 value. Setting an undeclared value such as `(Direction)42` throws. Enum genes are scalar
 `{ get; set; }` properties only; for several, declare several properties.
 
+A **permutation gene** is always a permutation of `0..n-1` (each value exactly once), stored in the int lane. It is
+declared as `[PermutationGene(Length = n)] public partial Span<int> Name { get; }` with n >= 1, takes no `[Domain]`,
+and cannot be combined with `[Gene]` or `[BinaryGene]` (GA044). It starts as a random permutation (Fisher-Yates), and
+its crossovers and mutations keep it one, so no repair or penalty is needed for orderings such as tours, schedules
+or assignments. Writing duplicates or out-of-range values through the span breaks that promise: a crossover then
+either throws (`IndexOutOfRangeException` or `InvalidOperationException`) or returns a child that is not a permutation
+either. It never writes out of bounds or hangs. A permutation gene has `MutationRateFactor` like the other genes.
+
 ### Problem: data and objective
 A `sealed partial class` holds the data and one `[Fitness]` method per genome type it can evaluate.
 The parameter type links the two. One problem can serve several encodings, each with its own `Goal`.
 The generator implements `IProblem<TGenome>` with a batched `Evaluate(population, scores, start, end)`
-loop that calls your method directly. The engine calls that loop once per chunk of 64 individuals,
+loop that calls your method directly. The engine calls that loop once per chunk of 16 to 512 individuals,
 so there's no virtual call per evaluation even though the problem is a class.
 
-Chunks run in parallel, so **fitness, constraint and repair methods must be safe to call concurrently**.
+Chunks run in parallel, so **fitness, constraint, repair and initialize methods must be safe to call concurrently**.
 
 ### Constraints and repair
 A `[Constraint]` method returns by how much a genome **violates** a constraint: `<= 0` means satisfied,
@@ -153,13 +162,46 @@ These rules apply to tournaments, truncation, elitism and `Best`, so there is no
 for limits a genome can break and still be worth comparing, and repair when fixing a genome is cheap and
 always possible. Hand-written `IProblem<T>` implementations get no-op defaults for both.
 
+### Seeding the initial population
+To start from known solutions, add an `[Initialize]` method to the problem. It takes the genome plus the
+individual's index, a `ref Rng`, or both: `void Name(TGenome g, int index)`, `void Name(TGenome g, ref Rng rng)`
+or `void Name(TGenome g, int index, ref Rng rng)` (at most one per genome). It is called once for every
+individual of the initial population, with `index` running over `0 .. PopulationSize - 1`.
+
+Each individual is first randomized completely, then `[Initialize]` runs, then `[Repair]`, then evaluation.
+So whatever the method leaves alone keeps its random value: return early for indices without a known solution,
+or write only some genes. There is nothing to track.
+
+```csharp
+[Problem]
+public sealed partial class BackpackProblem
+{
+    [Initialize]
+    public void GreedyStart(BackpackGenome g, int index)
+    {
+        if (index != 0) return;           // individual 0 is the greedy pack, the rest stay random
+        /* fill g.Items by value per kg */
+    }
+}
+```
+
+Values you write are not clamped to the genes' domains (a `[Repair]` method can do that), and the method only
+runs for the initial population, in parallel: it must only touch the genome it is given. The `Rng` is seeded
+per individual, so results are the same with `Parallel = false`. A seeded solution takes part in elitism like
+any other individual, so a seeded optimum is never lost.
+
 ### Options: generated defaults, problem overrides
 The generator gives every genome a `static GaOptions RecommendedOptions`, derived at compile time
 from its complexity:
 
 - **D**: decision variables. Every real or integer scalar counts once, and each binary or enum gene
   counts once regardless of its bit count.
-- **U**: mutable units, meaning scalars, enum genes and the bits of binary genes.
+- **U**: mutable units, meaning scalars, enum genes and the bits of binary genes. What the mutation rate applies to.
+
+A permutation gene of n items is n decision variables (D) but exactly **one** mutable unit (U): a mutation
+rearranges it at most once per child. A real or integer `Span` gene with a sequence mutation (below) counts the same
+way: its scalars are in D, and the whole gene is one unit. The default mutation rate 1 / U then means one
+rearrangement per child on average.
 
 | Option | Recommended value |
 |---|---|
@@ -187,15 +229,51 @@ For the genome-level `[Fitness]` shortcut, use a `static` `[Options]` method on 
 ### Operators
 Operators are chosen per gene with attributes. Their parameters are compile-time constants baked
 into the generated calls. Mutation rate is a runtime option (`GaOptions.MutationRate`, default
-1 / number of genes) and applies per scalar, per enum gene or per bit.
+1 / number of mutable units) and applies per scalar, per enum gene, per bit, and once per permutation or sequence-mutated gene.
 
-| | Real | Integer | Binary | Enum |
-|---|---|---|---|---|
-| Mutation | **`[GaussianMutation(σ)]`**, `[RandomResetMutation]`, `[Mutation<T>]` | **`[RandomResetMutation]`**, `[CreepMutation(step)]`, `[Mutation<T>]` | **bit flip** | **`[RandomResetMutation]`** (always to a different member) |
-| Crossover | **`[BlendCrossover(α)]`**, `[SbxCrossover(η)]`, `[ArithmeticCrossover]`, `[UniformCrossover]`, `[SinglePointCrossover]`, `[TwoPointCrossover]`, `[Crossover<T>]` | **`[UniformCrossover]`**, `[ArithmeticCrossover]`, `[SinglePointCrossover]`, `[TwoPointCrossover]`, `[Crossover<T>]` | **`[UniformCrossover]`**, `[SinglePointCrossover]`, `[TwoPointCrossover]` | **`[UniformCrossover]`** (whole value from one parent) |
+| | Real | Integer | Binary | Enum | Permutation |
+|---|---|---|---|---|---|
+| Mutation | **`[GaussianMutation(σ)]`**, `[RandomResetMutation]`, `[Mutation<T>]`, sequence mutations (`Span` genes) | **`[RandomResetMutation]`**, `[CreepMutation(step)]`, `[Mutation<T>]`, sequence mutations (`Span` genes) | **bit flip** | **`[RandomResetMutation]`** (always to a different member) | **`[InversionMutation]`**, `[SwapMutation]`, `[InsertionMutation]`, `[ScrambleMutation]` |
+| Crossover | **`[BlendCrossover(α)]`**, `[SbxCrossover(η)]`, `[ArithmeticCrossover]`, `[UniformCrossover]`, `[SinglePointCrossover]`, `[TwoPointCrossover]`, `[Crossover<T>]` | **`[UniformCrossover]`**, `[ArithmeticCrossover]`, `[SinglePointCrossover]`, `[TwoPointCrossover]`, `[Crossover<T>]` | **`[UniformCrossover]`**, `[SinglePointCrossover]`, `[TwoPointCrossover]` | **`[UniformCrossover]`** (whole value from one parent) | **`[OrderCrossover]`** (OX1), `[PartiallyMappedCrossover]` (PMX), `[CycleCrossover]` (CX) |
 
 Defaults are in bold. Gaussian σ is relative to the domain width. Custom operators implement
 `IMutation<T>` / `ICrossover<T>` with static methods, so they inline like the built-in ones.
+
+**Struct items stay whole.** Uniform, single-point and two-point crossover move whole items, so a child never gets
+`X` and `Y` of one `Point` from different parents. Opt out with e.g. `[UniformCrossover(PerScalar = true)]`.
+Arithmetic, blend, SBX and custom crossovers work on the scalars.
+
+**Permutation operators.** None of the other operators apply to a permutation gene, and OX, PMX and CX apply to
+nothing else (GA012). Each crossover makes one child in O(n) and is valid by construction for valid parents; scratch
+memory is `stackalloc`ed up to 256 items and rented from `ArrayPool<int>.Shared` beyond that, so `Step` still
+allocates nothing. They are alias-safe (the child is assembled in scratch memory first), though the engine never aliases.
+
+| Crossover | Child |
+|---|---|
+| OX1 | a random section of parent A stays at its positions; the other values follow in the order of parent B, starting after the section |
+| PMX | a random section of A stays; every other position takes B's value, mapped through the section's value pairs when it would repeat one |
+| CX | positions split into cycles (i leads to where A holds B's value i); cycles are taken alternately from A and B, the first from a random parent |
+
+| Mutation | Applied once per gene, with probability = rate |
+|---|---|
+| Inversion | reverses the items between two distinct random positions (a 2-opt move for tours) |
+| Swap | exchanges the items at two distinct random positions |
+| Insertion | moves one item to another position, shifting the items between |
+| Scramble | shuffles the items between two distinct random positions (the shuffle may leave them unchanged by chance) |
+
+Swap, inversion and insertion always use two distinct positions, so for n >= 2 they change the permutation; with
+n = 1 nothing happens.
+
+**Sequence mutations on ordinary genes.** The same four mutation attributes also work on `[Gene(Length = n)] Span<T>`
+genes of real and integer kind, e.g. `[Gene(Length = 20), Domain(0, 9), SwapMutation]`. They move whole items (a
+`Point` stays whole), are applied once per gene with the gene's effective rate, and make the gene one mutable unit.
+They are not applicable (GA012) to `ref` and value genes, binary genes and enum genes. They only rearrange values
+that are already there, so new values come from crossover and initialisation alone; combine them with a
+crossover that creates values, or accept that the value set is fixed by the initial population.
+
+**Per-gene mutation rate.** `[Gene(MutationRateFactor = 0.5)]` (also on `[BinaryGene]`) gives that gene the rate
+`min(1, MutationRate × factor)`. With 0 the gene is never mutated, but crossover still applies. The default
+rate 1 / U counts such genes as if the factor were 1. A permutation gene takes `[PermutationGene(Length = n, MutationRateFactor = 0.5)]`.
 
 ### Generated code is documented
 Like the Regex source generator, the output is meant to be read:
@@ -212,12 +290,29 @@ Like the Regex source generator, the output is meant to be read:
 - elitism (`EliteCount`, default 2)
 - crossover probability (`CrossoverRate`, default 0.9)
 - parallel breeding and evaluation
+- optional time budget: `MaxDuration` (default none, must be positive)
+
+The engine keeps a copy of the **best individual ever seen**, including the initial population, in a buffer
+of its own. `Best`, `BestFitness`, `BestViolation` and `BestIsFeasible` describe that copy, so they never get
+worse, even with `EliteCount = 0`. `Best` is a live view: it stays valid as long as the engine lives, but shows
+the new best after an improvement. `ga.SnapshotBest()` returns a `Solution<TGenome>` (`Genome`, `Fitness`,
+`Violation`, `IsFeasible`) that never changes afterwards; it allocates, `Step` does not. `BestIndex` is
+something else: the index of the best individual of the *current* generation (see `Scores`, `ga[i]`).
+
+`Elapsed` is the time spent creating the initial population and inside `Step`. Every `Run` overload stops once
+`Elapsed >= MaxDuration`, checked before each generation. A generation is never interrupted, so a run can
+overshoot by one generation. The budget belongs to the engine, not to a `Run` call: after it is used up, a
+further `Run` returns immediately. Calling `Step` directly ignores it.
+
+Genes written through a view (`ga[i]`) between steps are not re-scored, so that individual's stored fitness
+goes stale. The best-ever copy is not affected by such writes.
 
 | `Selection = …` | Parents are drawn |
 |---|---|
 | `Selection.Tournament(size)` (default, size 3) | as the best of `size` random individuals |
 | `Selection.RouletteWheel` | in proportion to fitness, scaled so the worst individual weighs 0 |
 | `Selection.StochasticUniversalSampling` | like the roulette wheel, but with equally spaced pointers (less sampling noise) |
+| `Selection.Rank(pressure)` | by linear rank, from weight `2 - pressure` (worst) to `pressure` (best), `pressure` in [1, 2] (default 2); exact ties share an average weight; ignores score scale |
 | `Selection.Truncation(fraction)` | uniformly from the best `fraction` (default 0.5) of the population |
 | `Selection.Elite` | uniformly from the `EliteCount` best; very greedy unless `EliteCount` is raised |
 
@@ -238,7 +333,7 @@ sealed record RandomSelection : ISelection, IParentSelector
 ```
 
 Elitism is independent of the method: the `EliteCount` best are always copied over unchanged. With constraints,
-the two wheel methods never give an infeasible genome a larger slice than a feasible one.
+the wheel methods never give an infeasible genome a larger slice than a feasible one.
 
 Every individual gets its own `Rng(seed, generation, index)`, with a separate stream for repair, so
 a run with the same seed is identical whether it runs in parallel or sequentially.
@@ -251,7 +346,7 @@ a run with the same seed is identical whether it runs in parallel or sequentiall
 | GA004 / GA005 | Gene must be a `partial` instance property; `[Gene]` and `[BinaryGene]` are exclusive |
 | GA006 / GA007 / GA008 | Invalid gene shape (e.g. `Span<T>` without `Length`) or operator parameter (e.g. non-finite σ), unsupported type, invalid binary gene (e.g. `Bits` outside 1-52) |
 | GA009 | Invalid domain (Min > Max or not finite) |
-| GA011 / GA012 / GA013 | Duplicate operator, operator not applicable to the gene kind, bad custom operator type |
+| GA011 / GA012 / GA013 | Duplicate operator, operator not applicable to the gene (e.g. Gaussian mutation or uniform crossover on a permutation gene; OX / PMX / CX on anything else; a sequence mutation on a `ref`, value, binary or enum gene), bad custom operator type |
 | GA014 / GA015 / GA016 | Problem without fitness, two fitness methods for one genome, bad fitness signature |
 | GA017 (warning) | Genome fitness method should be `readonly` |
 | GA018 / GA019 | Member name reserved for generated code; genome without genes |
@@ -266,15 +361,16 @@ a run with the same seed is identical whether it runs in parallel or sequentiall
 | GA031 | `[Fitness]` genome is less accessible than its `[Problem]` class (the generated `IProblem<T>` would not compile) |
 | GA032 / GA033 | `[Domain]` on a property without `[Gene]` / `[BinaryGene]`; integer gene without `[Domain]` |
 | GA034 | Invalid enum gene: `[BinaryGene]`, `Span` / `ref` shape, `[Domain]`, or an enum with no members |
-| GA035 / GA036 | Invalid `[Constraint]` / `[Repair]` signature; it takes a genome the problem has no `[Fitness]` method for |
-| GA037 / GA038 | More than one `[Repair]` method for a genome; `[Constraint]` / `[Repair]` declared on a genome instead of a problem |
+| GA035 / GA036 | Invalid `[Constraint]` / `[Repair]` / `[Initialize]` signature; it takes a genome the problem has no `[Fitness]` method for |
+| GA037 / GA038 | More than one `[Repair]` (or `[Initialize]`) method for a genome; `[Constraint]` / `[Repair]` / `[Initialize]` declared on a genome instead of a problem |
+| GA042 | `MutationRateFactor` is negative, NaN or infinite |
+| GA044 | Invalid permutation gene: not a get-only `partial Span<int>`, `Length` below 1, or combined with `[Gene]`, `[BinaryGene]` or `[Domain]` |
 
 Invalid genes still get a throwing stub (and an invalid genome `[Fitness]` a throwing `DefaultProblem`),
 so the genome keeps implementing `IGenome<T>` and you see the GA diagnostic rather than a pile of
 "partial member has no implementation" or CS0311 errors at every use site.
 
 ## Roadmap
-- Permutation genes (`[PermutationGene]` with OX / PMX / cycle crossover, swap / inversion mutation)
 - Multi-objective `[Objective]` methods on problems (NSGA-II, with constrained domination from `[Constraint]`)
 - Per-item domains for `Span` genes (e.g. a different max count per item)
 - Problem-aware operators (e.g. `[Mutation] void TwoOpt(Tour g, ref Rng rng)` on the problem)

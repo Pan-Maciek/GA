@@ -19,11 +19,13 @@ internal static class Parser
     public const string ProblemAttribute = "GA.ProblemAttribute";
     private const string GeneAttribute = "GA.GeneAttribute";
     private const string BinaryGeneAttribute = "GA.BinaryGeneAttribute";
+    private const string PermutationGeneAttribute = "GA.PermutationGeneAttribute";
     private const string DomainAttribute = "GA.DomainAttribute";
     private const string FitnessAttribute = "GA.FitnessAttribute";
     private const string OptionsAttribute = "GA.OptionsAttribute";
     private const string ConstraintAttribute = "GA.ConstraintAttribute";
     private const string RepairAttribute = "GA.RepairAttribute";
+    private const string InitializeAttribute = "GA.InitializeAttribute";
     private const string RngType = "GA.Rng";
     private const string GaOptionsType = "GA.GaOptions";
     private const string StructLayoutAttribute = "System.Runtime.InteropServices.StructLayoutAttribute";
@@ -39,7 +41,7 @@ internal static class Parser
     private const double DefaultSigma = 0.1, DefaultAlpha = 0.5; // the attributes' constructor defaults
 
     private static readonly (string Attribute, string Label)[] ProblemOnlyAttributes =
-        [(ConstraintAttribute, "Constraint"), (RepairAttribute, "Repair")];
+        [(ConstraintAttribute, "Constraint"), (RepairAttribute, "Repair"), (InitializeAttribute, "Initialize")];
 
     // DefaultParameter only applies while an argument is erroneous: Roslyn fills in omitted optional arguments.
     private static readonly Dictionary<string, (OpKind Kind, bool IsMutation, double DefaultParameter)> Operators = new()
@@ -48,6 +50,10 @@ internal static class Parser
         ["GA.RandomResetMutationAttribute"] = (OpKind.RandomReset, true, 0),
         ["GA.CreepMutationAttribute"] = (OpKind.Creep, true, 1),
         ["GA.MutationAttribute`1"] = (OpKind.CustomMutation, true, 0),
+        ["GA.InversionMutationAttribute"] = (OpKind.Inversion, true, 0),
+        ["GA.SwapMutationAttribute"] = (OpKind.Swap, true, 0),
+        ["GA.InsertionMutationAttribute"] = (OpKind.Insertion, true, 0),
+        ["GA.ScrambleMutationAttribute"] = (OpKind.Scramble, true, 0),
         ["GA.UniformCrossoverAttribute"] = (OpKind.Uniform, false, 0),
         ["GA.SinglePointCrossoverAttribute"] = (OpKind.SinglePoint, false, 0),
         ["GA.TwoPointCrossoverAttribute"] = (OpKind.TwoPoint, false, 0),
@@ -55,17 +61,20 @@ internal static class Parser
         ["GA.BlendCrossoverAttribute"] = (OpKind.Blend, false, DefaultAlpha),
         ["GA.SbxCrossoverAttribute"] = (OpKind.Sbx, false, 15),
         ["GA.CrossoverAttribute`1"] = (OpKind.CustomCrossover, false, 0),
+        ["GA.OrderCrossoverAttribute"] = (OpKind.OrderX, false, 0),
+        ["GA.PartiallyMappedCrossoverAttribute"] = (OpKind.Pmx, false, 0),
+        ["GA.CycleCrossoverAttribute"] = (OpKind.CycleX, false, 0),
     };
 
     /// <summary>Per gene kind: the operators it accepts, and its default mutation and crossover.</summary>
     private static readonly Dictionary<GeneKind, (HashSet<OpKind> Allowed, OpModel Mutation, OpModel Crossover)> KindOperators = new()
     {
         [GeneKind.Real] = (
-            [OpKind.Gaussian, OpKind.RandomReset, OpKind.CustomMutation,
+            [OpKind.Gaussian, OpKind.RandomReset, OpKind.CustomMutation, OpKind.Inversion, OpKind.Swap, OpKind.Insertion, OpKind.Scramble,
              OpKind.Uniform, OpKind.SinglePoint, OpKind.TwoPoint, OpKind.Arithmetic, OpKind.Blend, OpKind.Sbx, OpKind.CustomCrossover],
             new(OpKind.Gaussian, DefaultSigma, null, true), new(OpKind.Blend, DefaultAlpha, null, true)),
         [GeneKind.Integer] = (
-            [OpKind.RandomReset, OpKind.Creep, OpKind.CustomMutation,
+            [OpKind.RandomReset, OpKind.Creep, OpKind.CustomMutation, OpKind.Inversion, OpKind.Swap, OpKind.Insertion, OpKind.Scramble,
              OpKind.Uniform, OpKind.SinglePoint, OpKind.TwoPoint, OpKind.Arithmetic, OpKind.CustomCrossover],
             new(OpKind.RandomReset, 0, null, true), new(OpKind.Uniform, 0, null, true)),
         [GeneKind.Binary] = (
@@ -74,6 +83,9 @@ internal static class Parser
         [GeneKind.Enum] = (
             [OpKind.RandomReset, OpKind.Uniform],
             new(OpKind.RandomReset, 0, null, true), new(OpKind.Uniform, 0, null, true)),
+        [GeneKind.Permutation] = (
+            [OpKind.Inversion, OpKind.Swap, OpKind.Insertion, OpKind.Scramble, OpKind.OrderX, OpKind.Pmx, OpKind.CycleX],
+            new(OpKind.Inversion, 0, null, true), new(OpKind.OrderX, 0, null, true)),
     };
 
     /// <summary>Parses a [Genome] struct; null for every annotated partial declaration but the first.</summary>
@@ -199,7 +211,7 @@ internal static class Parser
         var containing = ContainingTypes(symbol, location, diagnostics, ref fatal, ct);
         if (fatal)
             return new ProblemModel(ns, containing, symbol.Name, hintName, Array.Empty<FitnessModel>(), Array.Empty<OptionsModel>(),
-                Array.Empty<ConstraintModel>(), Array.Empty<RepairModel>(), diagnostics);
+                Array.Empty<ConstraintModel>(), Array.Empty<RepairModel>(), Array.Empty<InitializeModel>(), diagnostics);
 
         if (!symbol.IsSealed)
             Report(diagnostics, Diagnostics.ProblemShouldBeSealed, location, symbol.Name);
@@ -207,7 +219,7 @@ internal static class Parser
         // One pass sorts the methods; each kind is then processed in declaration order.
         var fitnessMethods = new List<IMethodSymbol>();
         var optionsMethods = new List<IMethodSymbol>();
-        var genomeMethods = new List<IMethodSymbol>(); // [Constraint] and [Repair]
+        var genomeMethods = new List<IMethodSymbol>(); // [Constraint], [Repair] and [Initialize]
         // Every genome with a [Fitness] method, valid or not: GA036 is only reported for genomes with none.
         var evaluated = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
         foreach (var method in symbol.GetMembers().OfType<IMethodSymbol>())
@@ -219,7 +231,7 @@ internal static class Parser
                 if (method.Parameters.Length == 1) evaluated.Add(method.Parameters[0].Type);
             }
             if (HasAttribute(method, OptionsAttribute)) optionsMethods.Add(method);
-            if (HasAttribute(method, ConstraintAttribute) || HasAttribute(method, RepairAttribute)) genomeMethods.Add(method);
+            if (HasAttribute(method, ConstraintAttribute) || HasAttribute(method, RepairAttribute) || HasAttribute(method, InitializeAttribute)) genomeMethods.Add(method);
         }
 
         var fitness = new List<FitnessModel>();
@@ -259,17 +271,20 @@ internal static class Parser
 
         var constraints = new List<ConstraintModel>();
         var repairs = new List<RepairModel>();
+        var initializers = new List<InitializeModel>();
         foreach (var method in genomeMethods)
         {
-            bool isConstraint = HasAttribute(method, ConstraintAttribute), isRepair = HasAttribute(method, RepairAttribute);
+            var labels = ProblemOnlyAttributes.Where(a => HasAttribute(method, a.Attribute)).Select(a => a.Label).ToList();
             var methodLocation = LocationInfo.Of(method);
-            if (isConstraint && isRepair)
+            if (labels.Count > 1)
             {
-                Report(diagnostics, Diagnostics.InvalidConstraintOrRepair, methodLocation, "Constraint", method.Name, "cannot also be a [Repair] method");
+                Report(diagnostics, Diagnostics.InvalidConstraintOrRepair, methodLocation, labels[0], method.Name,
+                    $"cannot also be a [{labels[1]}] method");
                 continue;
             }
-            string label = isConstraint ? "Constraint" : "Repair";
-            var genome = ParseGenomeMethod(symbol, method, label, isRepair, diagnostics, out string prefix, out bool takesRng);
+            string label = labels[0];
+            bool isConstraint = label == "Constraint", isRepair = label == "Repair";
+            var genome = ParseGenomeMethod(symbol, method, label, diagnostics, out string prefix, out bool takesIndex, out bool takesRng);
             if (genome is null) continue;
             if (fitness.All(f => f.GenomeType != genome))
             {
@@ -282,35 +297,41 @@ internal static class Parser
             {
                 constraints.Add(new ConstraintModel(method.Name, genome, prefix));
             }
-            else if (repairs.Any(r => r.GenomeType == genome))
+            else if (isRepair ? repairs.Any(r => r.GenomeType == genome) : initializers.Any(r => r.GenomeType == genome))
             {
-                Report(diagnostics, Diagnostics.MultipleRepairs, methodLocation, symbol.Name, Text.ShortName(genome));
+                Report(diagnostics, Diagnostics.MultipleRepairs, methodLocation, symbol.Name, label, Text.ShortName(genome));
             }
-            else
+            else if (isRepair)
             {
                 repairs.Add(new RepairModel(method.Name, genome, prefix, takesRng));
             }
+            else
+            {
+                initializers.Add(new InitializeModel(method.Name, genome, prefix, takesIndex, takesRng));
+            }
         }
 
-        return new ProblemModel(ns, containing, symbol.Name, hintName, fitness, options, constraints, repairs, diagnostics);
+        return new ProblemModel(ns, containing, symbol.Name, hintName, fitness, options, constraints, repairs, initializers, diagnostics);
     }
 
     /// <summary>
-    /// Validates a [Constraint] (<c>float|double Name(TGenome g)</c>) or [Repair] (<c>void Name(TGenome g[, ref Rng rng])</c>)
+    /// Validates a [Constraint] (<c>float|double Name(TGenome g)</c>), [Repair] (<c>void Name(TGenome g[, ref Rng rng])</c>) or
+    /// [Initialize] (<c>void Name(TGenome g, int index[, ref Rng rng])</c> or <c>void Name(TGenome g, ref Rng rng)</c>)
     /// method; returns the fully qualified genome type, or null when invalid (reported as GA035).
     /// </summary>
     private static string? ParseGenomeMethod(
-        INamedTypeSymbol owner, IMethodSymbol method, string label, bool isRepair, List<DiagnosticInfo> diagnostics,
-        out string prefix, out bool takesRng)
+        INamedTypeSymbol owner, IMethodSymbol method, string label, List<DiagnosticInfo> diagnostics,
+        out string prefix, out bool takesIndex, out bool takesRng)
     {
         prefix = "";
-        takesRng = false;
+        takesIndex = takesRng = false;
+        bool isRepair = label == "Repair", isInitialize = label == "Initialize";
         var location = LocationInfo.Of(method);
         int errorsBefore = CountErrors(diagnostics);
         void Invalid(string reason) => Report(diagnostics, Diagnostics.InvalidConstraintOrRepair, location, label, method.Name, reason);
 
         CheckInstanceMethod(method, Invalid);
-        if (isRepair)
+        if (isRepair || isInitialize)
         {
             if (!method.ReturnsVoid) Invalid("must return void");
         }
@@ -319,18 +340,28 @@ internal static class Parser
             Invalid("must return float or double (the amount of violation; <= 0 means satisfied)");
         }
 
-        string expected = isRepair ? "(TGenome genome) or (TGenome genome, ref Rng rng)" : "(TGenome genome)";
+        string expected = isInitialize ? "(TGenome genome, int index), (TGenome genome, ref Rng rng) or (TGenome genome, int index, ref Rng rng)"
+            : isRepair ? "(TGenome genome) or (TGenome genome, ref Rng rng)" : "(TGenome genome)";
         var parameters = method.Parameters;
-        bool shapeOk = parameters.Length == 1 || (isRepair && parameters.Length == 2);
+        bool shapeOk = isInitialize ? parameters.Length is 2 or 3 : parameters.Length == 1 || (isRepair && parameters.Length == 2);
         if (!shapeOk || !HasAttribute(parameters[0].Type, GenomeAttribute))
         {
             Invalid($"must take {expected}, where TGenome is marked with [Genome]");
             return null;
         }
-        if (parameters.Length == 2)
+        bool IsRng(IParameterSymbol p) => p.RefKind == RefKind.Ref && FullName(p.Type as INamedTypeSymbol) == RngType;
+        if (isInitialize)
+        {
+            bool indexFirst = parameters[1].Type.SpecialType == SpecialType.System_Int32 && parameters[1].RefKind == RefKind.None;
+            takesIndex = parameters.Length == 3 || indexFirst;
+            takesRng = parameters.Length == 3 || !indexFirst;
+            if (!(parameters.Length == 3 ? indexFirst && IsRng(parameters[2]) : indexFirst || IsRng(parameters[1])))
+                Invalid($"must take {expected}");
+        }
+        else if (parameters.Length == 2)
         {
             takesRng = true;
-            if (parameters[1].RefKind != RefKind.Ref || FullName(parameters[1].Type as INamedTypeSymbol) != RngType)
+            if (!IsRng(parameters[1]))
                 Invalid($"must take {expected}");
         }
 
@@ -433,10 +464,11 @@ internal static class Parser
         var geneAttr = GetAttribute(property, GeneAttribute);
         var binaryAttr = GetAttribute(property, BinaryGeneAttribute);
         var domainAttr = GetAttribute(property, DomainAttribute);
+        var permutationAttr = GetAttribute(property, PermutationGeneAttribute);
 
         string name = property.Name;
         var location = LocationInfo.Of(property);
-        if (geneAttr is null && binaryAttr is null)
+        if (geneAttr is null && binaryAttr is null && permutationAttr is null)
         {
             if (domainAttr is not null)
                 Report(diagnostics, Diagnostics.DomainWithoutGene, location, name);
@@ -454,6 +486,9 @@ internal static class Parser
             Report(diagnostics, Diagnostics.GeneMustBePartialProperty, location, name);
             return null;
         }
+        if (permutationAttr is not null)
+            return ParsePermutationGene(property, permutationAttr, geneAttr is not null || binaryAttr is not null, domainAttr is not null,
+                compilation, location, diagnostics, errorsBefore, ct);
 
         bool isBinary = binaryAttr is not null;
         var attr = (geneAttr ?? binaryAttr)!;
@@ -463,6 +498,7 @@ internal static class Parser
         int length = 0;
         int? bits = null;
         bool gray = true;
+        double factor = 1;
         bool domainErroneous = false;
         if (domainAttr is not null)
         {
@@ -481,6 +517,7 @@ internal static class Parser
                 case "Length": if (TryGet(named.Value, out int l)) length = l; break;
                 case "Bits": if (TryGet(named.Value, out int b)) bits = b; break;
                 case "Gray": if (TryGet(named.Value, out bool g)) gray = g; break;
+                case "MutationRateFactor": if (TryGetDouble(named.Value) is { } f) factor = f; break;
             }
         }
 
@@ -511,8 +548,11 @@ internal static class Parser
             length = 1;
         }
 
+        if (!IsFinite(factor) || factor < 0)
+            Report(diagnostics, Diagnostics.InvalidMutationRateFactor, location, name, Format(factor));
+
         if (element.TypeKind == TypeKind.Enum)
-            return ParseEnumGene(property, (INamedTypeSymbol)element, shape, isBinary, domainAttr is not null, location, compilation, diagnostics, errorsBefore, ct);
+            return ParseEnumGene(property, (INamedTypeSymbol)element, shape, isBinary, domainAttr is not null, factor, location, compilation, diagnostics, errorsBefore, ct);
 
         // ---- element type -> lane -------------------------------------------------------
         Lane lane;
@@ -575,8 +615,8 @@ internal static class Parser
 
         // ---- operators ------------------------------------------------------------------
         var kind = isBinary ? GeneKind.Binary : isInteger ? GeneKind.Integer : GeneKind.Real;
-        var mutation = ParseOperator(property, true, kind, lane, compilation, location, diagnostics);
-        var crossover = ParseOperator(property, false, kind, lane, compilation, location, diagnostics);
+        var mutation = ParseOperator(property, true, kind, shape, lane, compilation, location, diagnostics);
+        var crossover = ParseOperator(property, false, kind, shape, lane, compilation, location, diagnostics);
 
         if (CountErrors(diagnostics) > errorsBefore) return null;
 
@@ -597,7 +637,8 @@ internal static class Parser
             max.Value,
             gray,
             mutation,
-            crossover);
+            crossover,
+            MutationRateFactor: factor);
     }
 
     /// <summary>
@@ -606,7 +647,7 @@ internal static class Parser
     /// valid indices, so the gene always holds a declared value.
     /// </summary>
     private static GeneModel? ParseEnumGene(
-        IPropertySymbol property, INamedTypeSymbol enumType, GeneShape shape, bool isBinary, bool hasDomain,
+        IPropertySymbol property, INamedTypeSymbol enumType, GeneShape shape, bool isBinary, bool hasDomain, double factor,
         LocationInfo? location, Compilation compilation, List<DiagnosticInfo> diagnostics, int errorsBefore, CancellationToken ct)
     {
         string name = property.Name;
@@ -629,8 +670,8 @@ internal static class Parser
         if (members.Count == 0)
             Report(diagnostics, Diagnostics.InvalidEnumGene, location, name, $"enum '{enumType.ToDisplayString()}' declares no members");
 
-        var mutation = ParseOperator(property, true, GeneKind.Enum, Lane.Bits, compilation, location, diagnostics);
-        var crossover = ParseOperator(property, false, GeneKind.Enum, Lane.Bits, compilation, location, diagnostics);
+        var mutation = ParseOperator(property, true, GeneKind.Enum, shape, Lane.Bits, compilation, location, diagnostics);
+        var crossover = ParseOperator(property, false, GeneKind.Enum, shape, Lane.Bits, compilation, location, diagnostics);
 
         if (CountErrors(diagnostics) > errorsBefore) return null;
 
@@ -651,7 +692,69 @@ internal static class Parser
             Gray: false,
             mutation,
             crossover,
-            members);
+            members,
+            factor);
+    }
+
+    /// <summary>
+    /// A permutation gene: <c>[PermutationGene(Length = n)] partial Span&lt;int&gt; Name { get; }</c>. It lives in the int lane
+    /// (n scalars), has no domain (the values are 0..n-1) and counts as n decision variables but one mutable unit.
+    /// </summary>
+    private static GeneModel? ParsePermutationGene(
+        IPropertySymbol property, AttributeData attr, bool otherGeneAttribute, bool hasDomain,
+        Compilation compilation, LocationInfo? location, List<DiagnosticInfo> diagnostics, int errorsBefore, CancellationToken ct)
+    {
+        string name = property.Name;
+        void Invalid(string reason) => Report(diagnostics, Diagnostics.InvalidPermutationGene, location, name, reason);
+
+        int length = 0;
+        double factor = 1;
+        foreach (var named in attr.NamedArguments)
+        {
+            switch (named.Key)
+            {
+                case "Length": if (TryGet(named.Value, out int l)) length = l; break;
+                case "MutationRateFactor": if (TryGetDouble(named.Value) is { } f) factor = f; break;
+            }
+        }
+
+        if (otherGeneAttribute) Invalid("cannot be combined with [Gene] or [BinaryGene]");
+        if (hasDomain) Invalid("[Domain] does not apply; the values are always 0..Length-1");
+        if (property.ReturnsByRef || property.ReturnsByRefReadonly ||
+            property.Type is not INamedTypeSymbol { IsGenericType: true, TypeArguments.Length: 1 } span ||
+            span.ConstructedFrom.ToDisplayString() != "System.Span<T>" || span.TypeArguments[0].SpecialType != SpecialType.System_Int32)
+            Invalid("must be declared as 'partial Span<int> Name { get; }'");
+        else if (property.SetMethod is not null)
+            Invalid("must be get-only: 'partial Span<int> Name { get; }'");
+        if (length < 1) Invalid("requires Length >= 1");
+        else if (length > int.MaxValue / 2) Invalid("Length is too large");
+
+        if (!IsFinite(factor) || factor < 0)
+            Report(diagnostics, Diagnostics.InvalidMutationRateFactor, location, name, Format(factor));
+
+        var mutation = ParseOperator(property, true, GeneKind.Permutation, GeneShape.Span, Lane.Int32, compilation, location, diagnostics);
+        var crossover = ParseOperator(property, false, GeneKind.Permutation, GeneShape.Span, Lane.Int32, compilation, location, diagnostics);
+
+        if (CountErrors(diagnostics) > errorsBefore) return null;
+
+        return new GeneModel(
+            name,
+            Accessors(property, ct),
+            GeneShape.Span,
+            property.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+            "int",
+            ElementIsScalar: true,
+            GeneKind.Permutation,
+            Lane.Int32,
+            ValueLane: Lane.Int32,
+            Length: length,
+            Count: length,
+            Min: 0,
+            Max: length - 1,
+            Gray: false,
+            mutation,
+            crossover,
+            MutationRateFactor: factor);
     }
 
     /// <summary>Why a finite, ordered domain cannot be used for the given scalar type, or null when it can.</summary>
@@ -677,7 +780,7 @@ internal static class Parser
     }
 
     private static OpModel ParseOperator(
-        IPropertySymbol property, bool mutation, GeneKind kind, Lane lane,
+        IPropertySymbol property, bool mutation, GeneKind kind, GeneShape shape, Lane lane,
         Compilation compilation, LocationInfo? location, List<DiagnosticInfo> diagnostics)
     {
         var rules = KindOperators[kind];
@@ -692,9 +795,12 @@ internal static class Parser
                 continue;
             }
 
-            if (!rules.Allowed.Contains(op.Kind))
+            // Sequence mutations rearrange the items of a Span gene; a single-value or ref gene has nothing to rearrange.
+            bool noSequence = op.Kind is OpKind.Inversion or OpKind.Swap or OpKind.Insertion or OpKind.Scramble && shape != GeneShape.Span;
+            if (!rules.Allowed.Contains(op.Kind) || noSequence)
             {
-                Report(diagnostics, Diagnostics.OperatorNotApplicable, location, attr.AttributeClass!.Name, kind.Label(), property.Name);
+                string label = !noSequence ? kind.Label() : shape == GeneShape.Value ? $"single-value {kind.Label()}" : $"ref {kind.Label()}";
+                Report(diagnostics, Diagnostics.OperatorNotApplicable, location, attr.AttributeClass!.Name, label, property.Name);
                 continue;
             }
 
@@ -745,7 +851,10 @@ internal static class Parser
                 continue;
             }
 
-            result = new OpModel(op.Kind, parameter, custom);
+            bool perScalar = false;
+            foreach (var named in attr.NamedArguments)
+                if (named.Key == "PerScalar" && TryGet(named.Value, out bool ps)) perScalar = ps;
+            result = new OpModel(op.Kind, parameter, custom, PerScalar: perScalar);
         }
 
         return result ?? (mutation ? rules.Mutation : rules.Crossover);
@@ -926,7 +1035,7 @@ internal static class Parser
     // ---- helpers ----------------------------------------------------------------------------
 
     private static bool IsGene(IPropertySymbol property) =>
-        HasAttribute(property, GeneAttribute) || HasAttribute(property, BinaryGeneAttribute);
+        HasAttribute(property, GeneAttribute) || HasAttribute(property, BinaryGeneAttribute) || HasAttribute(property, PermutationGeneAttribute);
 
     private static bool IsStubCandidate(IPropertySymbol property) =>
         !property.IsStatic && property.IsPartialDefinition && property.PartialImplementationPart is null && IsGene(property);

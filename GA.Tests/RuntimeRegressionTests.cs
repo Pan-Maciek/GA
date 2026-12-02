@@ -631,6 +631,33 @@ public class AllocationRegressionTests
     }
 
     [Fact]
+    public void Rank_selection_step_does_not_allocate()
+    {
+        var ga = GeneticAlgorithm.Create<Sphere>(o => o with { Seed = 1, PopulationSize = 500, Parallel = false, Selection = Selection.Rank(1.7f) });
+        ga.Run(50);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        ga.Run(300);
+        Assert.Equal(0, (GC.GetAllocatedBytesForCurrentThread() - before) / 300);
+    }
+
+    [Fact]
+    public void Best_tracking_and_the_duration_check_do_not_allocate()
+    {
+        // Elite 0 and random parents keep the best changing for a while; Elapsed must not allocate either.
+        var ga = GeneticAlgorithm.Create<Sphere>(o => o with
+        {
+            Seed = 2, PopulationSize = 100, Parallel = false, EliteCount = 0, Selection = Selection.Tournament(1), MaxDuration = TimeSpan.FromDays(1),
+        });
+        ga.Run(50);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        ga.Run(300);
+        _ = ga.Elapsed;
+        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+    }
+
+    [Fact]
     public void Parallel_step_does_not_allocate()
     {
         var ga = GeneticAlgorithm.Create<Sphere>(o => o with { Seed = 1, PopulationSize = 1024, Parallel = true });

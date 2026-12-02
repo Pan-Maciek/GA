@@ -81,6 +81,60 @@ internal static class SelectionMath
         for (int i = 0; i < n; i++) wheel[i] = i + 1; // nothing to tell individuals apart (e.g. all scores -infinity)
     }
 
+    /// <summary>
+    /// Fills <paramref name="wheel"/> with cumulative linear-ranking weights: <c>2 - pressure</c> for the worst position up to
+    /// <paramref name="pressure"/> for the best, equal individuals sharing the average of their positions' weights.
+    /// <paramref name="order"/> is scratch space. The last entry is the total, the population size.
+    /// </summary>
+    public static void BuildRankWheel(ReadOnlySpan<double> scores, ReadOnlySpan<double> violations, double pressure, int[] order, double[] wheel)
+    {
+        int n = scores.Length;
+        for (int i = 0; i < n; i++) order[i] = i;
+        SortWorstFirst(scores, violations, order);
+
+        double low = 2 - pressure, step = n > 1 ? (2 * pressure - 2) / (n - 1) : 0;
+        for (int p = 0; p < n;)
+        {
+            int first = order[p], q = p + 1;
+            while (q < n && violations[order[q]] == violations[first] && scores[order[q]] == scores[first]) q++;
+            double weight = n > 1 ? low + step * (p + q - 1) * 0.5 : 1; // the weight at the mean position of the tie
+            for (int k = p; k < q; k++) wheel[order[k]] = weight;
+            p = q;
+        }
+        double total = 0;
+        for (int i = 0; i < n; i++)
+        {
+            total += wheel[i];
+            wheel[i] = total;
+        }
+    }
+
+    /// <summary>Heapsort of <paramref name="order"/> from the worst to the best individual: in place, no allocation, and safe even when scores are NaN.</summary>
+    private static void SortWorstFirst(ReadOnlySpan<double> scores, ReadOnlySpan<double> violations, int[] order)
+    {
+        int n = order.Length;
+        for (int root = n / 2 - 1; root >= 0; root--) SiftDown(scores, violations, order, root, n);
+        for (int end = n - 1; end > 0; end--)
+        {
+            (order[0], order[end]) = (order[end], order[0]);
+            SiftDown(scores, violations, order, 0, end);
+        }
+
+        // Max-heap whose largest element is the best individual, so the best ends up last.
+        static void SiftDown(ReadOnlySpan<double> scores, ReadOnlySpan<double> violations, int[] order, int root, int count)
+        {
+            while (true)
+            {
+                int child = 2 * root + 1;
+                if (child >= count) return;
+                if (child + 1 < count && Better(scores, violations, order[child + 1], order[child])) child++;
+                if (!Better(scores, violations, order[child], order[root])) return;
+                (order[root], order[child]) = (order[child], order[root]);
+                root = child;
+            }
+        }
+    }
+
     /// <summary>Index of the slice containing a uniformly random point of the wheel, in O(log n).</summary>
     public static int Spin(double[] wheel, ref Rng rng)
     {

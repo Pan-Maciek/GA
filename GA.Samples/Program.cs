@@ -75,6 +75,17 @@ Run("Team split, 2 × 10 players (minimize skill gap; optimum is 1)", () =>
     Console.WriteLine(problem.Describe(ga.Best));
 });
 
+// [PermutationGene]: a tour is always a valid permutation, whatever the operators do to it.
+Run("Travelling salesman, 30 cities on a circle (minimize tour length; optimum is 6.2717)", () =>
+{
+    var problem = new TspProblem(Tour.Cities, seed: 7);
+    var ga = new GeneticAlgorithm<Tour>(problem, o => o with { Seed = 6 });
+    Describe(ga.Options);
+    ga.Run(stop: g => g.BestFitness <= problem.Optimum * 1.0001);
+    Console.WriteLine($"  tour length = {ga.BestFitness:F4} (optimum {problem.Optimum:F4}) after {ga.Generation} generations");
+    Console.WriteLine($"  {ga.Best.ToString()}");
+});
+
 SplatStressTest.RunAll(stressSeconds);
 
 static void Describe(GaOptions o) => Console.WriteLine(

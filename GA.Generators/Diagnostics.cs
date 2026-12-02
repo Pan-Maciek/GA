@@ -145,18 +145,26 @@ internal static class Diagnostics
         "Enum gene '{0}': {1}");
 
     public static readonly DiagnosticDescriptor InvalidConstraintOrRepair = Error(
-        "GA035", "Invalid constraint or repair method",
+        "GA035", "Invalid constraint, repair or initialize method",
         "{0} method '{1}' {2}");
 
     public static readonly DiagnosticDescriptor ConstraintTargetNotEvaluated = Error(
-        "GA036", "Constraint or repair target is not evaluated by the problem",
+        "GA036", "Constraint, repair or initialize target is not evaluated by the problem",
         "{0} method '{1}' takes '{2}', but problem '{3}' has no [Fitness] method for that genome");
 
     public static readonly DiagnosticDescriptor MultipleRepairs = Error(
-        "GA037", "Multiple repair methods for one genome",
-        "'{0}' declares more than one [Repair] method for genome '{1}'");
+        "GA037", "Multiple repair or initialize methods for one genome",
+        "'{0}' declares more than one [{1}] method for genome '{2}'");
 
     public static readonly DiagnosticDescriptor ConstraintOnGenome = Error(
-        "GA038", "Constraint or repair method on a genome",
+        "GA038", "Constraint, repair or initialize method on a genome",
         "[{0}] method '{1}' must be declared on a [Problem] class that evaluates '{2}', not on the genome");
+
+    public static readonly DiagnosticDescriptor InvalidMutationRateFactor = Error(
+        "GA042", "Invalid mutation rate factor",
+        "Gene '{0}' has MutationRateFactor {1}; it must be a finite number >= 0");
+
+    public static readonly DiagnosticDescriptor InvalidPermutationGene = Error(
+        "GA044", "Invalid permutation gene",
+        "Permutation gene '{0}': {1}");
 }

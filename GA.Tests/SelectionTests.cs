@@ -33,7 +33,7 @@ public class SelectionTests
     public static TheoryData<ISelection> Wheels => [Selection.RouletteWheel, Selection.StochasticUniversalSampling];
 
     public static TheoryData<ISelection> All =>
-        [Selection.Tournament(), Selection.RouletteWheel, Selection.StochasticUniversalSampling, Selection.Truncation(), Selection.Elite];
+        [Selection.Tournament(), Selection.RouletteWheel, Selection.StochasticUniversalSampling, Selection.Truncation(), Selection.Elite, Selection.Rank(), Selection.Rank(1.5f)];
 
     /// <summary>How often each individual was selected as first parent, over <paramref name="runs"/> single generations.</summary>
     private static int[] Count(GaOptions options, double[] scores, double[]? violations = null, int runs = 1, int firstSeed = 0)
@@ -104,6 +104,69 @@ public class SelectionTests
         var counts = Count(With(Selection.Truncation()), [1, 2, 90, 91], [0, 0, 1, 2], runs: 100);
         Assert.Equal(0, counts[2] + counts[3]);
         Assert.True(counts[0] > 0 && counts[1] > 0);
+    }
+
+
+    private static void AssertShares(int[] counts, double[] shares, double tolerance = 0.01)
+    {
+        double total = counts.Sum();
+        for (int i = 0; i < counts.Length; i++) Assert.InRange(counts[i] / total, shares[i] - tolerance, shares[i] + tolerance);
+    }
+
+    [Fact]
+    public void Rank_weights_go_linearly_from_the_worst_to_the_best()
+    {
+        // Pressure 2 over four ranks: weights 0, 2/3, 4/3, 2. Scale does not matter, only the order.
+        var counts = Count(With(Selection.Rank()), [-1e9, 3, 1e9, 2], runs: 20_000);
+        Assert.Equal(0, counts[0]);
+        AssertShares(counts, [0, 1.0 / 3, 1.0 / 2, 1.0 / 6]);
+        // Pressure 1.5: weights 0.5, 5/6, 7/6, 1.5.
+        AssertShares(Count(With(Selection.Rank(1.5f)), [1, 2, 3, 4], runs: 20_000), [0.125, 5.0 / 24, 7.0 / 24, 0.375]);
+        // Pressure 1 is uniform.
+        AssertShares(Count(With(Selection.Rank(1f)), [1, 2, 3, 4], runs: 20_000), [0.25, 0.25, 0.25, 0.25]);
+    }
+
+    [Fact]
+    public void Rank_ties_share_the_average_weight()
+    {
+        // Positions 1 and 2 tie: (2/3 + 4/3) / 2 = 1 each. The worst weighs 0, the best 2.
+        var counts = Count(With(Selection.Rank()), [5, 5, 1, 9], runs: 20_000);
+        Assert.Equal(0, counts[2]);
+        AssertShares(counts, [0.25, 0.25, 0, 0.5]);
+        AssertShares(Count(With(Selection.Rank()), [2, 2, 2, 2], runs: 10_000), [0.25, 0.25, 0.25, 0.25]);
+    }
+
+    [Fact]
+    public void Rank_handles_infinite_scores_and_single_individuals()
+    {
+        var o = With(Selection.Rank());
+        var counts = Count(o, [-Inf, 1, 2, 1], runs: 20_000); // -inf is the worst (0), the 1s tie at 1, the best weighs 2
+        Assert.Equal(0, counts[0]);
+        AssertShares(counts, [0, 0.25, 0.5, 0.25]);
+        AssertShares(Count(o, [-Inf, -Inf, -Inf, -Inf], runs: 10_000), [0.25, 0.25, 0.25, 0.25]);
+        AssertShares(Count(o, [-Inf, Inf, 1, 1], runs: 20_000), [0, 0.5, 0.25, 0.25]);
+        Assert.Equal([5], Count(o, [3], runs: 5));
+    }
+
+    [Fact]
+    public void Rank_respects_feasibility()
+    {
+        // The fittest are the most violating, so from the worst: idx 3, idx 2, idx 0, idx 1.
+        var counts = Count(With(Selection.Rank()), [1, 2, 1000, 2000], [0, 0, 1, 4], runs: 20_000);
+        Assert.Equal(0, counts[3]);
+        AssertShares(counts, [1.0 / 3, 1.0 / 2, 1.0 / 6, 0]);
+        // None feasible: the least violating is best. Equal violation: the score decides, the three losers tie.
+        AssertShares(Count(With(Selection.Rank()), [9, 1, 5], [3, 1, 2], runs: 20_000), [0, 2.0 / 3, 1.0 / 3]);
+        AssertShares(Count(With(Selection.Rank()), [1, 1, 2, 1], [5, 5, 5, 5], runs: 20_000), [1.0 / 6, 1.0 / 6, 0.5, 1.0 / 6]);
+    }
+
+    [Fact]
+    public void Rank_rejects_pressure_outside_one_to_two()
+    {
+        foreach (float pressure in new[] { 0.99f, 2.01f, -1f, float.NaN, float.PositiveInfinity })
+            Assert.Throws<ArgumentOutOfRangeException>("pressure", () => Selection.Rank(pressure));
+        Assert.Equal(2f, Selection.Rank().Pressure);
+        Assert.Equal(Selection.Rank(1.2f), new RankSelection(1.2f));
     }
 
     [Fact]

@@ -830,7 +830,7 @@ public static class SplatStressTest
         where TGenome : IGenome<TGenome>, allows ref struct
     {
         // Pick the 2nd-fittest feasible individual so tournament/elitism breeds from it right away
-        // without invalidating ga[ga.BestIndex]'s cached BestFitness.
+        // and the current generation's best (ga.BestIndex) keeps its scored genes.
         var scores = ga.Scores;
         var violations = ga.Violations;
         int best = ga.BestIndex;
