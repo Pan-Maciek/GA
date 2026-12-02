@@ -2,6 +2,20 @@ using System.Diagnostics;
 using GA;
 using GA.Samples;
 
+bool stressOnly = args.Contains("--stress");
+double stressSeconds = 5.0;
+for (int i = 0; i < args.Length - 1; i++)
+{
+    if (args[i] == "--seconds" && double.TryParse(args[i + 1], System.Globalization.CultureInfo.InvariantCulture, out double s) && s > 0)
+        stressSeconds = s;
+}
+
+if (stressOnly)
+{
+    SplatStressTest.RunAll(stressSeconds);
+    return;
+}
+
 // No options passed: SampleGenome.RecommendedOptions (derived from its 64 variables) are used.
 Run("Spread 32 points (maximize min distance)", () =>
 {
@@ -60,6 +74,8 @@ Run("Team split, 2 × 10 players (minimize skill gap; optimum is 1)", () =>
     Console.WriteLine($"  gap = {ga.BestFitness} after {ga.Generation} generations");
     Console.WriteLine(problem.Describe(ga.Best));
 });
+
+SplatStressTest.RunAll(stressSeconds);
 
 static void Describe(GaOptions o) => Console.WriteLine(
     $"  options: population {o.PopulationSize}, max {o.MaxGenerations} generations, mutation {o.MutationRate:G3}, " +
