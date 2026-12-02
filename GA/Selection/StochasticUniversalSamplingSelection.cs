@@ -5,11 +5,11 @@ namespace GA;
 /// individual is first parent of is its expected value rounded up or down. Crossover partners are sampled
 /// the same way and paired at random.
 /// </summary>
-public sealed record StochasticUniversalSamplingSelection : ISelection
+public sealed record StochasticUniversalSamplingSelection : ISelectionFactory
 {
-    public IParentSelector CreateSelector(int populationSize, int eliteCount) => new Selector(populationSize, populationSize - eliteCount);
+    public ISelection CreateSelector(int populationSize, int eliteCount) => new Selector(populationSize, populationSize - eliteCount);
 
-    private sealed class Selector(int populationSize, int children) : IParentSelector
+    private sealed class Selector(int populationSize, int children) : ISelection
     {
         private readonly double[] _wheel = new double[populationSize];
         private readonly int[] _first = new int[children];

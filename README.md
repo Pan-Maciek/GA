@@ -514,13 +514,13 @@ updated. Nothing is allocated, up to 64 copies. A hand-written genome must imple
 var ga = GeneticAlgorithm.Create<Rastrigin>(o => o with { Selection = Selection.Truncation(0.3f) });
 ```
 
-For a custom method implement `ISelection` (immutable parameters) and `IParentSelector` (per-engine state).
+For a custom method implement `ISelectionFactory` (immutable parameters) and `ISelection` (per-engine state).
 `Prepare` runs once per generation; `Select` runs in parallel and returns a parent's index:
 
 ```csharp
-sealed record RandomSelection : ISelection, IParentSelector
+sealed record RandomSelection : ISelectionFactory, ISelection
 {
-    public IParentSelector CreateSelector(int populationSize, int eliteCount) => this; // stateless
+    public ISelection CreateSelector(int populationSize, int eliteCount) => this; // stateless
     public int Select(in SelectionContext population, int child, int parent, ref Rng rng)
         => rng.NextInt(population.Scores.Length);
 }

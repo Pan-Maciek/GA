@@ -1,7 +1,7 @@
 namespace GA;
 
 /// <summary>Uniformly from the best <see cref="Fraction"/> of the population.</summary>
-public sealed record TruncationSelection : ISelection
+public sealed record TruncationSelection : ISelectionFactory
 {
     public TruncationSelection(float fraction = 0.5f)
     {
@@ -13,10 +13,10 @@ public sealed record TruncationSelection : ISelection
     /// <summary>Fraction in (0, 1] of the population that may become parents (rounded, at least one individual).</summary>
     public float Fraction { get; }
 
-    public IParentSelector CreateSelector(int populationSize, int eliteCount)
+    public ISelection CreateSelector(int populationSize, int eliteCount)
         => new Selector(populationSize, Math.Max(1, (int)Math.Round((double)populationSize * Fraction)));
 
-    private sealed class Selector(int populationSize, int count) : IParentSelector
+    private sealed class Selector(int populationSize, int count) : ISelection
     {
         private readonly int[] _indices = new int[populationSize]; // the best _count come first
         private readonly int _count = count;

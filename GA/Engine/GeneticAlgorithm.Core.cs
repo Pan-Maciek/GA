@@ -2,7 +2,7 @@
 namespace GA;
 
 /// <summary>
-/// Generational GA with configurable parent selection (<see cref="ISelection"/>) and elitism. Parents and children live in two
+/// Generational GA with configurable parent selection (<see cref="ISelectionFactory"/>) and elitism. Parents and children live in two
 /// flat <see cref="PopulationStorage"/> buffers that are swapped every generation.
 /// </summary>
 /// <remarks>
@@ -19,7 +19,7 @@ public partial class GeneticAlgorithm<TGenome>
     private readonly ulong _seed;
     private readonly IRate _rate;
     private float _mutationRate;
-    private readonly IParentSelector _selector;
+    private readonly ISelection _selector;
     private GeometricSkip _mutationSkip;
     private readonly int[] _elite;
     private readonly Action<int, int> _initRange;

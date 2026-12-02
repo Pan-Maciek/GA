@@ -30,9 +30,9 @@ public class SelectionTests
 {
     private const double Inf = double.PositiveInfinity;
 
-    public static TheoryData<ISelection> Wheels => [Selection.RouletteWheel, Selection.StochasticUniversalSampling];
+    public static TheoryData<ISelectionFactory> Wheels => [Selection.RouletteWheel, Selection.StochasticUniversalSampling];
 
-    public static TheoryData<ISelection> All =>
+    public static TheoryData<ISelectionFactory> All =>
         [Selection.Tournament(), Selection.RouletteWheel, Selection.StochasticUniversalSampling, Selection.Truncation(), Selection.Elite, Selection.Rank(), Selection.Rank(1.5f)];
 
     /// <summary>How often each individual was selected as first parent, over <paramref name="runs"/> single generations.</summary>
@@ -51,7 +51,7 @@ public class SelectionTests
         return counts;
     }
 
-    private static GaOptions With(ISelection method, int elite = 0) => new() { Selection = method, EliteCount = elite };
+    private static GaOptions With(ISelectionFactory method, int elite = 0) => new() { Selection = method, EliteCount = elite };
 
     [Fact]
     public void Roulette_is_proportional_to_the_score_above_the_worst()
@@ -179,7 +179,7 @@ public class SelectionTests
 
     [Theory]
     [MemberData(nameof(Wheels))]
-    public void Wheels_survive_degenerate_scores(ISelection method)
+    public void Wheels_survive_degenerate_scores(ISelectionFactory method)
     {
         var o = With(method);
         Assert.All(Count(o, [3, 3, 3, 3], runs: 400), c => Assert.InRange(c, 300, 500));             // all equal
@@ -191,7 +191,7 @@ public class SelectionTests
 
     [Theory]
     [MemberData(nameof(Wheels))]
-    public void Wheels_respect_feasibility(ISelection method)
+    public void Wheels_respect_feasibility(ISelectionFactory method)
     {
         var o = With(method);
         // f = 0.5; weights: 0.5 + 0, 0.5 + 1, 0.5 * 0.75, 0 (worst violation).
@@ -206,9 +206,9 @@ public class SelectionTests
 
     [Theory]
     [MemberData(nameof(All))]
-    public void Every_method_optimises_and_is_deterministic_in_parallel(ISelection method)
+    public void Every_method_optimises_and_is_deterministic_in_parallel(ISelectionFactory method)
     {
-        static (double First, double Last, float[] Genes) Run(ISelection method, bool parallel)
+        static (double First, double Last, float[] Genes) Run(ISelectionFactory method, bool parallel)
         {
             var ga = GeneticAlgorithm.Create<Sphere>(new GaOptions
             {
@@ -237,9 +237,9 @@ public class SelectionTests
     }
 
     /// <summary>Always the individual at a fixed index.</summary>
-    private sealed record FixedSelection(int Index) : ISelection, IParentSelector
+    private sealed record FixedSelection(int Index) : ISelectionFactory, ISelection
     {
-        public IParentSelector CreateSelector(int populationSize, int eliteCount) => this;
+        public ISelection CreateSelector(int populationSize, int eliteCount) => this;
         public int Select(in SelectionContext population, int child, int parent, ref Rng rng) => Index;
     }
 
@@ -251,10 +251,10 @@ public class SelectionTests
     }
 
     /// <summary>Records the generation seen by Prepare and checks that Select sees the same one.</summary>
-    private sealed class GenerationProbe : ISelection, IParentSelector
+    private sealed class GenerationProbe : ISelectionFactory, ISelection
     {
         public List<int> Seen { get; } = [];
-        public IParentSelector CreateSelector(int populationSize, int eliteCount) => this;
+        public ISelection CreateSelector(int populationSize, int eliteCount) => this;
         public void Prepare(in SelectionContext population, ref Rng rng) => Seen.Add(population.Generation);
 
         public int Select(in SelectionContext population, int child, int parent, ref Rng rng)
@@ -275,7 +275,7 @@ public class SelectionTests
     [Fact]
     public void Engines_sharing_options_do_not_share_selection_state()
     {
-        foreach (ISelection selection in All)
+        foreach (ISelectionFactory selection in All)
         {
             var options = new GaOptions { Selection = selection, PopulationSize = 100, Seed = 3, EliteCount = 5 };
             var alone = GeneticAlgorithm.Create<Sphere>(options);

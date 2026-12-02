@@ -4,11 +4,11 @@ namespace GA;
 /// Fitness-proportionate: each parent is an independent spin of a wheel whose slices grow linearly from the
 /// worst individual (0) to the best. Works for negative scores and both goals, but is sensitive to outliers.
 /// </summary>
-public sealed record RouletteWheelSelection : ISelection
+public sealed record RouletteWheelSelection : ISelectionFactory
 {
-    public IParentSelector CreateSelector(int populationSize, int eliteCount) => new Selector(populationSize);
+    public ISelection CreateSelector(int populationSize, int eliteCount) => new Selector(populationSize);
 
-    private sealed class Selector(int populationSize) : IParentSelector
+    private sealed class Selector(int populationSize) : ISelection
     {
         private readonly double[] _wheel = new double[populationSize];
 

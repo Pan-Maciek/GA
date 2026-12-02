@@ -148,7 +148,7 @@ public sealed class RacePage : RunPage
 {
     private const int Lanes = 4, CityCount = 60;
 
-    private static readonly (string Name, ISelection Selection)[] Selections =
+    private static readonly (string Name, ISelectionFactory Selection)[] Selections =
     [
         ("Tournament (2)", Selection.Tournament(2)), ("Tournament (7)", Selection.Tournament(7)), ("Roulette wheel", Selection.RouletteWheel),
         ("Stochastic universal", Selection.StochasticUniversalSampling), ("Rank", Selection.Rank()), ("Truncation (30%)", Selection.Truncation(0.3f)),

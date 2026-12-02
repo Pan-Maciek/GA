@@ -6,7 +6,7 @@ namespace GA;
 /// Ranks follow the feasibility rules, and individuals that tie exactly share the average weight of their positions.
 /// Insensitive to the scale and outliers of the scores, unlike <see cref="RouletteWheelSelection"/>.
 /// </summary>
-public sealed record RankSelection : ISelection
+public sealed record RankSelection : ISelectionFactory
 {
     public RankSelection(float pressure = 2f)
     {
@@ -18,9 +18,9 @@ public sealed record RankSelection : ISelection
     /// <summary>Selective pressure in [1, 2]: the best individual weighs <c>Pressure</c>, the worst <c>2 - Pressure</c> (1 = uniform).</summary>
     public float Pressure { get; }
 
-    public IParentSelector CreateSelector(int populationSize, int eliteCount) => new Selector(populationSize, Pressure);
+    public ISelection CreateSelector(int populationSize, int eliteCount) => new Selector(populationSize, Pressure);
 
-    private sealed class Selector(int populationSize, double pressure) : IParentSelector
+    private sealed class Selector(int populationSize, double pressure) : ISelection
     {
         private readonly double[] _wheel = new double[populationSize];
         private readonly int[] _order = new int[populationSize];

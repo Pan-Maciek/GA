@@ -1,7 +1,7 @@
 namespace GA;
 
 /// <summary>Best of <see cref="Size"/> individuals drawn uniformly with replacement.</summary>
-public sealed record TournamentSelection : ISelection
+public sealed record TournamentSelection : ISelectionFactory
 {
     public TournamentSelection(int size = 3)
     {
@@ -12,9 +12,9 @@ public sealed record TournamentSelection : ISelection
     /// <summary>Individuals per tournament.</summary>
     public int Size { get; }
 
-    public IParentSelector CreateSelector(int populationSize, int eliteCount) => new Selector(Size);
+    public ISelection CreateSelector(int populationSize, int eliteCount) => new Selector(Size);
 
-    private sealed class Selector(int size) : IParentSelector
+    private sealed class Selector(int size) : ISelection
     {
         private readonly int _size = size;
 
