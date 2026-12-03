@@ -77,7 +77,7 @@ public class InlineArrayTests
     public void Every_item_stays_in_its_domain_and_evolves()
     {
         var ga = GeneticAlgorithm.Create<InlineArrayGenome>(o => o with { Seed = 1, PopulationSize = 100 });
-        for (int generation = 0; generation < 100; generation++)
+        for (int generation = 0; generation < 300; generation++)
         {
             for (int i = 0; i < ga.PopulationSize; i++) Check(ga[i]);
             ga.Step();

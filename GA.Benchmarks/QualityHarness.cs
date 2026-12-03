@@ -27,11 +27,13 @@ public static class QualityHarness
         "defaults" => [new("defaults", o => o)],
         "population" => [new("defaults", o => o), .. new[] { 50, 100, 200, 300, 500, 1000 }.Select(p =>
             new Config($"population {p}", o => WithPopulation(o, p))),
-            // The generated defaults use tournament 2 below 200 individuals.
+            // The generated defaults used tournament 2 below 200 individuals until 5 became the default everywhere.
             .. new[] { 50, 100 }.Select(p => new Config($"population {p}, tournament 2",
                 o => WithPopulation(o, p) with { Selection = Selection.Tournament(2) }))],
         "pressure" => [new("defaults", o => o), .. from p in new[] { 50, 100, 200 } from t in new[] { 2, 3, 5 }
             select new Config($"population {p}, tournament {t}", o => WithPopulation(o, p) with { Selection = Selection.Tournament(t) })],
+        "tournament" => [new("defaults", o => o), .. new[] { 3, 4, 5, 7, 10 }.Select(t =>
+            new Config($"tournament {t}", o => o with { Selection = Selection.Tournament(t) }))],
         "rates" => [new("defaults", o => o),
             .. new[] { 0.1f, 0.2f, 0.4f }.Select(m => new Config($"mutation {m}", o => o with { MutationRate = Rate.Fixed(m) })),
             .. new[] { 0.5f, 0.75f }.Select(c => new Config($"crossover {c}", o => o with { CrossoverRate = c }))],
@@ -42,7 +44,7 @@ public static class QualityHarness
             new("population 100", o => WithPopulation(o, 100)),
             new("population 100, MutateDuplicates", o => WithPopulation(o, 100) with { MutateDuplicates = true }),
             new("population 100, both", o => Stagnation(WithPopulation(o, 100)) with { MutateDuplicates = true })],
-        _ => throw new ArgumentException("Usage: quality [defaults|population|pressure|rates|diversity] [--problem NAME] [--seeds N] [--evals N] [--threads N]"),
+        _ => throw new ArgumentException("Usage: quality [defaults|population|pressure|tournament|rates|diversity] [--problem NAME] [--seeds N] [--evals N] [--threads N]"),
     };
 
     /// <summary>Only the population changes; the elite stays 1% of it, as in the generated defaults. The tournament size stays.</summary>

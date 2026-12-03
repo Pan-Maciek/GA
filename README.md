@@ -348,7 +348,7 @@ the default mutation rate of a genome with such a gene is capped at 0.2. On a 20
 |---|---|
 | `PopulationSize` | 10 × D, rounded up to 10, clamped to [50, 200] |
 | `EliteCount` | 1% of the population, at least 1 |
-| `Selection` | `Selection.Tournament(size)`: size 2 below 200 individuals, 3 from 200 up |
+| `Selection` | `Selection.Tournament(5)` at every population |
 | `MutationRate` | 1 / U (one mutated unit per child on average); at most 0.2 with a permutation or sequence-mutated gene |
 | `CrossoverRate` | 0.9 |
 | `MaxGenerations` | 50 × D, rounded up to 100, clamped to [200, 5000] |
@@ -404,6 +404,11 @@ allocates nothing. They are alias-safe (the child is assembled in scratch memory
 
 Swap, inversion and insertion always use two distinct positions, so for n >= 2 they change the permutation; with
 n = 1 nothing happens.
+
+**Tours or assignments?** The default, inversion, suits tours, where neighbours matter. When the position itself matters (item i goes
+to place `p[i]`), use `[SwapMutation]`: inversion moves many items at once. On a quadratic assignment problem of 60
+items, the median result after 1 million evaluations was 16.9% above the reference cost with inversion and OX1, 4.0% with swap and OX1,
+and 3.5% with swap and CX (`GA.Benchmarks -- quality tournament --problem assignment60`, tournament 5).
 
 **Sequence mutations on ordinary genes.** The same four mutation attributes also work on `[Gene(Length = n)] Span<T>`
 genes of real and integer kind, e.g. `[Gene(Length = 20), Domain(0, 9), SwapMutation]`. They move whole items (a
@@ -504,7 +509,7 @@ updated. Nothing is allocated, up to 64 copies. A hand-written genome must imple
 
 | `Selection = …` | Parents are drawn |
 |---|---|
-| `Selection.Tournament(size)` (default, size 3) | as the best of `size` random individuals; 2.5 means 2 or 3, each half of the time |
+| `Selection.Tournament(size)` (the generated options use size 5; `size` is 3 when omitted) | as the best of `size` random individuals; 2.5 means 2 or 3, each half of the time |
 | `Selection.Tournament(size, replacement: false)` | the same, but everyone takes part equally often (less sampling noise, a serial shuffle per generation) |
 | `Selection.Truncation(fraction)` | uniformly from the best `fraction` (default 0.5) of the population |
 | `Selection.Best(count)` | uniformly from the `count` best; very greedy when `count` is small |

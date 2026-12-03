@@ -26,6 +26,15 @@ internal sealed record OptionsHeuristic(
     /// knapsacks end slightly worse there.
     /// </summary>
     public const int MinPopulation = 50, MaxPopulation = 200;
+
+    /// <summary>
+    /// Default tournament size at every population. With <c>GA.Benchmarks -- quality tournament</c>, 5 beats the old 2 and 3 by far
+    /// on most real functions and on the larger knapsack, and is faster on tours at short budgets and about level at long ones. 7 and 10 are
+    /// better still on smooth functions (7 most), but worse on Rosenbrock with 50 variables and mostly on the knapsacks at long budgets.
+    /// Quadratic assignment with inversion and CX prefers 3.
+    /// </summary>
+    public const int DefaultTournament = 5;
+
     public const int MinGenerations = 200, MaxGenerationsCap = 5000;
 
     /// <summary>
@@ -107,8 +116,7 @@ internal sealed record OptionsHeuristic(
         int population = Clamp(RoundUp(10 * d, 10), MinPopulation, MaxPopulation);
         // Keep the top 1%: enough to never lose the best, few enough not to stall diversity.
         int elite = Math.Max(1, population / 100);
-        // Binary tournaments are gentler; larger populations can afford more selection pressure.
-        int tournament = population >= 200 ? 3 : 2;
+        int tournament = DefaultTournament;
         // One mutated unit per child on average, but genes that are rearranged as a whole need unmutated children too.
         double mutation = counts.IsRateCapped ? MaxWholeGeneRate : 1.0 / u;
         // Budget grows with dimensionality as well.
@@ -132,7 +140,7 @@ internal sealed record OptionsHeuristic(
         yield return ("", $"U = {Units} mutable units ({RealScalars + IntegerScalars - SequenceScalars} scalars + {EnumGenes} enums + {Bits} bits{permutations}{sequences})");
         yield return ("PopulationSize", $"{PopulationSize} = 10 × D = {10 * Variables}, rounded up to a multiple of 10, clamped to [{MinPopulation}, {MaxPopulation}]");
         yield return ("EliteCount", $"{EliteCount} = 1% of the population, at least 1");
-        yield return ("Selection", $"Tournament({TournamentSize}) = size 2 below 200 individuals (keeps diversity), 3 from 200 up");
+        yield return ("Selection", $"Tournament({TournamentSize}) = size {DefaultTournament} at every population");
         yield return ("MutationRate", IsRateCapped
             ? $"{Text.Number(MutationRate)} = 1 / U = {Text.Number(1.0 / Math.Max(1, Units))}, capped at {Text.Number(MaxWholeGeneRate)} because permutations and sequences are rearranged as a whole"
             : $"{Text.Number(MutationRate)} = 1 / U: one mutated unit per child on average");

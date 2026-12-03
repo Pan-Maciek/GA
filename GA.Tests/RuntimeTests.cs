@@ -182,7 +182,7 @@ public class OptionsTests
         var o = MixedGenome.RecommendedOptions;
         Assert.Equal(170, o.PopulationSize);   // 10 x D
         Assert.Equal(1, o.EliteCount);         // 1%, at least 1
-        Assert.Equal(Selection.Tournament(2), o.Selection); // below 200 individuals
+        Assert.Equal(Selection.Tournament(5), o.Selection);
         Assert.Equal(1f / 74, Assert.IsType<FixedRate>(o.MutationRate).Value, 1e-6f);
         Assert.Equal(0.9f, o.CrossoverRate);
         Assert.Equal(900, o.MaxGenerations);   // 50 x D = 850, rounded up to 100
