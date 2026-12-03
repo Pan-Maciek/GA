@@ -111,23 +111,6 @@ public class PermutationGeneratorTests
         Assert.Contains("global::GA.SequenceOperators.Scramble<double>(", g);
     }
 
-    [Theory]
-    [InlineData(100, 99, "200 = 10 × D = 1990, rounded up to a multiple of 10, clamped to [50, 200] because most variables are permutation items")]
-    [InlineData(100, 100, "1000 = 10 × D = 2000, rounded up to a multiple of 10, clamped to [50, 1000]")] // exactly half is not most
-    public void Population_is_capped_lower_when_most_variables_are_permutation_items(int items, int reals, string expected)
-    {
-        var result = GeneratorTests.Run($$"""
-            [Genome]
-            public readonly ref partial struct G
-            {
-                [Permutation, Gene(Length = {{items}})] public partial Span<int> Order { get; }
-                [Gene(Length = {{reals}}), Domain(-1, 1)] public partial Span<float> Plain { get; }
-            }
-            """);
-        Assert.Empty(result.GeneratorDiagnostics);
-        Assert.Contains("/// PopulationSize  " + expected + "\n", result.Sources.Single().Replace("\r", ""));
-    }
-
     [Fact]
     public void Complexity_is_n_variables_and_one_unit_in_the_generated_docs()
     {
@@ -149,7 +132,7 @@ public class PermutationGeneratorTests
         // D = 10 + 1 + 5 + 6 + 4, U = 1 + 1 + 5 + 1 + 1
         Assert.Contains("D = 26 decision variables (12 real, 4 integer, 0 enum, 0 binary, 10 permutation items)", g);
         Assert.Contains("U = 9 mutable units (6 scalars + 0 enums + 0 bits + 1 permutations + 2 sequences)", g);
-        Assert.Contains("/// PopulationSize  260 = 10 × D = 260", g);
+        Assert.Contains("/// PopulationSize  200 = 10 × D = 260, rounded up to a multiple of 10, clamped to [50, 200]", g);
         Assert.Contains("mutation rate 1/9", g);
         Assert.Contains("public static int GeneCount => 9;", g);
         Assert.Contains("Span<int>, permutation of 0..9 (D = 10, U = 1)", g);                 // layout table

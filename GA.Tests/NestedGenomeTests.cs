@@ -181,10 +181,10 @@ public class NestedGenomeTests
         Assert.Equal(3 * Car.GeneCount + Engine.GeneCount, Fleet.GeneCount);
 
         var o = Car.RecommendedOptions;
-        Assert.Equal(410, o.PopulationSize);       // 10 x D, D = 2 + 7 + 4 * 8 = 41
+        Assert.Equal(200, o.PopulationSize);       // 10 x D = 410, capped; D = 2 + 7 + 4 * 8 = 41
         Assert.Equal(2100, o.MaxGenerations);      // 50 x 41 = 2050, rounded up to 100
         Assert.Equal(1f / 34, Assert.IsType<FixedRate>(o.MutationRate).Value); // U = 2 + 16 + 4 * 4
-        Assert.Equal(1000, Fleet.RecommendedOptions.PopulationSize); // 10 x (3 * 41 + 7) = 1300, clamped
+        Assert.Equal(200, Fleet.RecommendedOptions.PopulationSize); // 10 x (3 * 41 + 7) = 1300, clamped
     }
 
     /// <summary>The bits (byte * 8 + bit) a single write changed in a zeroed record.</summary>

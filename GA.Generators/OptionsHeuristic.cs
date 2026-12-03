@@ -20,15 +20,13 @@ internal sealed record OptionsHeuristic(
     int PermutationItems, int PermutationGenes, int SequenceGenes, int SequenceScalars,
     int PopulationSize, int EliteCount, int TournamentSize, double MutationRate, double CrossoverRate, int MaxGenerations)
 {
-    public const int MinPopulation = 50, MaxPopulation = 1000;
-    public const int MinGenerations = 200, MaxGenerationsCap = 5000;
-
     /// <summary>
-    /// Largest default population of a genome whose variables are mostly permutation items. Measured on random TSPs with
-    /// <c>GA.Benchmarks -- quality population</c>: at 100 and 200 cities 200 beats 1000 in every seed up to 300,000
-    /// evaluations, and is about level at 3 million.
+    /// Bounds of the default population. With <c>GA.Benchmarks -- quality population</c>, 200 beats the old cap of 1000 (500 on
+    /// 50 real variables) on nearly every seed up to 100,000 evaluations and is about level at 1 million; only the
+    /// knapsacks end slightly worse there.
     /// </summary>
-    public const int MaxPermutationPopulation = 200;
+    public const int MinPopulation = 50, MaxPopulation = 200;
+    public const int MinGenerations = 200, MaxGenerationsCap = 5000;
 
     /// <summary>
     /// Highest default mutation rate of a genome with genes that are mutated as a whole (permutations, sequence mutations).
@@ -39,10 +37,6 @@ internal sealed record OptionsHeuristic(
     public const double MaxWholeGeneRate = 0.2;
 
     private bool IsRateCapped => PermutationGenes + SequenceGenes > 0 && 1.0 / Math.Max(1, Units) > MaxWholeGeneRate;
-
-    private bool IsMostlyPermutation => 2 * PermutationItems > Variables;
-
-    private int PopulationCap => IsMostlyPermutation ? MaxPermutationPopulation : MaxPopulation;
 
     /// <summary>The default mutation rate for generated docs: <c>1 / U</c> with the number, or the cap.</summary>
     public string RateText => IsRateCapped ? Text.Number(MaxWholeGeneRate) : $"1 / {Units}";
@@ -110,7 +104,7 @@ internal sealed record OptionsHeuristic(
         int u = Math.Max(1, counts.Units);
 
         // Population grows linearly with dimensionality (the "10 x D" rule of thumb from DE/real-coded GAs).
-        int population = Clamp(RoundUp(10 * d, 10), MinPopulation, counts.PopulationCap);
+        int population = Clamp(RoundUp(10 * d, 10), MinPopulation, MaxPopulation);
         // Keep the top 1%: enough to never lose the best, few enough not to stall diversity.
         int elite = Math.Max(1, population / 100);
         // Binary tournaments are gentler; larger populations can afford more selection pressure.
@@ -136,7 +130,7 @@ internal sealed record OptionsHeuristic(
         string sequences = SequenceGenes > 0 ? $" + {SequenceGenes} sequences" : "";
         yield return ("Complexity", $"D = {Variables} decision variables ({RealScalars} real, {IntegerScalars} integer, {EnumGenes} enum, {BinaryGenes} binary{permutationItems})");
         yield return ("", $"U = {Units} mutable units ({RealScalars + IntegerScalars - SequenceScalars} scalars + {EnumGenes} enums + {Bits} bits{permutations}{sequences})");
-        yield return ("PopulationSize", $"{PopulationSize} = 10 × D = {10 * Variables}, rounded up to a multiple of 10, clamped to [{MinPopulation}, {PopulationCap}]{(IsMostlyPermutation ? " because most variables are permutation items" : "")}");
+        yield return ("PopulationSize", $"{PopulationSize} = 10 × D = {10 * Variables}, rounded up to a multiple of 10, clamped to [{MinPopulation}, {MaxPopulation}]");
         yield return ("EliteCount", $"{EliteCount} = 1% of the population, at least 1");
         yield return ("Selection", $"Tournament({TournamentSize}) = size 2 below 200 individuals (keeps diversity), 3 from 200 up");
         yield return ("MutationRate", IsRateCapped

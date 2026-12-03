@@ -346,7 +346,7 @@ the default mutation rate of a genome with such a gene is capped at 0.2. On a 20
 
 | Option | Recommended value |
 |---|---|
-| `PopulationSize` | 10 × D, rounded up to 10, clamped to [50, 1000]; at most 200 when more than half of D are permutation items |
+| `PopulationSize` | 10 × D, rounded up to 10, clamped to [50, 200] |
 | `EliteCount` | 1% of the population, at least 1 |
 | `Selection` | `Selection.Tournament(size)`: size 2 below 200 individuals, 3 from 200 up |
 | `MutationRate` | 1 / U (one mutated unit per child on average); at most 0.2 with a permutation or sequence-mutated gene |

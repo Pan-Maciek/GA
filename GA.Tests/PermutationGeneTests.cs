@@ -599,13 +599,13 @@ public class PermutationGeneTests
         // 10 + 1 + 5 + 6 + 4 variables; 1 + 1 + 5 + 1 + 1 units.
         Assert.Equal(9, HeuristicGenome.GeneCount);
         var o = HeuristicGenome.RecommendedOptions;
-        Assert.Equal(260, o.PopulationSize);          // 10 x D
+        Assert.Equal(200, o.PopulationSize);          // 10 x D = 260, capped
         Assert.Equal(new FixedRate(1f / 9), o.MutationRate);          // 1 / U
         Assert.Equal(1300, o.MaxGenerations);          // 50 x D
         Assert.Equal(104, HeuristicGenome.RecordSize); // 12 floats (48 B) + 14 ints (56 B)
 
 
-        // Six permutation genes of 1 + 2 + 3 + 10 + 300 + 1000 items: six units, 1316 variables, all permutation items (population capped at 200).
+        // Six permutation genes of 1 + 2 + 3 + 10 + 300 + 1000 items: six units, 1316 variables (population capped at 200).
         Assert.Equal(6, PermOx.GeneCount);
         Assert.Equal(200, PermOx.RecommendedOptions.PopulationSize);
         Assert.Equal(new FixedRate(1f / 6), PermOx.RecommendedOptions.MutationRate);
