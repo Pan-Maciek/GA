@@ -59,6 +59,54 @@ public static class RealOperators
         gene = ToDomain(double.CreateTruncating(gene) + step * 2.0, min, max);
     }
 
+    /// <summary>Polynomial mutation with distribution index eta, scaled to the distance from the bounds (as in NSGA-II).</summary>
+    public static void Polynomial<T>(Span<T> genes, T min, T max, T eta, float rate, ref Rng rng)
+        where T : unmanaged, IBinaryFloatingPointIeee754<T>
+    {
+        if (genes.Length < GeometricSkip.BernoulliThreshold)
+        {
+            double power = double.CreateTruncating(eta) + 1.0;
+            for (int i = 0; i < genes.Length; i++)
+                if (rng.NextDouble() < rate) PolynomialOne(ref genes[i], min, max, power, ref rng);
+            return;
+        }
+        Polynomial(genes, min, max, eta, new GeometricSkip(rate), ref rng);
+    }
+
+    /// <inheritdoc cref="Polynomial{T}(Span{T}, T, T, T, float, ref Rng)"/>
+    public static void Polynomial<T>(Span<T> genes, T min, T max, T eta, GeometricSkip skip, ref Rng rng)
+        where T : unmanaged, IBinaryFloatingPointIeee754<T>
+    {
+        double power = double.CreateTruncating(eta) + 1.0;
+        if (genes.Length < GeometricSkip.BernoulliThreshold)
+        {
+            float rate = skip.Rate;
+            for (int i = 0; i < genes.Length; i++)
+                if (rng.NextDouble() < rate) PolynomialOne(ref genes[i], min, max, power, ref rng);
+            return;
+        }
+        for (int i = skip.Next(ref rng); i < genes.Length; i += 1 + skip.Next(ref rng))
+            PolynomialOne(ref genes[i], min, max, power, ref rng);
+    }
+
+    private static void PolynomialOne<T>(ref T gene, T min, T max, double power, ref Rng rng)
+        where T : unmanaged, IBinaryFloatingPointIeee754<T>
+    {
+        double u = rng.NextDouble();
+        double lo = double.CreateTruncating(min), hi = double.CreateTruncating(max);
+        double half = hi * 0.5 - lo * 0.5; // half the width, which cannot overflow
+        if (!(half > 0)) return;
+        double x = double.CreateTruncating(Clamp(gene, min, max));
+        // The share of the domain on the side the value moves to; the step never exceeds it.
+        bool down = u < 0.5;
+        double room = (down ? x * 0.5 - lo * 0.5 : hi * 0.5 - x * 0.5) / half;
+        double t = down ? 2.0 * u : 2.0 * (1.0 - u); // uniform in (0, 1]; 1 is no step, 0 the whole room
+        double step = 1.0 - Math.Pow(t + (1.0 - t) * Math.Pow(1.0 - room, power), 1.0 / power);
+        // Two half steps: their sum may exceed the range of double, the running value does not.
+        double move = (down ? -step : step) * half;
+        gene = ToDomain(x + move + move, min, max);
+    }
+
     public static void RandomReset<T>(Span<T> genes, T min, T max, float rate, ref Rng rng)
         where T : unmanaged, IBinaryFloatingPointIeee754<T>
     {

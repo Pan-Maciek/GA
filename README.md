@@ -416,8 +416,8 @@ into the generated calls. Mutation rate is a runtime option (`GaOptions.Mutation
 
 | | Real | Integer | Binary, `bool`, `BitSet` | Enum | Permutation |
 |---|---|---|---|---|---|
-| Mutation | **`[GaussianMutation(σ)]`**, `[RandomResetMutation]`, `[Mutation<T>]`, sequence mutations (`Span` genes) | **`[RandomResetMutation]`**, `[CreepMutation(step)]`, `[Mutation<T>]`, sequence mutations (`Span` genes) | **bit flip** | **`[RandomResetMutation]`** (always to a different member) | **`[InversionMutation]`**, `[SwapMutation]`, `[InsertionMutation]`, `[ScrambleMutation]` |
-| Crossover | **`[BlendCrossover(α)]`**, `[SbxCrossover(η)]`, `[ArithmeticCrossover]`, `[UniformCrossover]`, `[SinglePointCrossover]`, `[TwoPointCrossover]`, `[Crossover<T>]` | **`[UniformCrossover]`**, `[ArithmeticCrossover]`, `[SinglePointCrossover]`, `[TwoPointCrossover]`, `[Crossover<T>]` | **`[UniformCrossover]`**, `[SinglePointCrossover]`, `[TwoPointCrossover]` | **`[UniformCrossover]`** (whole value from one parent); `Span<TEnum>` also `[SinglePointCrossover]`, `[TwoPointCrossover]` | **`[OrderCrossover]`** (OX1), `[PartiallyMappedCrossover]` (PMX), `[CycleCrossover]` (CX) |
+| Mutation | **`[GaussianMutation(σ)]`**, `[PolynomialMutation(η)]`, `[RandomResetMutation]`, `[Mutation<T>]`, sequence mutations (`Span` genes) | **`[RandomResetMutation]`**, `[CreepMutation(step)]`, `[Mutation<T>]`, sequence mutations (`Span` genes) | **bit flip** | **`[RandomResetMutation]`** (always to a different member) | **`[InversionMutation]`**, `[SwapMutation]`, `[InsertionMutation]`, `[DisplacementMutation]`, `[OrOptMutation]`, `[ScrambleMutation]` |
+| Crossover | **`[BlendCrossover(α)]`**, `[SbxCrossover(η)]`, `[ArithmeticCrossover]`, `[UniformCrossover]`, `[SinglePointCrossover]`, `[TwoPointCrossover]`, `[Crossover<T>]` | **`[UniformCrossover]`**, `[ArithmeticCrossover]`, `[SinglePointCrossover]`, `[TwoPointCrossover]`, `[Crossover<T>]` | **`[UniformCrossover]`**, `[SinglePointCrossover]`, `[TwoPointCrossover]` | **`[UniformCrossover]`** (whole value from one parent); `Span<TEnum>` also `[SinglePointCrossover]`, `[TwoPointCrossover]` | **`[OrderCrossover]`** (OX1), `[PartiallyMappedCrossover]` (PMX), `[CycleCrossover]` (CX), `[PositionBasedCrossover]` (POS), `[AlternatingPositionCrossover]` (AP), `[EdgeRecombinationCrossover]` (ERX) |
 
 Defaults are in bold. Gaussian σ is relative to the domain width. Custom operators implement
 `IMutation<T>` / `ICrossover<T>` with static methods, so they inline like the built-in ones.
@@ -426,7 +426,7 @@ Defaults are in bold. Gaussian σ is relative to the domain width. Custom operat
 `X` and `Y` of one `Point` from different parents. Opt out with e.g. `[UniformCrossover(PerScalar = true)]`.
 Arithmetic, blend, SBX and custom crossovers work on the scalars.
 
-**Permutation operators.** None of the other operators apply to a permutation gene, and OX, PMX and CX apply to
+**Permutation operators.** None of the other operators apply to a permutation gene, and these crossovers apply to
 nothing else (GA012). Each crossover makes one child in O(n) and is valid by construction for valid parents; scratch
 memory is `stackalloc`ed up to 256 items and rented from `ArrayPool<int>.Shared` beyond that, so `Step` still
 allocates nothing. They are alias-safe (the child is assembled in scratch memory first), though the engine never aliases.
@@ -436,23 +436,49 @@ allocates nothing. They are alias-safe (the child is assembled in scratch memory
 | OX1 | a random section of parent A stays at its positions; the other values follow in the order of parent B, starting after the section |
 | PMX | a random section of A stays; every other position takes B's value, mapped through the section's value pairs when it would repeat one |
 | CX | positions split into cycles (i leads to where A holds B's value i); cycles are taken alternately from A and B, the first from a random parent |
+| POS | each position keeps A's value with probability 1/2; the other values follow in the order of B. With one child per crossover this is also order-based crossover (OX2) |
+| AP | the parents' values in turn, skipping those already in the child |
+| ERX | for closed tours: goes from value to value along neighbours in a parent, those in both parents first, else the one with the fewest unvisited neighbours |
 
 | Mutation | Applied once per gene, with probability = rate |
 |---|---|
 | Inversion | reverses the items between two distinct random positions (a 2-opt move for tours) |
 | Swap | exchanges the items at two distinct random positions |
 | Insertion | moves one item to another position, shifting the items between |
+| Displacement | moves a random section to another place, keeping its order |
+| Or-opt | moves one to three neighbouring items to another place, reversed half of the time |
 | Scramble | shuffles the items between two distinct random positions (the shuffle may leave them unchanged by chance) |
 
-Swap, inversion and insertion always use two distinct positions, so for n >= 2 they change the permutation; with
+Swap, inversion, insertion, displacement and Or-opt always use distinct positions, so for n >= 2 they change the permutation; with
 n = 1 nothing happens.
+
+**Several mutations on one gene.** Sequence mutations can be combined:
+`[Permutation, Gene(Length = 100), InversionMutation, OrOptMutation(Weight = 2)]`. The gene is still mutated at most once per child,
+with the same rate; each time, one of the mutations is picked at random by `Weight` (default 1). The generated code is an `if` around the static
+calls. They cannot be combined with per-scalar mutations such as Gaussian, and a gene has one crossover (GA011).
 
 **Tours or assignments?** The default, inversion, suits tours, where neighbours matter. When the position itself matters (item i goes
 to place `p[i]`), use `[SwapMutation]`: inversion moves many items at once. On a quadratic assignment problem of 60
 items, the median result after 1 million evaluations was 16.9% above the reference cost with inversion and OX1, 4.0% with swap and OX1,
 and 3.5% with swap and CX (`GA.Benchmarks -- quality tournament --problem assignment60`, tournament 5).
 
-**Sequence mutations on ordinary genes.** The same four mutation attributes also work on `[Gene(Length = n)] Span<T>`
+**Short or long runs?** Random tours of 100 cities, inversion mutation, median % above the reference tour over 20 seeds
+(`GA.Benchmarks -- quality --problem tsp100`):
+
+| Evaluations | OX1 (default) | ERX | POS | AP |
+|---|---|---|---|---|
+| 10,000 | 209 | **103** | 325 | 340 |
+| 100,000 | 13.0 | **12.4** | 81.9 | 110 |
+| 1,000,000 | 8.6 | 9.1 | 8.0 | 8.0 |
+
+ERX pays off when evaluations are few. For long runs combine `[InversionMutation, OrOptMutation]`: 3.0% with OX1 and 3.5% with ERX
+at 1 million evaluations, against 14.6% and 13.3% at 100,000. On their own with OX1, Or-opt (10.0%) and displacement (10.3%) ended behind inversion (8.6%).
+
+**Real genes.** `[SbxCrossover, PolynomialMutation]` ended closer to the optimum than the defaults on 50-dimensional Rastrigin,
+Ackley and Griewank functions (Ackley after 1 million evaluations: 7e-9 against 5e-4), mostly thanks to SBX. On Rosenbrock, where
+neighbouring variables depend on each other, the default BLX-α was better (44 against 82).
+
+**Sequence mutations on ordinary genes.** The same six mutation attributes also work on `[Gene(Length = n)] Span<T>`
 genes of real and integer kind, e.g. `[Gene(Length = 20), Domain(0, 9), SwapMutation]`. They move whole items (a
 `Point` stays whole), are applied once per gene with the gene's effective rate, and make the gene one mutable unit.
 They are not applicable (GA012) to `ref` and value genes, binary genes and enum genes. They only rearrange values
@@ -639,7 +665,7 @@ interruption. Both methods also take a `Stream`, and genomes with their own `[Fi
 | GA004 | Gene must be a `partial` instance property |
 | GA006 / GA007 / GA008 | Invalid gene shape (e.g. `Span<T>` without `Length`) or operator parameter (e.g. non-finite σ), unsupported type, invalid binary gene (e.g. no `[Gene]`, `Bits` outside 1-52, or 1-64 for `long` / `ulong`) |
 | GA009 | Invalid domain (Min > Max or not finite) |
-| GA011 / GA012 / GA013 | Duplicate operator, operator not applicable to the gene (e.g. Gaussian mutation or uniform crossover on a permutation gene; OX / PMX / CX on anything else; a sequence mutation on a `ref`, value, binary or enum gene; any operator on a nested genome), bad custom operator type |
+| GA011 / GA012 / GA013 | Second crossover or mutation on a gene (only sequence mutations can be combined), operator not applicable to the gene (e.g. Gaussian mutation or uniform crossover on a permutation gene; a permutation crossover on anything else; a sequence mutation on a `ref`, value, binary or enum gene; any operator on a nested genome), bad custom operator type |
 | GA014 / GA015 / GA016 | Problem without fitness, two `[Fitness]` / `[Evaluate]` methods for one genome, bad fitness signature (or `[Fitness]` on a property or field of a genome or problem) |
 | GA017 (warning) | Genome fitness method should be `readonly` |
 | GA018 / GA019 | Member name reserved for generated code; genome without genes |

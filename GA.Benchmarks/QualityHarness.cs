@@ -78,17 +78,26 @@ public static class QualityHarness
         var configs = Set(set);
         var budgets = Budgets.Where(b => b <= evals).ToArray();
 
-        void Tsp<TTour>(int cities) where TTour : IGenome<TTour>, allows ref struct
+        void Tsp<TTour>(int cities, string operators = "") where TTour : IGenome<TTour>, allows ref struct
         {
             if (!$"tsp{cities}".Contains(filter)) return;
             var problems = new RandomTsp[seeds];
             Parallel.For(0, seeds, new ParallelOptions { MaxDegreeOfParallelism = threads }, s => problems[s] = new RandomTsp(cities, s));
-            Compare<TTour>($"tsp{cities}", "% above the reference tour", configs, budgets, seeds, threads,
+            Compare<TTour>($"tsp{cities}{operators}", "% above the reference tour", configs, budgets, seeds, threads,
                 s => (IProblem<TTour>)(object)problems[s], (s, best) => 100 * (best / problems[s].Reference - 1));
         }
         Tsp<Tour20>(20);
         Tsp<Tour50>(50);
         Tsp<Tour100>(100);
+        Tsp<TourErx>(100, ", inversion and ERX");
+        Tsp<TourPos>(100, ", inversion and POS");
+        Tsp<TourAp>(100, ", inversion and AP");
+        Tsp<TourDisplacement>(100, ", displacement and OX");
+        Tsp<TourOrOpt>(100, ", Or-opt and OX");
+        Tsp<TourOrOptErx>(100, ", Or-opt and ERX");
+        Tsp<TourMix>(100, ", inversion or Or-opt, and OX");
+        Tsp<TourMixErx>(100, ", inversion or Or-opt, and ERX");
+        Tsp<TourDisplacementErx>(100, ", displacement and ERX");
         Tsp<Tour200>(200);
         if ("assignment60".Contains(filter))
         {
@@ -102,6 +111,8 @@ public static class QualityHarness
             Assign<AssignmentSwapOx>("swap and OX");
             Assign<AssignmentSwapPmx>("swap and PMX");
             Assign<AssignmentSwapCx>("swap and CX");
+            Assign<AssignmentSwapPos>("swap and POS");
+            Assign<AssignmentSwapAp>("swap and AP");
         }
 
         void Pack<TPack>(int items) where TPack : IGenome<TPack>, allows ref struct
@@ -114,17 +125,20 @@ public static class QualityHarness
         Pack<Pack100>(100);
         Pack<Pack500>(500);
 
-        void Real<TReal>(Landscape landscape, int dimensions) where TReal : IGenome<TReal>, allows ref struct
+        void Real<TReal>(Landscape landscape, int dimensions, string operators = "") where TReal : IGenome<TReal>, allows ref struct
         {
             string name = $"{landscape}{dimensions}".ToLowerInvariant();
             if (!name.Contains(filter) && filter != "real") return;
-            Compare<TReal>(name, "value, optimum 0", configs, budgets, seeds, threads,
+            Compare<TReal>(name + operators, "value, optimum 0", configs, budgets, seeds, threads,
                 s => (IProblem<TReal>)(object)new RealFunction(landscape, dimensions, s), (_, best) => best);
         }
         foreach (var landscape in Enum.GetValues<Landscape>())
         {
             Real<Real10>(landscape, 10);
             Real<Real50>(landscape, 50);
+            Real<Real50Polynomial>(landscape, 50, ", polynomial and BLX");
+            Real<Real50Sbx>(landscape, 50, ", Gaussian and SBX");
+            Real<Real50SbxPolynomial>(landscape, 50, ", polynomial and SBX");
         }
     }
 

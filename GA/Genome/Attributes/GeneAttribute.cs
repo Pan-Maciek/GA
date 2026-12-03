@@ -28,7 +28,8 @@ namespace GA;
 /// </para>
 /// <para>
 /// A <c>Span&lt;T&gt;</c> gene of real or integer kind may use a sequence mutation (<see cref="InversionMutationAttribute"/>,
-/// <see cref="SwapMutationAttribute"/>, <see cref="InsertionMutationAttribute"/>, <see cref="ScrambleMutationAttribute"/>)
+/// <see cref="SwapMutationAttribute"/>, <see cref="InsertionMutationAttribute"/>, <see cref="ScrambleMutationAttribute"/>,
+/// <see cref="DisplacementMutationAttribute"/>, <see cref="OrOptMutationAttribute"/>)
 /// instead of a per-scalar one; it then counts as one mutable unit. For permutations add <see cref="PermutationAttribute"/>.
 /// </para>
 /// </summary>

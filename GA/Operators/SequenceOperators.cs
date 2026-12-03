@@ -3,7 +3,7 @@ namespace GA;
 /// <summary>
 /// Mutations that rearrange the items of a sequence: permutation genes and <c>Span&lt;T&gt;</c> genes with a sequence
 /// mutation attribute. Each is applied at most once per call, with probability <c>rate</c>, at random positions;
-/// for two or more items a swap, inversion or insertion always uses two distinct positions, so on distinct items it
+/// for two or more items every mutation but the scramble uses distinct positions, so on distinct items it
 /// changes the sequence. Items move whole (a struct item is never split) and nothing is allocated.
 /// </summary>
 /// <remarks>
@@ -53,6 +53,53 @@ public static class SequenceOperators
         {
             int r = rng.NextInt(k + 1);
             (segment[k], segment[r]) = (segment[r], segment[k]);
+        }
+    }
+
+    /// <summary>
+    /// With probability <paramref name="rate"/>, moves a random section to another place, keeping its order. Moving a
+    /// section exchanges it with the items it passes, so this picks three distinct cuts and exchanges the two sections between them.
+    /// </summary>
+    public static void Displacement<T>(Span<T> items, float rate, ref Rng rng) where T : unmanaged
+    {
+        if (items.Length < 2 || rng.NextDouble() >= rate) return;
+        (int low, int high) = DistinctPair(items.Length + 1, ref rng); // cuts lie in [0, n]
+        int cut = rng.NextInt(items.Length - 1);
+        if (cut >= low) cut++;
+        if (cut >= high) cut++;
+        if (cut < low) (cut, low) = (low, cut);
+        else if (cut > high) (cut, high) = (high, cut);
+        // Reversing each section and then both together exchanges them without extra memory.
+        items[low..cut].Reverse();
+        items[cut..high].Reverse();
+        items[low..high].Reverse();
+    }
+
+    /// <summary>
+    /// With probability <paramref name="rate"/>, moves a section of one to three items (fewer than all) to a different
+    /// place, reversed half of the time.
+    /// </summary>
+    public static void OrOpt<T>(Span<T> items, float rate, ref Rng rng) where T : unmanaged
+    {
+        if (items.Length < 2 || rng.NextDouble() >= rate) return;
+        int length = 1 + rng.NextInt(Math.Min(3, items.Length - 1));
+        int places = items.Length - length + 1;
+        int from = rng.NextInt(places), to = rng.NextInt(places - 1);
+        if (to >= from) to++; // a different place
+        bool reverse = (rng.NextUInt64() & 1) != 0;
+
+        // Reversing the section, the items it passes and then both together exchanges them without extra memory.
+        // Without the first step the section ends up reversed.
+        if (!reverse) items.Slice(from, length).Reverse();
+        if (from < to)
+        {
+            items.Slice(from + length, to - from).Reverse();
+            items.Slice(from, to - from + length).Reverse();
+        }
+        else
+        {
+            items.Slice(to, from - to).Reverse();
+            items.Slice(to, from - to + length).Reverse();
         }
     }
 

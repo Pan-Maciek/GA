@@ -4,6 +4,15 @@ namespace GA.Benchmarks;
 [Genome] public readonly ref partial struct Tour50 { [Permutation, Gene(Length = 50)] public partial Span<int> Order { get; } }
 [Genome] public readonly ref partial struct Tour100 { [Permutation, Gene(Length = 100)] public partial Span<int> Order { get; } }
 [Genome] public readonly ref partial struct Tour200 { [Permutation, Gene(Length = 200)] public partial Span<int> Order { get; } }
+[Genome] public readonly ref partial struct TourErx { [Permutation, Gene(Length = 100), EdgeRecombinationCrossover] public partial Span<int> Order { get; } }
+[Genome] public readonly ref partial struct TourPos { [Permutation, Gene(Length = 100), PositionBasedCrossover] public partial Span<int> Order { get; } }
+[Genome] public readonly ref partial struct TourAp { [Permutation, Gene(Length = 100), AlternatingPositionCrossover] public partial Span<int> Order { get; } }
+[Genome] public readonly ref partial struct TourDisplacement { [Permutation, Gene(Length = 100), DisplacementMutation] public partial Span<int> Order { get; } }
+[Genome] public readonly ref partial struct TourOrOpt { [Permutation, Gene(Length = 100), OrOptMutation] public partial Span<int> Order { get; } }
+[Genome] public readonly ref partial struct TourOrOptErx { [Permutation, Gene(Length = 100), OrOptMutation, EdgeRecombinationCrossover] public partial Span<int> Order { get; } }
+[Genome] public readonly ref partial struct TourMix { [Permutation, Gene(Length = 100), InversionMutation, OrOptMutation] public partial Span<int> Order { get; } }
+[Genome] public readonly ref partial struct TourMixErx { [Permutation, Gene(Length = 100), InversionMutation, OrOptMutation, EdgeRecombinationCrossover] public partial Span<int> Order { get; } }
+[Genome] public readonly ref partial struct TourDisplacementErx { [Permutation, Gene(Length = 100), DisplacementMutation, EdgeRecombinationCrossover] public partial Span<int> Order { get; } }
 
 /// <summary>Random cities in the unit square. <see cref="Reference"/> is a near-optimal tour length, not a proven optimum.</summary>
 [Problem]
@@ -26,6 +35,15 @@ public sealed partial class RandomTsp
     [Fitness(Goal.Minimize)] public double Length50(Tour50 tour) => Length(tour.Order);
     [Fitness(Goal.Minimize)] public double Length100(Tour100 tour) => Length(tour.Order);
     [Fitness(Goal.Minimize)] public double Length200(Tour200 tour) => Length(tour.Order);
+    [Fitness(Goal.Minimize)] public double LengthTourErx(TourErx tour) => Length(tour.Order);
+    [Fitness(Goal.Minimize)] public double LengthTourPos(TourPos tour) => Length(tour.Order);
+    [Fitness(Goal.Minimize)] public double LengthTourAp(TourAp tour) => Length(tour.Order);
+    [Fitness(Goal.Minimize)] public double LengthTourDisplacement(TourDisplacement tour) => Length(tour.Order);
+    [Fitness(Goal.Minimize)] public double LengthTourOrOpt(TourOrOpt tour) => Length(tour.Order);
+    [Fitness(Goal.Minimize)] public double LengthTourOrOptErx(TourOrOptErx tour) => Length(tour.Order);
+    [Fitness(Goal.Minimize)] public double LengthTourMix(TourMix tour) => Length(tour.Order);
+    [Fitness(Goal.Minimize)] public double LengthTourMixErx(TourMixErx tour) => Length(tour.Order);
+    [Fitness(Goal.Minimize)] public double LengthTourDisplacementErx(TourDisplacementErx tour) => Length(tour.Order);
 
     private double Length(ReadOnlySpan<int> order)
     {
@@ -98,6 +116,8 @@ public sealed partial class RandomTsp
 [Genome] public readonly ref partial struct AssignmentSwapOx { [Permutation, Gene(Length = 60), SwapMutation] public partial Span<int> Order { get; } }
 [Genome] public readonly ref partial struct AssignmentSwapPmx { [Permutation, Gene(Length = 60), SwapMutation, PartiallyMappedCrossover] public partial Span<int> Order { get; } }
 [Genome] public readonly ref partial struct AssignmentSwapCx { [Permutation, Gene(Length = 60), SwapMutation, CycleCrossover] public partial Span<int> Order { get; } }
+[Genome] public readonly ref partial struct AssignmentSwapPos { [Permutation, Gene(Length = 60), SwapMutation, PositionBasedCrossover] public partial Span<int> Order { get; } }
+[Genome] public readonly ref partial struct AssignmentSwapAp { [Permutation, Gene(Length = 60), SwapMutation, AlternatingPositionCrossover] public partial Span<int> Order { get; } }
 
 /// <summary>Random symmetric flows and locations in the unit square. <see cref="Reference"/> is near-optimal, not proven.</summary>
 [Problem]
@@ -129,6 +149,8 @@ public sealed partial class RandomAssignment
     [Fitness(Goal.Minimize)] public double CostSwapOx(AssignmentSwapOx assignment) => Cost(assignment.Order);
     [Fitness(Goal.Minimize)] public double CostSwapPmx(AssignmentSwapPmx assignment) => Cost(assignment.Order);
     [Fitness(Goal.Minimize)] public double CostSwapCx(AssignmentSwapCx assignment) => Cost(assignment.Order);
+    [Fitness(Goal.Minimize)] public double CostSwapPos(AssignmentSwapPos assignment) => Cost(assignment.Order);
+    [Fitness(Goal.Minimize)] public double CostSwapAp(AssignmentSwapAp assignment) => Cost(assignment.Order);
 
     private double Cost(ReadOnlySpan<int> order)
     {
@@ -228,6 +250,9 @@ public sealed partial class Knapsack
 
 [Genome] public readonly ref partial struct Real10 { [Gene(Length = 10), Domain(-5, 5)] public partial Span<double> X { get; } }
 [Genome] public readonly ref partial struct Real50 { [Gene(Length = 50), Domain(-5, 5)] public partial Span<double> X { get; } }
+[Genome] public readonly ref partial struct Real50Polynomial { [Gene(Length = 50), Domain(-5, 5), PolynomialMutation] public partial Span<double> X { get; } }
+[Genome] public readonly ref partial struct Real50Sbx { [Gene(Length = 50), Domain(-5, 5), SbxCrossover] public partial Span<double> X { get; } }
+[Genome] public readonly ref partial struct Real50SbxPolynomial { [Gene(Length = 50), Domain(-5, 5), PolynomialMutation, SbxCrossover] public partial Span<double> X { get; } }
 
 public enum Landscape { Rastrigin, Rosenbrock, Ackley, Griewank }
 
@@ -250,6 +275,9 @@ public sealed partial class RealFunction
 
     [Fitness(Goal.Minimize)] public double Value10(Real10 genome) => Value(genome.X);
     [Fitness(Goal.Minimize)] public double Value50(Real50 genome) => Value(genome.X);
+    [Fitness(Goal.Minimize)] public double Value50Polynomial(Real50Polynomial genome) => Value(genome.X);
+    [Fitness(Goal.Minimize)] public double Value50Sbx(Real50Sbx genome) => Value(genome.X);
+    [Fitness(Goal.Minimize)] public double Value50SbxPolynomial(Real50SbxPolynomial genome) => Value(genome.X);
 
     private double Value(ReadOnlySpan<double> x)
     {

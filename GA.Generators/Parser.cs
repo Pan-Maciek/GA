@@ -58,6 +58,7 @@ internal static class Parser
     private static readonly Dictionary<string, (OpKind Kind, bool IsMutation, double DefaultParameter)> Operators = new()
     {
         ["GA.GaussianMutationAttribute"] = (OpKind.Gaussian, true, DefaultSigma),
+        ["GA.PolynomialMutationAttribute"] = (OpKind.Polynomial, true, 20),
         ["GA.RandomResetMutationAttribute"] = (OpKind.RandomReset, true, 0),
         ["GA.CreepMutationAttribute"] = (OpKind.Creep, true, 1),
         ["GA.MutationAttribute`1"] = (OpKind.CustomMutation, true, 0),
@@ -65,6 +66,8 @@ internal static class Parser
         ["GA.SwapMutationAttribute"] = (OpKind.Swap, true, 0),
         ["GA.InsertionMutationAttribute"] = (OpKind.Insertion, true, 0),
         ["GA.ScrambleMutationAttribute"] = (OpKind.Scramble, true, 0),
+        ["GA.DisplacementMutationAttribute"] = (OpKind.Displacement, true, 0),
+        ["GA.OrOptMutationAttribute"] = (OpKind.OrOpt, true, 0),
         ["GA.UniformCrossoverAttribute"] = (OpKind.Uniform, false, 0),
         ["GA.SinglePointCrossoverAttribute"] = (OpKind.SinglePoint, false, 0),
         ["GA.TwoPointCrossoverAttribute"] = (OpKind.TwoPoint, false, 0),
@@ -75,17 +78,22 @@ internal static class Parser
         ["GA.OrderCrossoverAttribute"] = (OpKind.OrderX, false, 0),
         ["GA.PartiallyMappedCrossoverAttribute"] = (OpKind.Pmx, false, 0),
         ["GA.CycleCrossoverAttribute"] = (OpKind.CycleX, false, 0),
+        ["GA.PositionBasedCrossoverAttribute"] = (OpKind.PositionX, false, 0),
+        ["GA.AlternatingPositionCrossoverAttribute"] = (OpKind.AlternatingX, false, 0),
+        ["GA.EdgeRecombinationCrossoverAttribute"] = (OpKind.EdgeX, false, 0),
     };
 
     /// <summary>Per gene kind: the operators it accepts, and its default mutation and crossover.</summary>
     private static readonly Dictionary<GeneKind, (HashSet<OpKind> Allowed, OpModel Mutation, OpModel Crossover)> KindOperators = new()
     {
         [GeneKind.Real] = (
-            [OpKind.Gaussian, OpKind.RandomReset, OpKind.CustomMutation, OpKind.Inversion, OpKind.Swap, OpKind.Insertion, OpKind.Scramble,
+            [OpKind.Gaussian, OpKind.Polynomial, OpKind.RandomReset, OpKind.CustomMutation,
+             OpKind.Inversion, OpKind.Swap, OpKind.Insertion, OpKind.Scramble, OpKind.Displacement, OpKind.OrOpt,
              OpKind.Uniform, OpKind.SinglePoint, OpKind.TwoPoint, OpKind.Arithmetic, OpKind.Blend, OpKind.Sbx, OpKind.CustomCrossover],
             new(OpKind.Gaussian, DefaultSigma, null, true), new(OpKind.Blend, DefaultAlpha, null, true)),
         [GeneKind.Integer] = (
-            [OpKind.RandomReset, OpKind.Creep, OpKind.CustomMutation, OpKind.Inversion, OpKind.Swap, OpKind.Insertion, OpKind.Scramble,
+            [OpKind.RandomReset, OpKind.Creep, OpKind.CustomMutation,
+             OpKind.Inversion, OpKind.Swap, OpKind.Insertion, OpKind.Scramble, OpKind.Displacement, OpKind.OrOpt,
              OpKind.Uniform, OpKind.SinglePoint, OpKind.TwoPoint, OpKind.Arithmetic, OpKind.CustomCrossover],
             new(OpKind.RandomReset, 0, null, true), new(OpKind.Uniform, 0, null, true)),
         [GeneKind.Binary] = (
@@ -101,7 +109,8 @@ internal static class Parser
             [OpKind.RandomReset, OpKind.Uniform, OpKind.SinglePoint, OpKind.TwoPoint],
             new(OpKind.RandomReset, 0, null, true), new(OpKind.Uniform, 0, null, true)),
         [GeneKind.Permutation] = (
-            [OpKind.Inversion, OpKind.Swap, OpKind.Insertion, OpKind.Scramble, OpKind.OrderX, OpKind.Pmx, OpKind.CycleX],
+            [OpKind.Inversion, OpKind.Swap, OpKind.Insertion, OpKind.Scramble, OpKind.Displacement, OpKind.OrOpt,
+             OpKind.OrderX, OpKind.Pmx, OpKind.CycleX, OpKind.PositionX, OpKind.AlternatingX, OpKind.EdgeX],
             new(OpKind.Inversion, 0, null, true), new(OpKind.OrderX, 0, null, true)),
     };
 
@@ -1577,18 +1586,19 @@ internal static class Parser
     {
         var rules = KindOperators[kind];
         OpModel? result = null;
+        var mix = new List<OpModel>(); // the sequence mutations, which can be combined
         foreach (var attr in attributes)
         {
             if (!Operators.TryGetValue(FullName(attr.AttributeClass) ?? "", out var op) || op.IsMutation != mutation) continue;
 
-            if (result is not null)
+            if (result is not null && !(result.IsSequenceMutation && OpModel.IsSequence(op.Kind)))
             {
                 Report(diagnostics, Diagnostics.MultipleOperators, location, name, mutation ? "mutation" : "crossover");
                 continue;
             }
 
             // Sequence mutations rearrange the items of a Span gene; a single-value or ref gene has nothing to rearrange.
-            bool noSequence = op.Kind is OpKind.Inversion or OpKind.Swap or OpKind.Insertion or OpKind.Scramble && shape != GeneShape.Span;
+            bool noSequence = OpModel.IsSequence(op.Kind) && shape != GeneShape.Span;
             if (!rules.Allowed.Contains(op.Kind) || noSequence)
             {
                 string label = !noSequence ? kind.Label() : shape == GeneShape.Value ? $"single-value {kind.Label()}" : $"ref {kind.Label()}";
@@ -1632,7 +1642,7 @@ internal static class Parser
             {
                 OpKind.Gaussian => (parameter > 0, "a finite value > 0"),
                 OpKind.Creep => (parameter >= 1, "a whole number >= 1"),
-                OpKind.Blend or OpKind.Sbx => (parameter >= 0, "a finite value >= 0"),
+                OpKind.Blend or OpKind.Sbx or OpKind.Polynomial => (parameter >= 0, "a finite value >= 0"),
                 _ => (true, "finite"),
             };
             if (!valid || !representable)
@@ -1644,10 +1654,23 @@ internal static class Parser
             }
 
             bool perScalar = false;
+            double weight = 1;
             foreach (var named in attr.NamedArguments)
+            {
                 if (named.Key == "PerScalar" && TryGet(named.Value, out bool ps)) perScalar = ps;
-            result = new OpModel(op.Kind, parameter, custom, PerScalar: perScalar);
+                if (named.Key == "Weight" && TryGetDouble(named.Value) is { } w) weight = w;
+            }
+            if (!IsFinite(weight) || weight <= 0)
+            {
+                Report(diagnostics, Diagnostics.InvalidGeneShape, location, name,
+                    $"invalid Weight {Format(weight)} for operator '{attr.AttributeClass!.Name}'; it must be a finite value > 0");
+                continue;
+            }
+            var model = new OpModel(op.Kind, parameter, custom, PerScalar: perScalar, Weight: weight);
+            if (model.IsSequenceMutation) mix.Add(model);
+            result ??= model;
         }
+        if (mix.Count > 1) result = result! with { Mix = mix };
 
         return result ?? (mutation ? rules.Mutation : rules.Crossover);
     }

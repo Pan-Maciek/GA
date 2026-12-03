@@ -19,7 +19,10 @@ public class PermutationGeneratorTests
         { "GA044", Genome("[Permutation, Gene(Length = 3), Domain(0, 2)] public partial Span<int> X { get; }") },
         { "GA004", Genome("[Permutation, Gene(Length = 3)] public Span<int> X => default;") },
         { "GA042", Genome("[Permutation, Gene(Length = 3, MutationRateFactor = -1)] public partial Span<int> X { get; }") },
-        { "GA011", Genome("[Permutation, Gene(Length = 3), SwapMutation, InversionMutation] public partial Span<int> X { get; }") },
+        { "GA011", Genome("[Permutation, Gene(Length = 3), SwapMutation, GaussianMutation] public partial Span<int> X { get; }") },
+        { "GA006", Genome("[Permutation, Gene(Length = 3), SwapMutation(Weight = 0), InversionMutation] public partial Span<int> X { get; }") },
+        { "GA006", Genome("[Permutation, Gene(Length = 3), SwapMutation, InversionMutation(Weight = double.NaN)] public partial Span<int> X { get; }") },
+        { "GA006", Genome("[Permutation, Gene(Length = 3), SwapMutation(Weight = double.PositiveInfinity)] public partial Span<int> X { get; }") },
         { "GA011", Genome("[Permutation, Gene(Length = 3), OrderCrossover, CycleCrossover] public partial Span<int> X { get; }") },
 
         // GA012: the other operators do not apply to permutation genes
@@ -41,6 +44,14 @@ public class PermutationGeneratorTests
         { "GA012", Genome("[Gene, CycleCrossover] public partial ref float X { get; }") },
         { "GA012", Genome("[Binary, Gene, OrderCrossover] public partial float X { get; set; }") },
         { "GA012", Genome("[Gene, CycleCrossover] public partial E X { get; set; }") },
+        { "GA012", Genome("[Gene(Length = 3), PositionBasedCrossover] public partial Span<float> X { get; }") },
+        { "GA012", Genome("[Gene(Length = 3), AlternatingPositionCrossover] public partial Span<float> X { get; }") },
+        { "GA012", Genome("[Gene(Length = 3), EdgeRecombinationCrossover] public partial Span<float> X { get; }") },
+        { "GA012", Genome("[Gene, DisplacementMutation] public partial ref float X { get; }") },
+        { "GA012", Genome("[Gene, OrOptMutation] public partial ref float X { get; }") },
+        { "GA012", Genome("[Permutation, Gene(Length = 3), PolynomialMutation] public partial Span<int> X { get; }") },
+        { "GA012", Genome("[Gene(Length = 3), Domain(0, 5), PolynomialMutation] public partial Span<int> X { get; }") },
+        { "GA006", Genome("[Gene, PolynomialMutation(-1)] public partial ref float X { get; }") },
 
         // GA012: sequence mutations need a Span gene of real or integer kind
         { "GA012", Genome("[Gene, InversionMutation] public partial ref float X { get; }") },
@@ -51,7 +62,9 @@ public class PermutationGeneratorTests
         { "GA012", Genome("[Binary, Gene, Domain(0, 5), SwapMutation] public partial int X { get; set; }") },
         { "GA012", Genome("[Gene, InsertionMutation] public partial E X { get; set; }") },
         { "GA012", Genome("[Gene, ScrambleMutation] public partial E X { get; set; }") },
-        { "GA011", Genome("[Gene(Length = 3), SwapMutation, InversionMutation] public partial Span<float> X { get; }") },
+        { "GA011", Genome("[Gene(Length = 3), SwapMutation, GaussianMutation] public partial Span<float> X { get; }") },
+        { "GA011", Genome("[Gene(Length = 3), GaussianMutation, SwapMutation] public partial Span<float> X { get; }") },
+        { "GA012", Genome("[Gene, SwapMutation, InversionMutation] public partial ref float X { get; }") },
     };
 
     [Theory]
@@ -109,6 +122,57 @@ public class PermutationGeneratorTests
         Assert.Contains("global::GA.SequenceOperators.Inversion<float>(", g);
         Assert.Contains("global::GA.SequenceOperators.Insertion<global::Pt>(genome.__Span<global::Pt>(144, 5), ", g);
         Assert.Contains("global::GA.SequenceOperators.Scramble<double>(", g);
+    }
+
+    [Fact]
+    public void Newer_operators_compile_to_their_calls()
+    {
+        var result = GeneratorTests.Run("""
+            public record struct Pt(float X, float Y);
+            [Genome]
+            public readonly ref partial struct G
+            {
+                [Permutation, Gene(Length = 5), PositionBasedCrossover, DisplacementMutation] public partial Span<int> A { get; }
+                [Permutation, Gene(Length = 5), AlternatingPositionCrossover, OrOptMutation] public partial Span<int> B { get; }
+                [Permutation, Gene(Length = 5), EdgeRecombinationCrossover] public partial Span<int> C { get; }
+                [Gene(Length = 5), Domain(-1, 1), DisplacementMutation] public partial Span<Pt> D { get; }
+                [Gene(Length = 5), Domain(-1, 1), PolynomialMutation, SbxCrossover] public partial Span<double> E { get; }
+                [Gene(Length = 50), Domain(-1, 1), PolynomialMutation(5)] public partial Span<float> F { get; }
+            }
+            """);
+        Assert.Empty(result.GeneratorDiagnostics);
+        Assert.Empty(result.CompilationErrors);
+        string g = result.Sources.Single();
+        Assert.Contains("global::GA.PermutationOperators.PositionBasedCrossover(", g);
+        Assert.Contains("global::GA.PermutationOperators.AlternatingPositionCrossover(", g);
+        Assert.Contains("global::GA.PermutationOperators.EdgeRecombinationCrossover(", g);
+        Assert.Contains("global::GA.SequenceOperators.Displacement<int>(", g);
+        Assert.Contains("global::GA.SequenceOperators.OrOpt<int>(", g);
+        Assert.Contains("global::GA.SequenceOperators.Displacement<global::Pt>(", g);
+        Assert.Contains("global::GA.RealOperators.Polynomial<double>(", g);
+        Assert.Contains("global::GA.RealOperators.Polynomial<float>(", g);
+    }
+
+    [Fact]
+    public void Several_sequence_mutations_become_branches_by_weight()
+    {
+        var result = GeneratorTests.Run("""
+            [Genome]
+            public readonly ref partial struct G
+            {
+                [Permutation, Gene(Length = 5), InversionMutation, OrOptMutation(Weight = 2), SwapMutation] public partial Span<int> A { get; }
+                [Gene(Length = 5, MutationRateFactor = 0.5), Domain(-1, 1), InsertionMutation(Weight = 1e308), DisplacementMutation(Weight = 1e308)] public partial Span<float> B { get; }
+                [Permutation, Gene(Length = 5), SwapMutation(Weight = 3)] public partial Span<int> C { get; }
+            }
+            """);
+        Assert.Empty(result.GeneratorDiagnostics);
+        Assert.Empty(result.CompilationErrors);
+        string g = result.Sources.Single();
+        Assert.Matches(@"if \(rng\.NextDouble\(\) < rate\) \{ double pick = rng\.NextDouble\(\); if \(pick < 0\.25d?\) global::GA\.SequenceOperators\.Inversion<int>\(.*, 1f, ref rng\); else if \(pick < 0\.75d?\) global::GA\.SequenceOperators\.OrOpt<int>\(.*, 1f, ref rng\); else global::GA\.SequenceOperators\.Swap<int>\(.*, 1f, ref rng\); \}", g);
+        Assert.Matches(@"if \(pick < 0\.5d?\) global::GA\.SequenceOperators\.Insertion<float>", g);
+        Assert.Contains("one of: inversion (25%), Or-opt (50%), swap (25%)", g);
+        Assert.Matches(@"SequenceOperators\.Swap<int>\(.*, rate, ref rng\);", g); // a single mutation is called as before
+        Assert.Contains("U = 3 mutable units", g);
     }
 
     [Fact]

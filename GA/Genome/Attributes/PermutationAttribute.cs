@@ -8,9 +8,12 @@ namespace GA;
 /// <c>ReadOnlySpan&lt;int&gt;</c>) is the only one allowed (GA044).
 /// <para>
 /// Initialised with a random permutation (Fisher-Yates). The crossovers are <see cref="OrderCrossoverAttribute"/>
-/// (default), <see cref="PartiallyMappedCrossoverAttribute"/> and <see cref="CycleCrossoverAttribute"/>; the mutations
+/// (default), <see cref="PartiallyMappedCrossoverAttribute"/>, <see cref="CycleCrossoverAttribute"/>,
+/// <see cref="PositionBasedCrossoverAttribute"/>, <see cref="AlternatingPositionCrossoverAttribute"/> and
+/// <see cref="EdgeRecombinationCrossoverAttribute"/>; the mutations
 /// <see cref="InversionMutationAttribute"/> (default), <see cref="SwapMutationAttribute"/>,
-/// <see cref="InsertionMutationAttribute"/> and <see cref="ScrambleMutationAttribute"/>. All of them keep the gene a
+/// <see cref="InsertionMutationAttribute"/>, <see cref="DisplacementMutationAttribute"/>,
+/// <see cref="OrOptMutationAttribute"/> and <see cref="ScrambleMutationAttribute"/>. All of them keep the gene a
 /// permutation, so every child is valid without repair. Do not write duplicates or out-of-range values through the span.
 /// </para>
 /// <para>

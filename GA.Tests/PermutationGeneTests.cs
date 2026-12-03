@@ -225,6 +225,10 @@ public class PermutationGeneTests
                 PermutationOperators.OrderCrossover(a, b, c, ref rng); Assert.True(IsPermutation(c));
                 PermutationOperators.PartiallyMappedCrossover(a, b, c, ref rng); Assert.True(IsPermutation(c));
                 PermutationOperators.CycleCrossover(a, b, c, ref rng); Assert.True(IsPermutation(c));
+                PermutationOperators.PositionBasedCrossover(a, b, c, ref rng); Assert.True(IsPermutation(c));
+                PermutationOperators.AlternatingPositionCrossover(a, b, c, ref rng); Assert.True(IsPermutation(c));
+                PermutationOperators.EdgeRecombinationCrossover(a, b, c, ref rng); Assert.True(IsPermutation(c));
+                SequenceOperators.Displacement<int>(c, 1f, ref rng); Assert.True(IsPermutation(c));
                 SequenceOperators.Inversion<int>(c, 1f, ref rng); Assert.True(IsPermutation(c));
                 SequenceOperators.Swap<int>(c, 1f, ref rng); Assert.True(IsPermutation(c));
                 SequenceOperators.Insertion<int>(c, 1f, ref rng); Assert.True(IsPermutation(c));
@@ -505,7 +509,7 @@ public class PermutationGeneTests
             if (t % 3 == 0) a = Shuffled(n, ref rng);                                                  // only one corrupt parent
             else if (t % 3 == 1) b = Shuffled(n, ref rng);
 
-            for (int op = 0; op < 3; op++)
+            for (int op = 0; op < 6; op++)
             {
                 // A sentinel after the child catches writes past its end (the guard bytes of the array are not visible).
                 var buffer = new int[n + 1]; buffer[n] = int.MinValue;
@@ -517,7 +521,10 @@ public class PermutationGeneTests
                     {
                         case 0: PermutationOperators.OrderCrossover(a, b, child, ref rng); break;
                         case 1: PermutationOperators.PartiallyMappedCrossover(a, b, child, ref rng); break;
-                        default: PermutationOperators.CycleCrossover(a, b, child, ref rng); break;
+                        case 2: PermutationOperators.CycleCrossover(a, b, child, ref rng); break;
+                        case 3: PermutationOperators.PositionBasedCrossover(a, b, child, ref rng); break;
+                        case 4: PermutationOperators.AlternatingPositionCrossover(a, b, child, ref rng); break;
+                        default: PermutationOperators.EdgeRecombinationCrossover(a, b, child, ref rng); break;
                     }
                 }
                 catch (Exception e) when (e is IndexOutOfRangeException or InvalidOperationException)

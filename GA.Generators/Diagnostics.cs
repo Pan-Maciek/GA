@@ -61,7 +61,7 @@ internal static class Diagnostics
 
     public static readonly DiagnosticDescriptor MultipleOperators = Error(
         "GA011", "Multiple operators of the same kind",
-        "Gene '{0}' declares more than one {1} operator");
+        "Gene '{0}' declares more than one {1} operator; only sequence mutations (inversion, swap, insertion, displacement, Or-opt, scramble) can be combined");
 
     public static readonly DiagnosticDescriptor OperatorNotApplicable = Error(
         "GA012", "Operator not applicable",

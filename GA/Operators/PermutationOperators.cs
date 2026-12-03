@@ -65,6 +65,104 @@ public static class PermutationOperators
         CycleCrossover(a, b, child, startWithA);
     }
 
+    /// <summary>
+    /// Position-based crossover (POS): each position keeps the value of <paramref name="a"/> with probability 1/2; the
+    /// remaining values fill the other positions from left to right in the order of <paramref name="b"/>. The same
+    /// distribution of children as order-based crossover (OX2).
+    /// </summary>
+    [SkipLocalsInit] // Scratch clears what it hands out; zeroing the whole stack buffer first is wasted work
+    public static void PositionBasedCrossover(ReadOnlySpan<int> a, ReadOnlySpan<int> b, Span<int> child, ref Rng rng)
+    {
+        int n = Check(a, b, child);
+        using var scratch = new Scratch(n <= StackLimit ? stackalloc int[2 * StackLimit] : default, 2 * n);
+        Span<int> result = scratch.Span[..n], used = scratch.Span[n..]; // used[v] != 0: v is placed already
+
+        ulong bits = 0;
+        for (int i = 0; i < n; i++, bits >>= 1)
+        {
+            if ((i & 63) == 0) bits = rng.NextUInt64();
+            if ((bits & 1) == 0)
+            {
+                result[i] = -1;
+                continue;
+            }
+            int v = a[i];
+            result[i] = v;
+            used[v] = 1; // an out-of-range value throws here, before anything was written to child
+        }
+
+        int read = 0;
+        for (int i = 0; i < n; i++)
+        {
+            if (result[i] != -1) continue;
+            while (read < n && used[b[read]] != 0) read++;
+            if (read == n) throw Corrupt();
+            used[result[i] = b[read++]] = 1;
+        }
+        result.CopyTo(child);
+    }
+
+    /// <summary>
+    /// Alternating-position crossover (AP): reads the values of the parents in turn, starting with a random parent, and
+    /// appends each one the child does not have yet.
+    /// </summary>
+    public static void AlternatingPositionCrossover(ReadOnlySpan<int> a, ReadOnlySpan<int> b, Span<int> child, ref Rng rng)
+    {
+        Check(a, b, child);
+        if ((rng.NextUInt64() & 1) == 0) AlternatingPositionCrossover(a, b, child);
+        else AlternatingPositionCrossover(b, a, child);
+    }
+
+    /// <summary>
+    /// Edge recombination crossover (ERX) for closed tours. Starts at a[0] and goes on to an unvisited neighbour of the
+    /// current value: one that is its neighbour in both parents if there is one, else the one with the fewest unvisited
+    /// neighbours itself (ties at random). Without an unvisited neighbour it continues at a random unvisited value.
+    /// Parents that are the same tour, in either direction, give <paramref name="a"/> itself.
+    /// </summary>
+    [SkipLocalsInit] // Scratch clears what it hands out; zeroing the whole stack buffer first is wasted work
+    public static void EdgeRecombinationCrossover(ReadOnlySpan<int> a, ReadOnlySpan<int> b, Span<int> child, ref Rng rng)
+    {
+        int n = Check(a, b, child);
+        if (n == 0) return;
+        using var scratch = new Scratch(n <= StackLimit ? stackalloc int[7 * StackLimit] : default, 7 * n);
+        Span<int> result = scratch.Span[..n];
+        Span<int> open = scratch.Span.Slice(n, n);      // open[..remaining]: the unvisited values
+        Span<int> place = scratch.Span.Slice(2 * n, n); // place[v]: index of v in open, -1 once visited
+        Span<int> edges = scratch.Span[(3 * n)..];      // edges[4v..]: next and previous value in a, then in b, each + 1
+        AddEdges(a, edges, 0);
+        AddEdges(b, edges, 2);
+        for (int v = 0; v < n; v++) open[v] = place[v] = v;
+
+        int current = a[0], remaining = n;
+        for (int i = 0; ; i++)
+        {
+            result[i] = current;
+            int last = open[--remaining], hole = place[current];
+            open[hole] = last;
+            place[last] = hole;
+            place[current] = -1;
+            if (remaining == 0) break;
+
+            var near = edges.Slice(4 * current, 4);
+            int next = -1, fewest = int.MaxValue, ties = 0;
+            for (int k = 0; k < 4; k++)
+            {
+                int candidate = near[k] - 1;
+                if (place[candidate] < 0) continue;
+                if (k < 2 && (near[k] == near[2] || near[k] == near[3]))
+                {
+                    next = candidate;
+                    break;
+                }
+                int count = OpenNeighbours(edges.Slice(4 * candidate, 4), place);
+                if (count < fewest) (next, fewest, ties) = (candidate, count, 1);
+                else if (count == fewest && rng.NextInt(++ties) == 0) next = candidate;
+            }
+            current = next >= 0 ? next : open[rng.NextInt(remaining)];
+        }
+        result.CopyTo(child);
+    }
+
     // ---- the algorithms, with the random choices (cuts, first parent) made by the caller -----------------
 
     /// <summary>OX1 with the section [p, q) of <paramref name="a"/> kept.</summary>
@@ -160,12 +258,53 @@ public static class PermutationOperators
         result.CopyTo(child);
     }
 
+    /// <summary>AP, taking the first value from <paramref name="a"/>.</summary>
+    [SkipLocalsInit] // Scratch clears what it hands out; zeroing the whole stack buffer first is wasted work
+    internal static void AlternatingPositionCrossover(ReadOnlySpan<int> a, ReadOnlySpan<int> b, Span<int> child)
+    {
+        int n = Check(a, b, child);
+        using var scratch = new Scratch(n <= StackLimit ? stackalloc int[2 * StackLimit] : default, 2 * n);
+        Span<int> result = scratch.Span[..n], used = scratch.Span[n..]; // used[v] != 0: v is placed already
+        int filled = 0;
+        for (int i = 0; i < n && filled < n; i++)
+        {
+            int v = a[i];
+            if (used[v] == 0) { used[v] = 1; result[filled++] = v; }
+            v = b[i];
+            if (used[v] == 0) { used[v] = 1; result[filled++] = v; }
+        }
+        if (filled != n) throw Corrupt();
+        result.CopyTo(child);
+    }
+
     // ---- helpers -----------------------------------------------------------------------------------------
 
     private static (int P, int Q) Cuts(int n, ref Rng rng)
     {
         int p = rng.NextInt(n + 1), q = rng.NextInt(n + 1);
         return p <= q ? (p, q) : (q, p);
+    }
+
+    /// <summary>Stores both neighbours of every value (+ 1) at <paramref name="offset"/> of its four slots; rejects anything but a permutation.</summary>
+    private static void AddEdges(ReadOnlySpan<int> tour, Span<int> edges, int offset)
+    {
+        int n = tour.Length;
+        for (int i = 0; i < n; i++)
+        {
+            int v = tour[i];
+            if ((uint)v >= (uint)n || edges[4 * v + offset] != 0) throw Corrupt();
+            edges[4 * v + offset] = tour[i + 1 == n ? 0 : i + 1] + 1;
+            edges[4 * v + offset + 1] = tour[i == 0 ? n - 1 : i - 1] + 1;
+        }
+    }
+
+    /// <summary>Number of distinct unvisited values among the four neighbours.</summary>
+    private static int OpenNeighbours(ReadOnlySpan<int> near, ReadOnlySpan<int> place)
+    {
+        int count = 0;
+        for (int k = 0; k < 4; k++)
+            if (place[near[k] - 1] >= 0 && !near[..k].Contains(near[k])) count++;
+        return count;
     }
 
     private static int Check(ReadOnlySpan<int> a, ReadOnlySpan<int> b, Span<int> child)

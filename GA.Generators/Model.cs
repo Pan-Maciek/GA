@@ -22,16 +22,27 @@ internal enum GeneShape { Span, Ref, RefReadOnly, Value, BitSet }
 internal enum OpKind
 {
     // mutation
-    Gaussian, RandomReset, Creep, BitFlip, CustomMutation,
+    Gaussian, Polynomial, RandomReset, Creep, BitFlip, CustomMutation,
     // sequence mutations: permutation genes, and Span genes of real and integer kind
-    Inversion, Swap, Insertion, Scramble,
+    Inversion, Swap, Insertion, Scramble, Displacement, OrOpt,
     // crossover
     Uniform, SinglePoint, TwoPoint, Arithmetic, Blend, Sbx, CustomCrossover,
     // permutation crossovers
-    OrderX, Pmx, CycleX,
+    OrderX, Pmx, CycleX, PositionX, AlternatingX, EdgeX,
 }
 
-internal sealed record OpModel(OpKind Kind, double Parameter, string? CustomType, bool IsDefault = false, bool PerScalar = false);
+/// <param name="Weight">Sequence mutations: relative probability of being picked from a mix.</param>
+/// <param name="Mix">All sequence mutations of a gene that has several (this is the first one); empty otherwise.</param>
+internal sealed record OpModel(
+    OpKind Kind, double Parameter, string? CustomType, bool IsDefault = false, bool PerScalar = false,
+    double Weight = 1, EquatableArray<OpModel> Mix = default)
+{
+    /// <summary>Rearranges the items of a gene, at most once per gene and child.</summary>
+    public bool IsSequenceMutation => IsSequence(Kind);
+
+    public static bool IsSequence(OpKind kind) =>
+        kind is OpKind.Inversion or OpKind.Swap or OpKind.Insertion or OpKind.Scramble or OpKind.Displacement or OpKind.OrOpt;
+}
 
 /// <summary>
 /// The accessors of a partial property definition, mirrored by the generated implementation (partial
@@ -77,7 +88,7 @@ internal sealed record GeneModel(
     public bool ResetsItems => RandomMethod is not null && Mutation.Kind == OpKind.RandomReset;
 
     /// <summary>The gene is mutated by rearranging its items, once per gene: a permutation gene or a Span gene with a sequence mutation.</summary>
-    public bool IsSequenceMutated => Mutation.Kind is OpKind.Inversion or OpKind.Swap or OpKind.Insertion or OpKind.Scramble;
+    public bool IsSequenceMutated => Mutation.IsSequenceMutation;
 }
 
 /// <summary>

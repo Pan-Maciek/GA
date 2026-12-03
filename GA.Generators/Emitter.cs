@@ -936,13 +936,23 @@ internal static class Emitter
 
     private static string MutationText(Placed p, bool brief)
     {
-        var op = p.Gene.Mutation;
+        var mix = p.Gene.Mutation.Mix.AsArray();
+        if (mix.Length == 0) return MutationText(p, p.Gene.Mutation, brief);
+        double largest = mix.Max(m => m.Weight), sum = mix.Sum(m => m.Weight / largest);
+        return "one of: " + string.Join(brief ? ", " : "; ", mix.Select(m => $"{MutationText(p, m, brief)} ({Number(Math.Round(100 * (m.Weight / largest) / sum, 1))}%)"));
+    }
+
+    private static string MutationText(Placed p, OpModel op, bool brief)
+    {
         double range = p.Gene.Domain.Max - p.Gene.Domain.Min;
         return op.Kind switch
         {
             OpKind.Gaussian => brief
                 ? $"Gaussian σ = {Number(op.Parameter * range)}"
                 : $"Gaussian: x += N(0, σ), σ = {Number(op.Parameter)} × (max − min) = {Number(op.Parameter * range)}, clamped to the domain",
+            OpKind.Polynomial => brief
+                ? $"polynomial (η = {Number(op.Parameter)})"
+                : $"polynomial (η = {Number(op.Parameter)}): larger η keeps the value closer; the step never leaves the domain",
             OpKind.RandomReset when p.Gene.Kind is GeneKind.Enum or GeneKind.EnumSpan => brief ? "random reset" : "random reset: x = a different declared value, chosen uniformly",
             OpKind.RandomReset when p.Gene.ResetsItems => brief ? "random reset of whole items" : $"random reset: a whole new item from {ShortCall(p.Gene.RandomMethod!)}",
             OpKind.RandomReset => brief ? "random reset" : "random reset: x = uniform random value from the domain",
@@ -954,6 +964,8 @@ internal static class Emitter
             OpKind.Swap => brief ? "swap" : "swap: exchange the items at two distinct random positions",
             OpKind.Insertion => brief ? "insertion" : "insertion: move one item to another random position, shifting those in between",
             OpKind.Scramble => brief ? "scramble" : "scramble: shuffle the items between two distinct random positions (may leave them unchanged by chance)",
+            OpKind.Displacement => brief ? "displacement" : "displacement: move a random section of items to another place",
+            OpKind.OrOpt => brief ? "Or-opt" : "Or-opt: move one to three neighbouring items to another place, reversed half of the time",
             OpKind.CustomMutation => $"custom {TypeName(op.CustomType!)}.Mutate",
             _ => op.Kind.ToString(),
         };
@@ -996,6 +1008,9 @@ internal static class Emitter
             OpKind.OrderX => brief ? "order (OX1)" : "order crossover (OX1): a random section of parent A stays in place, the other values follow in the order of parent B",
             OpKind.Pmx => brief ? "PMX" : "partially mapped (PMX): a random section of parent A stays in place, other positions take parent B's value, mapped through the section's pairs on a clash",
             OpKind.CycleX => brief ? "cycle (CX)" : "cycle (CX): whole cycles of positions taken alternately from the parents, the first from a random one",
+            OpKind.PositionX => brief ? "position-based (POS)" : "position-based (POS): each position keeps parent A's value with probability 1/2, the other values follow in the order of parent B",
+            OpKind.AlternatingX => brief ? "alternating position (AP)" : "alternating position (AP): the parents' values in turn, skipping those already taken",
+            OpKind.EdgeX => brief ? "edge recombination (ERX)" : "edge recombination (ERX): a closed tour built from neighbours in the parents, those in both parents first",
             OpKind.CustomCrossover => $"custom {TypeName(op.CustomType!)}.Crossover",
             _ => op.Kind.ToString(),
         };
@@ -1318,15 +1333,35 @@ internal static class Emitter
             return ResetItems(p.ItemsOf("genome"), g.ElementType, g.RandomMethod!, rateOrSkip, g.Count / g.Length);
         return op.Kind switch
         {
-            OpKind.Inversion or OpKind.Swap or OpKind.Insertion or OpKind.Scramble =>
-                $"global::GA.SequenceOperators.{op.Kind}<{g.ElementType}>({p.ItemsOf("genome")}, {rateOrSkip}, ref rng);",
+            _ when op.Mix.Length > 0 => MixedSequenceCall(p, rateOrSkip),
+            OpKind.Inversion or OpKind.Swap or OpKind.Insertion or OpKind.Scramble or OpKind.Displacement or OpKind.OrOpt => SequenceCall(p, op, rateOrSkip),
             OpKind.BitFlip => $"global::GA.BitOperators.Flip(genome.__bits, {p.Offset}, {g.Count}, {rateOrSkip}, ref rng);",
             OpKind.Gaussian => $"global::GA.RealOperators.Gaussian<{t}>({span}, {Bounds(p.Gene)}, {Literal(op.Parameter, t)}, {rateOrSkip}, ref rng);",
+            OpKind.Polynomial => $"global::GA.RealOperators.Polynomial<{t}>({span}, {Bounds(p.Gene)}, {Literal(op.Parameter, t)}, {rateOrSkip}, ref rng);",
             OpKind.RandomReset => $"global::GA.{family}.RandomReset<{t}>({span}, {Bounds(p.Gene)}, {rateOrSkip}, ref rng);",
             OpKind.Creep => $"global::GA.IntegerOperators.Creep<{t}>({span}, {Bounds(p.Gene)}, {Long(op.Parameter)}, {rateOrSkip}, ref rng);",
             OpKind.CustomMutation => $"__Mutate<{op.CustomType}, {t}>({span}, {Bounds(p.Gene)}, {rateOrSkip}, ref rng);",
             _ => $"// unsupported mutation {op.Kind}",
         };
+    }
+
+    private static string SequenceCall(Placed p, OpModel op, string rate) =>
+        $"global::GA.SequenceOperators.{op.Kind}<{p.Gene.ElementType}>({p.ItemsOf("genome")}, {rate}, ref rng);";
+
+    /// <summary>Decides once whether the gene is mutated, then picks one of its mutations by weight and always applies it.</summary>
+    private static string MixedSequenceCall(Placed p, string rate)
+    {
+        var mix = p.Gene.Mutation.Mix.AsArray();
+        // Relative to the largest weight, so that the sum cannot overflow.
+        double largest = mix.Max(m => m.Weight), sum = mix.Sum(m => m.Weight / largest), upTo = 0;
+        var branches = new List<string>();
+        foreach (var op in mix.Take(mix.Length - 1))
+        {
+            upTo += op.Weight / largest / sum;
+            branches.Add($"if (pick < {Literal(upTo, "double")}) {SequenceCall(p, op, "1f")}");
+        }
+        branches.Add(SequenceCall(p, mix[mix.Length - 1], "1f"));
+        return $"if (rng.NextDouble() < {rate}) {{ double pick = rng.NextDouble(); {string.Join(" else ", branches)} }}";
     }
 
     private static string CrossoverCall(Placed p)
@@ -1343,7 +1378,15 @@ internal static class Emitter
         string spans = $"{p.ScalarsOf("a")}, {p.ScalarsOf("b")}, {p.ScalarsOf("child")}";
         if (g.Kind == GeneKind.Permutation)
         {
-            string method = op.Kind switch { OpKind.Pmx => "PartiallyMappedCrossover", OpKind.CycleX => "CycleCrossover", _ => "OrderCrossover" };
+            string method = op.Kind switch
+            {
+                OpKind.Pmx => "PartiallyMappedCrossover",
+                OpKind.CycleX => "CycleCrossover",
+                OpKind.PositionX => "PositionBasedCrossover",
+                OpKind.AlternatingX => "AlternatingPositionCrossover",
+                OpKind.EdgeX => "EdgeRecombinationCrossover",
+                _ => "OrderCrossover",
+            };
             return $"global::GA.PermutationOperators.{method}({spans}, ref rng);";
         }
         if (op.Kind is OpKind.Uniform or OpKind.SinglePoint or OpKind.TwoPoint && !g.ElementIsScalar && !op.PerScalar)
