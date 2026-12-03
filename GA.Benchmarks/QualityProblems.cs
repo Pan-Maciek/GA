@@ -94,6 +94,10 @@ public sealed partial class RandomTsp
 
 /// <summary>Quadratic assignment: facility i goes to location <c>Order[i]</c>. A permutation problem without tours or neighbours.</summary>
 [Genome] public readonly ref partial struct Assignment60 { [Permutation, Gene(Length = 60)] public partial Span<int> Order { get; } }
+[Genome] public readonly ref partial struct AssignmentInversionCx { [Permutation, Gene(Length = 60), CycleCrossover] public partial Span<int> Order { get; } }
+[Genome] public readonly ref partial struct AssignmentSwapOx { [Permutation, Gene(Length = 60), SwapMutation] public partial Span<int> Order { get; } }
+[Genome] public readonly ref partial struct AssignmentSwapPmx { [Permutation, Gene(Length = 60), SwapMutation, PartiallyMappedCrossover] public partial Span<int> Order { get; } }
+[Genome] public readonly ref partial struct AssignmentSwapCx { [Permutation, Gene(Length = 60), SwapMutation, CycleCrossover] public partial Span<int> Order { get; } }
 
 /// <summary>Random symmetric flows and locations in the unit square. <see cref="Reference"/> is near-optimal, not proven.</summary>
 [Problem]
@@ -121,6 +125,10 @@ public sealed partial class RandomAssignment
     public double Reference { get; }
 
     [Fitness(Goal.Minimize)] public double Cost(Assignment60 assignment) => Cost(assignment.Order);
+    [Fitness(Goal.Minimize)] public double CostInversionCx(AssignmentInversionCx assignment) => Cost(assignment.Order);
+    [Fitness(Goal.Minimize)] public double CostSwapOx(AssignmentSwapOx assignment) => Cost(assignment.Order);
+    [Fitness(Goal.Minimize)] public double CostSwapPmx(AssignmentSwapPmx assignment) => Cost(assignment.Order);
+    [Fitness(Goal.Minimize)] public double CostSwapCx(AssignmentSwapCx assignment) => Cost(assignment.Order);
 
     private double Cost(ReadOnlySpan<int> order)
     {

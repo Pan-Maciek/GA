@@ -30,8 +30,8 @@ public static class QualityHarness
             // The generated defaults use tournament 2 below 200 individuals.
             .. new[] { 50, 100 }.Select(p => new Config($"population {p}, tournament 2",
                 o => WithPopulation(o, p) with { Selection = Selection.Tournament(2) }))],
-        "pressure" => [new("defaults", o => o), .. new[] { 2, 3, 5 }.Select(t =>
-            new Config($"tournament {t}", o => o with { Selection = Selection.Tournament(t) }))],
+        "pressure" => [new("defaults", o => o), .. from p in new[] { 50, 100, 200 } from t in new[] { 2, 3, 5 }
+            select new Config($"population {p}, tournament {t}", o => WithPopulation(o, p) with { Selection = Selection.Tournament(t) })],
         "rates" => [new("defaults", o => o),
             .. new[] { 0.1f, 0.2f, 0.4f }.Select(m => new Config($"mutation {m}", o => o with { MutationRate = Rate.Fixed(m) })),
             .. new[] { 0.5f, 0.75f }.Select(c => new Config($"crossover {c}", o => o with { CrossoverRate = c }))],
@@ -92,8 +92,14 @@ public static class QualityHarness
         {
             var problems = new RandomAssignment[seeds];
             Parallel.For(0, seeds, new ParallelOptions { MaxDegreeOfParallelism = threads }, s => problems[s] = new RandomAssignment(s));
-            Compare<Assignment60>("assignment60", "% above the reference cost", configs, budgets, seeds, threads,
-                s => problems[s], (s, best) => 100 * (best / problems[s].Reference - 1));
+            void Assign<T>(string operators) where T : IGenome<T>, allows ref struct =>
+                Compare<T>($"assignment60, {operators}", "% above the reference cost", configs, budgets, seeds, threads,
+                    s => (IProblem<T>)(object)problems[s], (s, best) => 100 * (best / problems[s].Reference - 1));
+            Assign<Assignment60>("inversion and OX (default)");
+            Assign<AssignmentInversionCx>("inversion and CX");
+            Assign<AssignmentSwapOx>("swap and OX");
+            Assign<AssignmentSwapPmx>("swap and PMX");
+            Assign<AssignmentSwapCx>("swap and CX");
         }
 
         void Pack<TPack>(int items) where TPack : IGenome<TPack>, allows ref struct
