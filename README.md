@@ -49,7 +49,7 @@ For problems with no data, put `[Fitness]` directly on the genome and use
 | `GA.Samples` | Point spreading, Rastrigin, curve fitting, plus constraint and repair samples: backpack (all three; a greedy starting pack via `[Initialize]`), tin can (`[Constraint]` only), team split (`[Repair]` with an `Rng`), a travelling salesman problem on a circle with a known optimum (`[PermutationGene]`), and a car made of an engine and four wheels with known targets (nested genomes). Generated code lands in `obj/.../generated` |
 | `GA.Playground` | Interactive desktop samples (Avalonia): evolving images, travelling salesman, walking creatures and box cars (nested genomes), a truss bridge (constraints), smart rockets, function landscape, and a race between selection methods |
 | `GA.Tests` | Generator diagnostics, bit operators, engine determinism and correctness |
-| `GA.Benchmarks` | BenchmarkDotNet: a whole generation (`EngineBenchmarks`), and each operator, record copies and evaluation on their own (`OperatorBenchmarks`) |
+| `GA.Benchmarks` | BenchmarkDotNet: a whole generation (`EngineBenchmarks`), and each operator, record copies and evaluation on their own (`OperatorBenchmarks`). Also solution quality at fixed evaluation budgets (`QualityHarness`) |
 
 ```sh
 dotnet test
@@ -57,6 +57,7 @@ dotnet run -c Release --project GA.Samples
 dotnet run -c Release --project GA.Playground
 dotnet run -c Release --project GA.Benchmarks -- --filter '*'                      # all benchmarks
 dotnet run -c Release --project GA.Benchmarks -- --filter '*OperatorBenchmarks*'   # one class
+dotnet run -c Release --project GA.Benchmarks -- quality                           # solution quality of the defaults
 ```
 
 The benchmarks use a BenchmarkDotNet 0.16 preview, because 0.15 doesn't recognise .NET 11. A steady-state

@@ -1,0 +1,137 @@
+using System.Globalization;
+
+namespace GA.Benchmarks;
+
+/// <summary>
+/// How good the solutions are, not how fast the engine is. Budgets are fitness evaluations, so the results do not depend
+/// on the machine or its load; one run reports its best at every budget. Every configuration gets the same seeds and the
+/// same random instances, so they can be compared seed by seed.
+/// </summary>
+/// <remarks>
+/// <code>
+/// dotnet run -c Release --project GA.Benchmarks -- quality                       # generated defaults, all problems
+/// dotnet run -c Release --project GA.Benchmarks -- quality population --problem tsp --seeds 20 --evals 3000000
+/// </code>
+/// Cells: median distance from the reference in percent (Rastrigin: the median value itself), and in how many seeds the
+/// configuration beat the first one, e.g. <c>3.1 (17)</c>.
+/// </remarks>
+public static class QualityHarness
+{
+    private static readonly long[] Budgets = [10_000, 30_000, 100_000, 300_000, 1_000_000, 3_000_000, 10_000_000];
+
+    private sealed record Config(string Name, Func<GaOptions, GaOptions> Change);
+
+    private static Config[] Set(string name) => name switch
+    {
+        "defaults" => [new("defaults", o => o)],
+        "population" => [new("defaults", o => o), .. new[] { 50, 100, 200, 300, 500, 1000 }.Select(p =>
+            new Config($"population {p}", o => WithPopulation(o, p)))],
+        "pressure" => [new("defaults", o => o), .. new[] { 2, 3, 5 }.Select(t =>
+            new Config($"tournament {t}", o => o with { Selection = Selection.Tournament(t) }))],
+        "rates" => [new("defaults", o => o),
+            .. new[] { 0.1f, 0.2f, 0.4f }.Select(m => new Config($"mutation {m}", o => o with { MutationRate = Rate.Fixed(m) })),
+            .. new[] { 0.5f, 0.75f }.Select(c => new Config($"crossover {c}", o => o with { CrossoverRate = c }))],
+        "diversity" => [new("defaults", o => o),
+            new("MutateDuplicates", o => o with { MutateDuplicates = true }),
+            new("Stagnation(x1, x3, 50)", Stagnation),
+            new("both", o => Stagnation(o) with { MutateDuplicates = true }),
+            new("population 100", o => WithPopulation(o, 100)),
+            new("population 100, MutateDuplicates", o => WithPopulation(o, 100) with { MutateDuplicates = true }),
+            new("population 100, both", o => Stagnation(WithPopulation(o, 100)) with { MutateDuplicates = true })],
+        _ => throw new ArgumentException("Usage: quality [defaults|population|pressure|rates|diversity] [--problem NAME] [--seeds N] [--evals N] [--threads N]"),
+    };
+
+    /// <summary>Only the population changes; the elite stays 1% of it, as in the generated defaults. The tournament size stays.</summary>
+    private static GaOptions WithPopulation(GaOptions o, int population) => o with { PopulationSize = population, EliteCount = Math.Max(1, population / 100) };
+
+    private static GaOptions Stagnation(GaOptions o)
+    {
+        float normal = o.MutationRate!.Get(new RateContext(0, o.MaxGenerations, 0, 1));
+        return o with { MutationRate = Rate.Stagnation(normal, Math.Min(1, normal * 3), after: 50) };
+    }
+
+    public static void Run(string[] args)
+    {
+        string set = args.Length > 0 && !args[0].StartsWith("--") ? args[0] : "defaults";
+        string filter = "";
+        int seeds = 20, threads = Math.Max(1, Environment.ProcessorCount / 2);
+        long evals = 1_000_000;
+        for (int i = args.Length > 0 && !args[0].StartsWith("--") ? 1 : 0; i + 1 < args.Length; i += 2)
+        {
+            string value = args[i + 1];
+            switch (args[i])
+            {
+                case "--problem": filter = value; break;
+                case "--seeds": seeds = int.Parse(value, CultureInfo.InvariantCulture); break;
+                case "--evals": evals = long.Parse(value, CultureInfo.InvariantCulture); break;
+                case "--threads": threads = int.Parse(value, CultureInfo.InvariantCulture); break;
+                default: throw new ArgumentException($"Unknown option {args[i]}.");
+            }
+        }
+        CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+        var configs = Set(set);
+        var budgets = Budgets.Where(b => b <= evals).ToArray();
+
+        void Tsp<TTour>(int cities) where TTour : IGenome<TTour>, allows ref struct
+        {
+            if (!$"tsp{cities}".Contains(filter)) return;
+            var problems = new RandomTsp[seeds];
+            Parallel.For(0, seeds, new ParallelOptions { MaxDegreeOfParallelism = threads }, s => problems[s] = new RandomTsp(cities, s));
+            Compare<TTour>($"tsp{cities}", "% above the reference tour", configs, budgets, seeds, threads,
+                s => (IProblem<TTour>)(object)problems[s], (s, best) => 100 * (best / problems[s].Reference - 1));
+        }
+        Tsp<Tour20>(20);
+        Tsp<Tour50>(50);
+        Tsp<Tour100>(100);
+        Tsp<Tour200>(200);
+        if ("knapsack".Contains(filter))
+        {
+            var problems = Enumerable.Range(0, seeds).Select(s => new Knapsack(s)).ToArray();
+            Compare<Pack>("knapsack", "% below the optimum", configs, budgets, seeds, threads,
+                s => problems[s], (s, best) => 100 * (1 - best / problems[s].Optimum));
+        }
+        if ("rastrigin".Contains(filter))
+            Compare<Rastrigin20>("rastrigin", "value, optimum 0", configs, budgets, seeds, threads, null, (_, best) => best);
+    }
+
+    private static void Compare<TGenome>(string name, string unit, Config[] configs, long[] budgets, int seeds, int threads,
+        Func<int, IProblem<TGenome>>? problem, Func<int, double, double> gap)
+        where TGenome : IGenome<TGenome>, allows ref struct
+    {
+        var gaps = new double[configs.Length, seeds, budgets.Length];
+        Parallel.For(0, configs.Length * seeds, new ParallelOptions { MaxDegreeOfParallelism = threads }, k =>
+        {
+            int c = k / seeds, s = k % seeds;
+            GaOptions Configure(GaOptions o) => configs[c].Change(o) with { Seed = (ulong)s, Parallel = false };
+            var ga = problem is null ? Create<TGenome>(Configure) : new GeneticAlgorithm<TGenome>(problem(s), Configure);
+            int children = ga.PopulationSize - ga.Options.EliteCount;
+            long used = ga.PopulationSize;
+            for (int b = 0; b < budgets.Length; b++)
+            {
+                // Stops before the budget is exceeded, so larger populations get no extra evaluations.
+                for (; used + children <= budgets[b]; used += children) ga.Step();
+                // An infeasible best is worth nothing, whatever its fitness.
+                gaps[c, s, b] = ga.BestIsFeasible ? gap(s, ga.BestFitness) : double.PositiveInfinity;
+            }
+        });
+
+        Console.WriteLine($"\n{name}: {unit}; median of {seeds} seeds (seeds better than '{configs[0].Name}')");
+        Console.WriteLine($"{"evaluations",-34}{string.Concat(budgets.Select(b => $"{b,14:N0}"))}");
+        for (int c = 0; c < configs.Length; c++)
+        {
+            Console.Write($"{configs[c].Name,-34}");
+            for (int b = 0; b < budgets.Length; b++)
+            {
+                var sorted = Enumerable.Range(0, seeds).Select(s => gaps[c, s, b]).Order().ToArray();
+                double median = (sorted[(seeds - 1) / 2] + sorted[seeds / 2]) / 2;
+                int better = Enumerable.Range(0, seeds).Count(s => gaps[c, s, b] < gaps[0, s, b] - 1e-9);
+                Console.Write($"{(c == 0 ? $"{median:F2}" : $"{median:F2} ({better})"),14}");
+            }
+            Console.WriteLine();
+        }
+    }
+
+    private static GeneticAlgorithm<TGenome> Create<TGenome>(Func<GaOptions, GaOptions> configure)
+        where TGenome : IGenome<TGenome>, allows ref struct
+        => (GeneticAlgorithm<TGenome>)(object)GeneticAlgorithm.Create<Rastrigin20>(configure);
+}
