@@ -103,7 +103,7 @@ internal static class Emitter
         foreach (var p in placed)
         {
             w.Line();
-            EmitGeneDocs(w, p, heuristic.RateText);
+            EmitGeneDocs(w, p, heuristic.RateText, model.RandomMethod);
             EmitAccessor(w, p);
         }
         foreach (var n in nested)
@@ -192,7 +192,7 @@ internal static class Emitter
                 static void global::GA.IGenome<{{model.Name}}>.Copy({{model.Name}} source, {{model.Name}} destination) => source.CopyTo(destination);
                 """);
 
-            EmitRandomize(w, model.Name, placed, nested);
+            EmitRandomize(w, model.Name, placed, nested, model.RandomMethod);
             EmitMutate(w, model.Name, placed, nested);
             EmitCrossover(w, model.Name, placed, nested);
 
@@ -249,29 +249,57 @@ internal static class Emitter
             """);
     }
 
-    private static void EmitRandomize(CodeWriter w, string name, List<Placed> placed, List<PlacedNested> nested)
+    private static void EmitRandomize(CodeWriter w, string name, List<Placed> placed, List<PlacedNested> nested, string? randomMethod = null)
     {
         w.Block($$"""
 
-            /// <summary>Initialises every gene with uniform random values from its domain.</summary>
+            /// <summary>{{(randomMethod is null ? "Initialises every gene with uniform random values from its domain." : $"Constructs the genome with its [Random] method <c>{randomMethod}</c>.")}}</summary>
             {{Never}}
             public static void Randomize({{name}} genome, ref global::GA.Rng rng)
             """);
         w.Open();
+        if (randomMethod is not null)
+        {
+            w.Line("// Nothing is randomized before: the method writes every gene.");
+            w.Line($"genome.{randomMethod}(ref rng);");
+            w.Close();
+            return;
+        }
         foreach (var p in placed)
         {
-            w.Line(p.Gene.Kind == GeneKind.Permutation
+            w.Line(p.Gene.RandomMethod is not null ? $"// {p.Gene.Name}: {p.Where}, every item from {ShortCall(p.Gene.RandomMethod)}."
+                : p.Gene.Kind == GeneKind.Permutation
                 ? $"// {p.Gene.Name}: {p.Where}, random permutation of 0..{p.Gene.Length - 1} (Fisher-Yates)."
                 : $"// {p.Gene.Name}: {p.Where}, {(p.Gene.Kind == GeneKind.Binary ? "uniform random bits, decoded to" : "uniform in")} {Domain(p)}.");
             w.Line(RandomizeCall(p));
         }
         foreach (var n in nested)
         {
+            if (n.Nested.Struct is { RandomMethod: { } random } item)
+            {
+                w.Line($"// {n.Nested.Name}: {NestedWhere(n)}, {n.Nested.Label()}: every item from {ShortCall(random)}.");
+                w.Line($"foreach (ref {item.Type} item in {ItemsOf(n, item)}) item = {random}(ref rng);");
+                continue;
+            }
             w.Line($"// {n.Nested.Name}: {NestedWhere(n)}, {n.Nested.Label()}: its own Randomize.");
             EmitNestedCall(w, n, i => $"{n.Nested.ChildType}.Randomize({n.View("genome", i)}, ref rng);");
         }
         w.Close();
     }
+
+    /// <summary>The items of a struct gene with its own fields, as a span of the struct.</summary>
+    private static string ItemsOf(PlacedNested n, StructItemModel item) => $"genome.__Span<{item.Type}>({n.Offset}, {n.Nested.Length})";
+
+    /// <summary><c>Point.Create</c> for <c>global::Demo.Point.Create</c>.</summary>
+    private static string ShortCall(string method)
+    {
+        int dot = method.LastIndexOf('.');
+        return ShortName(method.Substring(0, dot)) + method.Substring(dot);
+    }
+
+    /// <summary>Replaces each item with probability rate × units, so as many units are mutated on average as one by one.</summary>
+    private static string ResetItems(string items, string type, string method, string rate, int units) =>
+        $"foreach (ref {type} item in {items}) if (rng.NextDouble() < {rate} * {units}) item = {method}(ref rng);";
 
     private static void EmitCrossover(CodeWriter w, string name, List<Placed> placed, List<PlacedNested> nested)
     {
@@ -369,6 +397,8 @@ internal static class Emitter
                 w.Line($"//   {"",-24}   subject to {string.Join(", ", constraints)} (Deb's feasibility rules)");
             if (model.Repairs.FirstOrDefault(r => r.GenomeType == f.GenomeType) is { } repair)
                 w.Line($"//   {"",-24}   repaired by {repair.MethodName}() before evaluation");
+            if (model.Randomizers.FirstOrDefault(r => r.GenomeType == f.GenomeType) is { } random)
+                w.Line($"//   {"",-24}   initial population created by {random.MethodName}()");
             if (model.Initializers.FirstOrDefault(r => r.GenomeType == f.GenomeType) is { } init)
                 w.Line($"//   {"",-24}   initial population seeded by {init.MethodName}()");
         }
@@ -398,6 +428,8 @@ internal static class Emitter
                 EmitRepair(w, f.GenomeType!, repair);
             if (model.Initializers.FirstOrDefault(r => r.GenomeType == f.GenomeType) is { } initialize)
                 EmitInitialize(w, f.GenomeType!, initialize);
+            if (model.Randomizers.FirstOrDefault(r => r.GenomeType == f.GenomeType) is { } randomize)
+                EmitRepair(w, f.GenomeType!, randomize, "Randomize", "of the initial population, instead of the genome's own Randomize");
         }
         foreach (var workspace in model.Workspaces) EmitWorkspace(w, workspace);
         if (model.Constraints.Length > 0 || model.Fitness.Any(f => f.ConstraintMembers.Length > 0))
@@ -547,13 +579,13 @@ internal static class Emitter
         }
     }
 
-    private static void EmitRepair(CodeWriter w, string genomeType, RepairModel r)
+    private static void EmitRepair(CodeWriter w, string genomeType, RepairModel r, string member = "Repair", string when = "before they are evaluated")
     {
         string iface = $"global::GA.IProblem<{genomeType}>";
         w.Block($$"""
 
-            /// <summary>Calls <c>{{r.MethodName}}</c> on individuals [<paramref name="start"/>, <paramref name="end"/>) before they are evaluated.</summary>
-            void {{iface}}.Repair(global::GA.PopulationStorage population, int start, int end, ulong seed, ulong stream)
+            /// <summary>Calls <c>{{r.MethodName}}</c> on individuals [<paramref name="start"/>, <paramref name="end"/>) {{when}}.</summary>
+            void {{iface}}.{{member}}(global::GA.PopulationStorage population, int start, int end, ulong seed, ulong stream)
             """);
         w.Open();
         OpenLoop(w, genomeType, r.Extra.Workspaces);
@@ -725,7 +757,7 @@ internal static class Emitter
         w.Line("// -----------------------------------------------------------------------------");
     }
 
-    private static void EmitGeneDocs(CodeWriter w, Placed p, string defaultRate)
+    private static void EmitGeneDocs(CodeWriter w, Placed p, string defaultRate, string? randomMethod)
     {
         var g = p.Gene;
         var lines = new List<(string Key, string Value)>
@@ -755,14 +787,17 @@ internal static class Emitter
             }
             if (g.Kind == GeneKind.Bool) lines.Add(("Encoding", "1 bit per flag"));
             lines.Add(("Domain", g.Kind == GeneKind.Binary || g.Count == 1 ? Domain(p) : $"{Domain(p)} for every scalar"));
-            lines.Add(("Initial", g.Kind == GeneKind.Binary ? "uniform random bits" : "uniform random in the domain"));
+            lines.Add(("Initial", g.RandomMethod is not null ? $"every item from {ShortCall(g.RandomMethod)}" : g.Kind == GeneKind.Binary ? "uniform random bits" : "uniform random in the domain"));
             if (g.IsSequenceMutated)
                 lines.Add(("Complexity", $"{g.Count} decision variables, 1 mutable unit (the gene is mutated as a whole)"));
         }
+        if (randomMethod is not null) // the genome's [Random] method constructs all genes
+            lines[lines.FindIndex(l => l.Item1 == "Initial")] = ("Initial", $"written by the genome's [Random] method {randomMethod}");
         lines.Add(("Mutation", MutationText(p, brief: false)));
         lines.Add(("", g.Kind switch
         {
             _ when g.IsSequenceMutated => $"at most once per gene, with probability = mutation rate (default {defaultRate}); moves whole items",
+            _ when g.ResetsItems => $"each item independently, with probability = mutation rate × {g.Count / g.Length} (default {defaultRate} per scalar)",
             GeneKind.Enum => $"each enum gene with probability = mutation rate (default {defaultRate})",
             GeneKind.Binary or GeneKind.Bool => "each bit independently, with probability = mutation rate",
             _ => $"each scalar independently, with probability = mutation rate (default {defaultRate})",
@@ -811,7 +846,7 @@ internal static class Emitter
             ("Gene", $"{g.Label()}, {NestedTypeText(n)}"),
             ("Storage", $"{NestedWhere(n)} of the record"),
             ("Complexity", $"{variables} decision variables, {units} mutable units (counted once per child)"),
-            ("Operators", g.Struct is not null ? "each field of an item is bred on its own:" : $"Randomize, Mutate and Crossover call {child}'s own generated ones on {(g.IsSpan ? "each child" : "the child")}, so its per-gene operators and rate factors apply"),
+            ("Operators", g.Struct is { ResetsItems: true } reset ? $"mutation replaces whole items with new ones from {ShortCall(reset.RandomMethod!)}, each with probability = mutation rate × {g.Child.Units}; the mutations below are not used, the crossovers are:" : g.Struct is not null ? "each field of an item is bred on its own:" : $"Randomize, Mutate and Crossover call {child}'s own generated ones on {(g.IsSpan ? "each child" : "the child")}, so its per-gene operators and rate factors apply"),
         };
         if (g.MutationRateFactor != 1)
             lines.Add(("", g.MutationRateFactor == 0
@@ -909,6 +944,7 @@ internal static class Emitter
                 ? $"Gaussian σ = {Number(op.Parameter * range)}"
                 : $"Gaussian: x += N(0, σ), σ = {Number(op.Parameter)} × (max − min) = {Number(op.Parameter * range)}, clamped to the domain",
             OpKind.RandomReset when p.Gene.Kind is GeneKind.Enum or GeneKind.EnumSpan => brief ? "random reset" : "random reset: x = a different declared value, chosen uniformly",
+            OpKind.RandomReset when p.Gene.ResetsItems => brief ? "random reset of whole items" : $"random reset: a whole new item from {ShortCall(p.Gene.RandomMethod!)}",
             OpKind.RandomReset => brief ? "random reset" : "random reset: x = uniform random value from the domain",
             OpKind.Creep => brief
                 ? $"creep ±{Number(op.Parameter)}"
@@ -1076,6 +1112,8 @@ internal static class Emitter
     {
         var g = p.Gene;
         string t = p.Scalar;
+        if (g.RandomMethod is not null)
+            return $"foreach (ref {g.ElementType} item in {p.ItemsOf("genome")}) item = {g.RandomMethod}(ref rng);";
         return g.Kind switch
         {
             GeneKind.Enum => $"global::GA.EnumOperators.Randomize(genome.__bits, {p.Offset}, {g.Count}, {g.EnumMembers.Length}, ref rng);",
@@ -1245,6 +1283,12 @@ internal static class Emitter
                 continue;
             }
             if (factor != 1 && !factors.Contains(factor)) factors.Add(factor);
+            if (n.Nested.Struct is { ResetsItems: true } item)
+            {
+                steps.Add(new MutationStep($"// {n.Nested.Name}: {NestedWhere(n)}, {n.Nested.Label()}: random reset of whole items{FactorSuffix(factor)}.",
+                    ResetItems(ItemsOf(n, item), item.Type, item.RandomMethod!, RateName(factors, factor), n.Nested.Child.Units), false, factor));
+                continue;
+            }
             string skip = SkipName(factors, factor);
             steps.Add(new MutationStep(comment, NestedCall(n, i => $"{n.Nested.ChildType}.Mutate({n.View("genome", i)}, {skip}, ref rng);"), true, factor));
         }
@@ -1255,7 +1299,7 @@ internal static class Emitter
     {
         var g = p.Gene;
         // Sequence mutations happen once per gene with the rate itself: nothing to skip over.
-        if (g.Kind == GeneKind.Enum || g.Mutation.Kind == OpKind.CustomMutation || g.IsSequenceMutated) return false;
+        if (g.Kind == GeneKind.Enum || g.Mutation.Kind == OpKind.CustomMutation || g.IsSequenceMutated || g.ResetsItems) return false;
         return g.Count >= BernoulliThreshold;
     }
 
@@ -1270,6 +1314,8 @@ internal static class Emitter
             return $"global::GA.EnumOperators.Reset(genome.__bits, {p.Offset}, {g.Count}, {g.EnumMembers.Length}, {rateOrSkip}, ref rng);";
         if (g.Kind == GeneKind.EnumSpan)
             return $"global::GA.EnumOperators.Reset<{g.ElementType}>({p.ItemsOf("genome")}, {MembersField(p)}, {rateOrSkip}, ref rng);";
+        if (g.ResetsItems)
+            return ResetItems(p.ItemsOf("genome"), g.ElementType, g.RandomMethod!, rateOrSkip, g.Count / g.Length);
         return op.Kind switch
         {
             OpKind.Inversion or OpKind.Swap or OpKind.Insertion or OpKind.Scramble =>

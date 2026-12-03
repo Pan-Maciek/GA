@@ -199,6 +199,10 @@ internal static class Diagnostics
         "GA053", "Invalid workspace",
         "Workspace {0}");
 
+    public static readonly DiagnosticDescriptor InvalidRandom = Error(
+        "GA055", "Invalid random method",
+        "Random method '{0}' {1}");
+
     public static readonly DiagnosticDescriptor InvalidBoolGene = Error(
         "GA048", "Invalid bool gene",
         "Bool gene '{0}': {1}");

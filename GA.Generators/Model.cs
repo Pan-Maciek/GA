@@ -67,10 +67,14 @@ internal sealed record GeneModel(
     OpModel Mutation,
     OpModel Crossover,
     EquatableArray<string> EnumMembers = default, // enum genes: the declared values (fully qualified, distinct), in index order
-    double MutationRateFactor = 1) // effective mutation rate = min(1, rate * factor); 0 = never mutated
+    double MutationRateFactor = 1, // effective mutation rate = min(1, rate * factor); 0 = never mutated
+    string? RandomMethod = null)   // the [Random] method of the item struct, fully qualified
 {
     /// <summary>Values are whole numbers: integer genes, binary-encoded ints and enum indices.</summary>
     public bool IsInteger => ValueStorage.IsInteger();
+
+    /// <summary>Random reset replaces whole items with new ones from the struct's [Random] method.</summary>
+    public bool ResetsItems => RandomMethod is not null && Mutation.Kind == OpKind.RandomReset;
 
     /// <summary>The gene is mutated by rearranging its items, once per gene: a permutation gene or a Span gene with a sequence mutation.</summary>
     public bool IsSequenceMutated => Mutation.Kind is OpKind.Inversion or OpKind.Swap or OpKind.Insertion or OpKind.Scramble;
@@ -104,7 +108,10 @@ internal sealed record NestedModel(
 /// </summary>
 /// <param name="Type">Fully qualified type of the struct.</param>
 /// <param name="Offsets">Byte offset of each field inside the struct.</param>
-internal sealed record StructItemModel(string Type, GeneShape Shape, EquatableArray<GeneModel> Fields, EquatableArray<int> Offsets);
+/// <param name="RandomMethod">The struct's [Random] method, fully qualified, or null.</param>
+/// <param name="ResetsItems">[RandomResetMutation] on the gene: whole items are replaced instead of mutating the fields.</param>
+internal sealed record StructItemModel(
+    string Type, GeneShape Shape, EquatableArray<GeneModel> Fields, EquatableArray<int> Offsets, string? RandomMethod = null, bool ResetsItems = false);
 
 /// <summary>An invalid gene: implemented as a throwing stub so its diagnostic is not buried in cascading errors.</summary>
 internal sealed record StubModel(string Name, AccessorsModel Accessors, string RefKind, string PropertyType);
@@ -156,6 +163,7 @@ internal sealed record ProblemModel(
     EquatableArray<ConstraintModel> Constraints,
     EquatableArray<RepairModel> Repairs,
     EquatableArray<InitializeModel> Initializers,
+    EquatableArray<RepairModel> Randomizers, // [Random] methods; they look like repair methods
     EquatableArray<WorkspaceModel> Workspaces, // the ones that are used
     EquatableArray<DiagnosticInfo> Diagnostics);
 
@@ -175,7 +183,8 @@ internal sealed record GenomeModel(
     FitnessModel? Fitness,
     OptionsModel? Options,
     EquatableArray<DiagnosticInfo> Diagnostics,
-    EquatableArray<NestedModel> Nested = default); // nested genomes: their blocks follow the own genes in a record
+    EquatableArray<NestedModel> Nested = default, // nested genomes: their blocks follow the own genes in a record
+    string? RandomMethod = null);                 // the genome's own [Random] method
 
 internal sealed record LocationInfo(string FilePath, TextSpan Span, LinePositionSpan LineSpan)
 {

@@ -56,6 +56,20 @@ public interface IProblem<TGenome>
     void Repair(PopulationStorage population, int start, int end, ulong seed, ulong stream) { }
 
     /// <summary>
+    /// Creates individuals [<paramref name="start"/>, <paramref name="end"/>) of the initial population, before
+    /// <see cref="Initialize"/>. Individual <c>i</c> uses <c>new Rng(seed, stream, i)</c>. Calls <see cref="IGenome{TSelf}.Randomize"/>;
+    /// generated problems with a <see cref="RandomAttribute"/> method call that instead.
+    /// </summary>
+    void Randomize(PopulationStorage population, int start, int end, ulong seed, ulong stream)
+    {
+        for (int i = start; i < end; i++)
+        {
+            var rng = new Rng(seed, stream, (ulong)i);
+            TGenome.Randomize(population.View<TGenome>(i), ref rng);
+        }
+    }
+
+    /// <summary>
     /// Seeds individuals [<paramref name="start"/>, <paramref name="end"/>) of the initial population after they were
     /// randomized and before they are repaired. Individual <c>i</c> uses <c>new Rng(seed, stream, i)</c>.
     /// Generated problems call their <see cref="InitializeAttribute"/> method.

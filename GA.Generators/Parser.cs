@@ -29,6 +29,8 @@ internal static class Parser
     private const string RepairAttribute = "GA.RepairAttribute";
     private const string InitializeAttribute = "GA.InitializeAttribute";
     private const string EvaluateAttribute = "GA.EvaluateAttribute";
+    private const string RandomAttribute = "GA.RandomAttribute";
+    private const string RandomResetAttribute = "GA.RandomResetMutationAttribute";
     private const string WorkspaceAttribute = "GA.WorkspaceAttribute";
     private const string RngType = "GA.Rng";
     private const string GaOptionsType = "GA.GaOptions";
@@ -46,6 +48,8 @@ internal static class Parser
 
     private static readonly (string Attribute, string Label)[] ProblemOnlyAttributes =
         [(ConstraintAttribute, "Constraint"), (RepairAttribute, "Repair"), (InitializeAttribute, "Initialize")];
+
+    private static readonly (string Attribute, string Label)[] GenomeMethodAttributes = [.. ProblemOnlyAttributes, (RandomAttribute, "Random")];
 
     private static readonly (string Attribute, string Label)[] NotOnGenomeAttributes =
         [.. ProblemOnlyAttributes, (EvaluateAttribute, "Evaluate"), (WorkspaceAttribute, "Workspace")];
@@ -162,6 +166,7 @@ internal static class Parser
         var stubs = new List<StubModel>();
         var fitnessMethods = new List<IMethodSymbol>();
         var optionsMethods = new List<IMethodSymbol>();
+        string? randomMethod = null;
         bool hasToString = false;
         bool anyGene = false;
 
@@ -195,6 +200,14 @@ internal static class Parser
             ReportFitnessNotOnMethod(member, diagnostics);
             if (member is IMethodSymbol m)
             {
+                if (HasAttribute(m, RandomAttribute))
+                {
+                    void Invalid(string reason) => Report(diagnostics, Diagnostics.InvalidRandom, LocationInfo.Of(m), m.Name, reason);
+                    if (randomMethod is not null) Invalid($"is the second one of genome '{symbol.Name}'; only one is allowed");
+                    else if (m.IsStatic || m.IsGenericMethod || !m.ReturnsVoid || m.Parameters.Length != 1 || !IsRng(m.Parameters[0]))
+                        Invalid("of a genome must be an instance method 'void Name(ref Rng rng)'");
+                    else randomMethod = m.Name;
+                }
                 foreach (var (attribute, label) in NotOnGenomeAttributes)
                     if (HasAttribute(m, attribute))
                         Report(diagnostics, Diagnostics.ConstraintOnGenome, LocationInfo.Of(m), label, m.Name, symbol.Name);
@@ -235,7 +248,7 @@ internal static class Parser
         // clashing with a generated one (GA018) makes the generated members, and so the interface, unusable.
         bool implementsInterface = !diagnostics.Any(d => d.Descriptor.Id == Diagnostics.ReservedMemberName.Id);
         return new GenomeModel(ns, containing, symbol.Name, hintName, Fatal: false, implementsInterface,
-            SelfEvaluating: fitnessMethods.Count > 0, hasToString, genes, stubs, fitness, options, diagnostics, nested);
+            SelfEvaluating: fitnessMethods.Count > 0, hasToString, genes, stubs, fitness, options, diagnostics, nested, randomMethod);
     }
 
     /// <summary>Parses a [Problem] class; null for every annotated partial declaration but the first.</summary>
@@ -260,7 +273,7 @@ internal static class Parser
         var containing = ContainingTypes(symbol, location, diagnostics, ref fatal, ct);
         if (fatal)
             return new ProblemModel(ns, containing, symbol.Name, hintName, Array.Empty<FitnessModel>(), Array.Empty<OptionsModel>(),
-                Array.Empty<ConstraintModel>(), Array.Empty<RepairModel>(), Array.Empty<InitializeModel>(), Array.Empty<WorkspaceModel>(), diagnostics);
+                Array.Empty<ConstraintModel>(), Array.Empty<RepairModel>(), Array.Empty<InitializeModel>(), Array.Empty<RepairModel>(), Array.Empty<WorkspaceModel>(), diagnostics);
 
         if (!symbol.IsSealed)
             Report(diagnostics, Diagnostics.ProblemShouldBeSealed, location, symbol.Name);
@@ -268,7 +281,7 @@ internal static class Parser
         // One pass sorts the methods; each kind is then processed in declaration order.
         var fitnessMethods = new List<IMethodSymbol>();
         var optionsMethods = new List<IMethodSymbol>();
-        var genomeMethods = new List<IMethodSymbol>(); // [Constraint], [Repair] and [Initialize]
+        var genomeMethods = new List<IMethodSymbol>(); // [Constraint], [Repair], [Initialize] and [Random]
         // Every genome with a [Fitness] method, valid or not: GA036 is only reported for genomes with none.
         var evaluated = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
         var workspaces = new List<Workspace>();
@@ -285,7 +298,7 @@ internal static class Parser
             if (GetAttribute(method, WorkspaceAttribute) is { } workspace && ParseWorkspace(method, workspace, workspaces, diagnostics) is { } parsed)
                 workspaces.Add(parsed);
             if (HasAttribute(method, OptionsAttribute)) optionsMethods.Add(method);
-            if (HasAttribute(method, ConstraintAttribute) || HasAttribute(method, RepairAttribute) || HasAttribute(method, InitializeAttribute)) genomeMethods.Add(method);
+            if (HasAttribute(method, ConstraintAttribute) || HasAttribute(method, RepairAttribute) || HasAttribute(method, InitializeAttribute) || HasAttribute(method, RandomAttribute)) genomeMethods.Add(method);
         }
 
         var fitness = new List<FitnessModel>();
@@ -328,9 +341,10 @@ internal static class Parser
         var constraints = new List<ConstraintModel>();
         var repairs = new List<RepairModel>();
         var initializers = new List<InitializeModel>();
+        var randomizers = new List<RepairModel>();
         foreach (var method in genomeMethods)
         {
-            var labels = ProblemOnlyAttributes.Where(a => HasAttribute(method, a.Attribute)).Select(a => a.Label).ToList();
+            var labels = GenomeMethodAttributes.Where(a => HasAttribute(method, a.Attribute)).Select(a => a.Label).ToList();
             var methodLocation = LocationInfo.Of(method);
             if (labels.Count > 1)
             {
@@ -353,7 +367,8 @@ internal static class Parser
             {
                 constraints.Add(new ConstraintModel(method.Name, genome, prefix, extra));
             }
-            else if (isRepair ? repairs.Any(r => r.GenomeType == genome) : initializers.Any(r => r.GenomeType == genome))
+            else if (isRepair ? repairs.Any(r => r.GenomeType == genome)
+                : label == "Random" ? randomizers.Any(r => r.GenomeType == genome) : initializers.Any(r => r.GenomeType == genome))
             {
                 Report(diagnostics, Diagnostics.MultipleRepairs, methodLocation, symbol.Name, label, Text.ShortName(genome));
             }
@@ -361,16 +376,20 @@ internal static class Parser
             {
                 repairs.Add(new RepairModel(method.Name, genome, prefix, extra));
             }
+            else if (label == "Random")
+            {
+                randomizers.Add(new RepairModel(method.Name, genome, prefix, extra));
+            }
             else
             {
                 initializers.Add(new InitializeModel(method.Name, genome, prefix, takesIndex, takesRng));
             }
         }
 
-        var used = new HashSet<string>(fitness.SelectMany(f => f.Extra.Workspaces).Concat(constraints.SelectMany(c => c.Extra.Workspaces)).Concat(repairs.SelectMany(x => x.Extra.Workspaces)));
+        var used = new HashSet<string>(fitness.SelectMany(f => f.Extra.Workspaces).Concat(constraints.SelectMany(c => c.Extra.Workspaces)).Concat(repairs.Concat(randomizers).SelectMany(x => x.Extra.Workspaces)));
         var workspaceModels = workspaces.Where(x => used.Contains(x.Method.Name))
             .Select(x => new WorkspaceModel(x.Method.Name, x.Method.ReturnType.ToDisplayString(NullableFormat))).ToList();
-        return new ProblemModel(ns, containing, symbol.Name, hintName, fitness, options, constraints, repairs, initializers, workspaceModels, diagnostics);
+        return new ProblemModel(ns, containing, symbol.Name, hintName, fitness, options, constraints, repairs, initializers, randomizers, workspaceModels, diagnostics);
     }
 
     private static readonly SymbolDisplayFormat NullableFormat =
@@ -553,7 +572,7 @@ internal static class Parser
         prefix = "";
         extra = default;
         takesIndex = takesRng = false;
-        bool isRepair = label == "Repair", isInitialize = label == "Initialize";
+        bool isRepair = label is "Repair" or "Random" /* same signature */, isInitialize = label == "Initialize";
         var location = LocationInfo.Of(method);
         int errorsBefore = CountErrors(diagnostics);
         void Invalid(string reason) => Report(diagnostics, Diagnostics.InvalidConstraintOrRepair, location, label, method.Name, reason);
@@ -837,6 +856,7 @@ internal static class Parser
         var kind = isBinary ? GeneKind.Binary : isInteger ? GeneKind.Integer : GeneKind.Real;
         var mutation = ParseOperator(property, true, kind, shape, storage, compilation, location, diagnostics);
         var crossover = ParseOperator(property, false, kind, shape, storage, compilation, location, diagnostics);
+        string? randomMethod = isBinary ? null : RandomMethodOf(element, declaring, compilation, diagnostics);
 
         if (CountErrors(diagnostics) > errorsBefore) return null;
 
@@ -865,7 +885,8 @@ internal static class Parser
             gray,
             mutation,
             crossover,
-            MutationRateFactor: factor);
+            MutationRateFactor: factor,
+            RandomMethod: randomMethod);
     }
 
     private static bool IsBitSet(ITypeSymbol type) => type is INamedTypeSymbol named && FullName(named) == BitSetType;
@@ -963,6 +984,30 @@ internal static class Parser
         return attributes;
     }
 
+    /// <summary>
+    /// The fully qualified [Random] method of a gene's item struct (<c>static T Name(ref Rng rng)</c>), or null when it has none
+    /// or an invalid one (GA055).
+    /// </summary>
+    private static string? RandomMethodOf(ITypeSymbol type, INamedTypeSymbol genome, Compilation compilation, List<DiagnosticInfo> diagnostics)
+    {
+        if (type.TypeKind != TypeKind.Struct || type.SpecialType != SpecialType.None) return null;
+        string? result = null;
+        foreach (var method in type.GetMembers().OfType<IMethodSymbol>().Where(m => HasAttribute(m, RandomAttribute)))
+        {
+            void Invalid(string reason) => Report(diagnostics, Diagnostics.InvalidRandom, LocationInfo.Of(method), method.Name, reason);
+            if (result is not null)
+                Invalid($"is the second one of struct '{type.Name}'; only one is allowed");
+            else if (!method.IsStatic || method.IsGenericMethod || method.ReturnsByRef || method.ReturnsByRefReadonly ||
+                     !SymbolEqualityComparer.Default.Equals(method.ReturnType, type) || method.Parameters.Length != 1 || !IsRng(method.Parameters[0]))
+                Invalid($"of a struct must be 'static {type.Name} Name(ref Rng rng)'");
+            else if (!compilation.IsSymbolAccessibleWithin(method, genome))
+                Invalid($"is not accessible from genome '{genome.Name}'");
+            else
+                result = type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + "." + method.Name;
+        }
+        return result;
+    }
+
     private static NestedModel? ParseStructGene(
         IPropertySymbol property, INamedTypeSymbol type, GeneShape shape, int length, double factor, bool hasDomain,
         Compilation compilation, LocationInfo? location, List<DiagnosticInfo> diagnostics, int errorsBefore, CancellationToken ct)
@@ -977,8 +1022,10 @@ internal static class Parser
         }
         if (hasDomain)
             Invalid($"put [Domain] on the fields of '{type.ToDisplayString()}'; they have their own domains");
+        string? randomMethod = RandomMethodOf(type, property.ContainingType, compilation, diagnostics);
+        bool resetsItems = randomMethod is not null && HasAttribute(property, RandomResetAttribute);
         foreach (var attribute in property.GetAttributes())
-            if (Operators.ContainsKey(FullName(attribute.AttributeClass) ?? ""))
+            if (Operators.ContainsKey(FullName(attribute.AttributeClass) ?? "") && !(resetsItems && FullName(attribute.AttributeClass) == RandomResetAttribute))
                 Report(diagnostics, Diagnostics.OperatorNotApplicable, location, attribute.AttributeClass!.Name, "per-field struct", name);
 
         var fields = new List<GeneModel>();
@@ -995,7 +1042,7 @@ internal static class Parser
             property.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
             "__Item_" + name, IsSpan: shape == GeneShape.Span, length, factor, size,
             OptionsHeuristic.Compute(fields),
-            new StructItemModel(type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), shape, fields, offsets));
+            new StructItemModel(type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), shape, fields, offsets, randomMethod, resetsItems));
 
         // Adds the fields of a struct at their offsets (relative to the struct, then moved by the caller) and returns its size
         // and alignment: sequential layout, every field aligned to its own size.

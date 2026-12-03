@@ -8,6 +8,9 @@ public partial class GeneticAlgorithm<TGenome>
     /// <summary>Rng stream for <c>[Initialize]</c>: 2^63 is above the breeding streams (generations, below 2^31) and below the repair streams (ulong.MaxValue - 1 - generation) and initialisation (ulong.MaxValue).</summary>
     private const ulong InitializeStream = 1UL << 63;
 
+    /// <summary>Rng stream for randomizing the initial population, also by <c>[Random]</c> methods.</summary>
+    private const ulong RandomizeStream = ulong.MaxValue;
+
     /// <summary>Rng stream for mutating duplicates, and the one after it for repairing them: from 2^62 up, clear of all other streams.</summary>
     private static ulong DuplicateStream(int generation, int round) => (1UL << 62) + (ulong)generation * (2 * DuplicateRounds) + (ulong)round * 2;
 

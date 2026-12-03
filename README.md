@@ -303,13 +303,55 @@ parameter, which must be a reference type. It runs once per thread and problem i
 up once per chunk. The object keeps its content from the previous genome, so reset what you read; a result that depends on old content
 is not reproducible. Workspaces are not disposed. Methods of the same problem on the same thread share one object.
 
+### Random values of your own: `[Random]`
+Initial values are uniform in each gene's domain. A `[Random]` method replaces that; it always gets its own `ref Rng`, so
+seeded runs stay reproducible. Where it goes decides what it creates:
+
+```csharp
+public readonly record struct Point(float X, float Y)
+{
+    [Random] public static Point Create(ref Rng rng)       // one item of a gene, e.g. [Gene(Length = 8), Domain(-1, 1)] Span<Point>
+    {
+        var (sin, cos) = MathF.SinCos(rng.NextFloat() * MathF.Tau);
+        return new Point(cos, sin);                        // on the unit circle
+    }
+}
+
+[Genome]
+public readonly ref partial struct Wheel                   // also when nested in another genome
+{
+    [Gene, Domain(0, 1)] public partial ref float Radius { get; }
+    [Random] void Start(ref Rng rng) => Radius = 0.5f + 0.1f * rng.NextFloat(); // writes every gene
+}
+
+[Problem]
+public sealed partial class Packing
+{
+    [Random] public void Create(Pack g, ref Rng rng, int[] order) { /* ... */ } // [Workspace] objects work too
+}
+```
+
+- **A gene's struct:** used for the initial population and for `[RandomResetMutation]`, which then replaces whole items. An item
+  of k scalars is replaced with probability `rate × k`, so as many scalars change on average as without `[Random]`. A struct
+  with operators per field takes `[RandomResetMutation]` on the gene for this; its fields are then not mutated on their own.
+  Only the item's own struct counts, not structs inside it.
+- **A genome:** constructs the whole genome for the initial population. Nothing is randomized before it, so it must write every
+  gene (an unwritten one stays 0 in a new population, which is not a valid permutation). Construct nested genomes by hand too, or
+  call their `Randomize`, e.g. `Wheel.Randomize(Front, ref rng)`. Don't call the genome's own `Randomize` there: it would call itself.
+- **A problem:** the same, with access to the problem's data and `[Workspace]` objects. It replaces the genome's `[Random]` method
+  and all generated randomization. For individuals that should be random after all, call `Pack.Randomize(g, ref rng)`.
+- **Order:** `[Random]`, then `[Initialize]`, then `[Repair]`, then evaluation.
+
+Values are not clamped to the domain, but later mutations and crossovers may clamp them. At most one `[Random]` method per struct and
+genome, and per genome of a problem. Use `[Initialize]` instead to put known solutions at certain indices.
+
 ### Seeding the initial population
 To start from known solutions, add an `[Initialize]` method to the problem. It takes the genome plus the
 individual's index, a `ref Rng`, or both: `void Name(TGenome g, int index)`, `void Name(TGenome g, ref Rng rng)`
 or `void Name(TGenome g, int index, ref Rng rng)` (at most one per genome). It is called once for every
 individual of the initial population, with `index` running over `0 .. PopulationSize - 1`.
 
-Each individual is first randomized completely, then `[Initialize]` runs, then `[Repair]`, then evaluation.
+Each individual is first randomized completely (or constructed by `[Random]`), then `[Initialize]` runs, then `[Repair]`, then evaluation.
 So whatever the method leaves alone keeps its random value: return early for indices without a known solution,
 or write only some genes. There is nothing to track.
 
@@ -623,6 +665,7 @@ interruption. Both methods also take a `Stream`, and genomes with their own `[Fi
 | GA051 (suggestion) | No code in the project writes through a `Span<T>` gene, so it can be a `ReadOnlySpan<T>`. Found by an analyzer that looks at the whole project, so some IDEs show it only with full solution analysis on |
 | GA052 | Invalid `[Evaluate]` method: wrong parameters, no struct returned, not exactly one `[Fitness]` member, or a member that isn't a readable `float`, `double` or `int` |
 | GA053 | Invalid `[Workspace]`: a method with parameters or a value type as result, a duplicate name, or a parameter that matches no workspace, several, or the same one as another parameter |
+| GA055 | Invalid `[Random]` method: a second one, a wrong signature (struct: `static T Name(ref Rng rng)`, genome: `void Name(ref Rng rng)`), or one the genome can't access |
 | GA044 | Invalid permutation gene: not a get-only `partial Span<int>`, `[Permutation]` without `[Gene]`, `Length` below 1, or combined with `[Binary]` or `[Domain]` |
 
 Invalid genes still get a throwing stub (and an invalid genome `[Fitness]` a throwing `DefaultProblem`),

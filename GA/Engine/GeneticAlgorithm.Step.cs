@@ -60,11 +60,7 @@ public partial class GeneticAlgorithm<TGenome>
 
     private void InitRange(int start, int end)
     {
-        for (int i = start; i < end; i++)
-        {
-            var rng = new Rng(_seed, ulong.MaxValue, (ulong)i);
-            TGenome.Randomize(_current.View<TGenome>(i), ref rng);
-        }
+        _problem.Randomize(_current, start, end, _seed, RandomizeStream);
         _problem.Initialize(_current, start, end, _seed, InitializeStream);
         _problem.Repair(_current, start, end, _seed, RepairStream(0));
         _problem.Evaluate(_current, _scores, _violations, start, end);
