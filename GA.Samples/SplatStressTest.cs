@@ -140,19 +140,19 @@ public readonly ref partial struct SplatScene
     [Gene]
     public partial SymmetryKind Symmetry { get; set; }
 
-    [BinaryGene(Bits = 31, Gray = true), Domain(0.5, 6.0), SinglePointCrossover]
+    [Binary(Bits = 31, Gray = true), Gene, Domain(0.5, 6.0), SinglePointCrossover]
     public partial float WaveFreqX { get; set; }
 
-    [BinaryGene(Bits = 37, Gray = true), Domain(0.5, 6.0), TwoPointCrossover]
+    [Binary(Bits = 37, Gray = true), Gene, Domain(0.5, 6.0), TwoPointCrossover]
     public partial float WaveFreqY { get; set; }
 
-    [BinaryGene(Bits = 41, Gray = false), Domain(-3.141592653589793, 3.141592653589793), UniformCrossover]
+    [Binary(Bits = 41, Gray = false), Gene, Domain(-3.141592653589793, 3.141592653589793), UniformCrossover]
     public partial double WavePhase { get; set; }
 
-    [BinaryGene(Bits = 24, Gray = true), Domain(0.0, 0.25)]
+    [Binary(Bits = 24, Gray = true), Gene, Domain(0.0, 0.25)]
     public partial float WaveAmp { get; set; }
 
-    [BinaryGene(Bits = 12, Gray = true), Domain(64, 4096)]
+    [Binary(Bits = 12, Gray = true), Gene, Domain(64, 4096)]
     public partial int QuantizationLevels { get; set; }
 }
 
@@ -863,7 +863,7 @@ public static class SplatStressTest
                 !(g.WaveAmp >= 0f && g.WaveAmp <= 0.25f) ||
                 g.QuantizationLevels is < 64 or > 4096)
             {
-                throw new InvalidOperationException("Cross-word BinaryGene decoded outside domain.");
+                throw new InvalidOperationException("Cross-word binary gene decoded outside domain.");
             }
         }
     }

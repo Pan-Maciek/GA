@@ -50,8 +50,8 @@ public readonly ref partial struct FactorGenome
     [Gene(MutationRateFactor = 0.5), Domain(-1, 1), GaussianMutation(0.1)] public partial ref float Real { get; }
     [Gene(MutationRateFactor = 4), Domain(0, 1000), CreepMutation(1)] public partial ref int Int { get; }
     [Gene(MutationRateFactor = 2)] public partial Colour Colour { get; set; }
-    [BinaryGene(Bits = 16, Gray = false, MutationRateFactor = 0.5), Domain(0, 65535)] public partial int BitsLow { get; set; }
-    [BinaryGene(Bits = 16, Gray = false, MutationRateFactor = 4), Domain(0, 65535)] public partial int BitsHigh { get; set; }
+    [Binary(Bits = 16, Gray = false), Gene(MutationRateFactor = 0.5), Domain(0, 65535)] public partial int BitsLow { get; set; }
+    [Binary(Bits = 16, Gray = false), Gene(MutationRateFactor = 4), Domain(0, 65535)] public partial int BitsHigh { get; set; }
     [Gene(MutationRateFactor = 3), Domain(-1, 1), Mutation<RateEcho>] public partial ref float Echo { get; }
 }
 
@@ -62,8 +62,8 @@ public readonly ref partial struct FrozenGenome
     [Gene(Length = 30, MutationRateFactor = 0), Domain(-1, 1)] public partial Span<float> Many { get; }
     [Gene(MutationRateFactor = 0), Domain(0, 100)] public partial ref int Int { get; }
     [Gene(MutationRateFactor = 0)] public partial Colour Colour { get; set; }
-    [BinaryGene(Bits = 16, Gray = false, MutationRateFactor = 0), Domain(0, 65535)] public partial int Frozen { get; set; }
-    [BinaryGene(Bits = 16, Gray = false), Domain(0, 65535)] public partial int Free { get; set; }
+    [Binary(Bits = 16, Gray = false), Gene(MutationRateFactor = 0), Domain(0, 65535)] public partial int Frozen { get; set; }
+    [Binary(Bits = 16, Gray = false), Gene, Domain(0, 65535)] public partial int Free { get; set; }
     [Gene(MutationRateFactor = 0), Domain(-1, 1), Mutation<RateEcho>] public partial ref float Echo { get; }
 }
 
@@ -73,9 +73,9 @@ public readonly ref partial struct SkipFactorGenome
     [Gene(Length = 20, MutationRateFactor = 3), Domain(-1, 1)] public partial Span<float> Big { get; }
     [Gene(Length = 20, MutationRateFactor = 3), Domain(-1, 1)] public partial Span<double> Big2 { get; }
     [Gene(Length = 20), Domain(-1, 1)] public partial Span<float> Plain { get; }
-    [BinaryGene(Bits = 20, MutationRateFactor = 0.25), Domain(0, 1)] public partial float B1 { get; set; }
-    [BinaryGene(Bits = 20, MutationRateFactor = 0.25), Domain(0, 1)] public partial float B2 { get; set; }
-    [BinaryGene(Bits = 4, MutationRateFactor = 5), Domain(0, 1)] public partial float Small { get; set; }
+    [Binary(Bits = 20), Gene(MutationRateFactor = 0.25), Domain(0, 1)] public partial float B1 { get; set; }
+    [Binary(Bits = 20), Gene(MutationRateFactor = 0.25), Domain(0, 1)] public partial float B2 { get; set; }
+    [Binary(Bits = 4), Gene(MutationRateFactor = 5), Domain(0, 1)] public partial float Small { get; set; }
     [Gene(MutationRateFactor = 2)] public partial Colour Colour { get; set; }
 }
 

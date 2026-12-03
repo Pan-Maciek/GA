@@ -14,7 +14,7 @@ public readonly ref partial struct CityTour
 {
     public const int MaxCities = 200;
 
-    [PermutationGene(Length = MaxCities)] // order crossover and inversion (a 2-opt move) by default
+    [Permutation, Gene(Length = MaxCities)] // order crossover and inversion (a 2-opt move) by default
     public partial Span<int> Order { get; }
 
     /// <summary>Writes the cities below <paramref name="count"/> in visiting order.</summary>

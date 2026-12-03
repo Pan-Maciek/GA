@@ -6,7 +6,7 @@ public readonly ref partial struct TestTour
 {
     public const int Cities = 30;
 
-    [PermutationGene(Length = Cities)]
+    [Permutation, Gene(Length = Cities)]
     public partial Span<int> Order { get; }
 }
 

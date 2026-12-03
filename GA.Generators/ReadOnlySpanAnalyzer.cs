@@ -88,7 +88,7 @@ public sealed class ReadOnlySpanAnalyzer : DiagnosticAnalyzer
     private static bool IsGene(IPropertySymbol property, INamedTypeSymbol genome) =>
         IsSpan(property.Type) && property.DeclaringSyntaxReferences.Length > 0 &&
         property.ContainingType.GetAttributes().Any(a => SymbolEqualityComparer.Default.Equals(a.AttributeClass, genome)) &&
-        Definition(property).GetAttributes().Any(a => a.AttributeClass is { Name: "GeneAttribute" or "PermutationGeneAttribute" });
+        Definition(property).GetAttributes().Any(a => a.AttributeClass is { Name: "GeneAttribute" });
 
     private static bool IsSpan(ITypeSymbol? type) => Is(type, "Span");
 

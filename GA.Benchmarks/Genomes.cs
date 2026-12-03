@@ -20,7 +20,7 @@ public readonly ref partial struct Mixed
     [Gene(Length = 3), Domain(0, 50)]
     public partial Span<int> N { get; }
 
-    [BinaryGene(Bits = 16), Domain(-5, 5)]
+    [Binary(Bits = 16), Gene, Domain(-5, 5)]
     public partial float B { get; set; }
 
     [Gene]
@@ -93,7 +93,7 @@ public readonly ref partial struct Mutations
     [Gene(Length = 6), Domain(0, 1000), RandomResetMutation, UniformCrossover]
     public partial Span<int> IntResetShort { get; }
 
-    [BinaryGene(Bits = 32), Domain(-1, 1)]
+    [Binary(Bits = 32), Gene, Domain(-1, 1)]
     public partial float Bits { get; set; }
 
     [Fitness(Goal.Maximize)]

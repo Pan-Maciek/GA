@@ -9,7 +9,7 @@ public readonly ref partial struct CurveFit
     public partial Span<float> Coefficients { get; }
 
     /// <summary>d, encoded as a 20-bit Gray-coded fixed-point number.</summary>
-    [BinaryGene(Bits = 20), Domain(-5, 5)]
+    [Binary(Bits = 20), Gene, Domain(-5, 5)]
     public partial float Offset { get; set; }
 
     public float At(float x)

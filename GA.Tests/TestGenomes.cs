@@ -21,13 +21,13 @@ public readonly ref partial struct MixedGenome
     [Gene, Domain(-10, 10)]
     public partial int Level { get; set; }
 
-    [BinaryGene(Bits = 12), Domain(0, 1)]
+    [Binary(Bits = 12), Gene, Domain(0, 1)]
     public partial float Ratio { get; set; }
 
-    [BinaryGene, Domain(-7, 200), TwoPointCrossover]
+    [Binary, Gene, Domain(-7, 200), TwoPointCrossover]
     public partial int Code { get; set; }
 
-    [BinaryGene(Bits = 40, Gray = false), Domain(-1, 1)]
+    [Binary(Bits = 40, Gray = false), Gene, Domain(-1, 1)]
     public partial double Fine { get; set; }
 }
 
@@ -131,7 +131,7 @@ public ref partial struct AccessorForms
     [Gene, Domain(-1, 1)]
     public partial double ReadOnlyGet { readonly get; set; }
 
-    [BinaryGene(Bits = 8), Domain(0, 1)]
+    [Binary(Bits = 8), Gene, Domain(0, 1)]
     public partial float Bin { readonly get; private set; }
 
     [Gene(Length = 3), Domain(0, 1), Mutation<ExplicitToMin>, Crossover<ExplicitTakeA>]

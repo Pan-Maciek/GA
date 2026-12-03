@@ -8,7 +8,7 @@ namespace GA.Tests;
 public readonly ref partial struct ReadOnlyGenes
 {
     [Gene(Length = 4), Domain(-1, 1)] public partial ReadOnlySpan<float> Weights { get; }
-    [PermutationGene(Length = 6)] public partial ReadOnlySpan<int> Order { get; }
+    [Permutation, Gene(Length = 6)] public partial ReadOnlySpan<int> Order { get; }
 
     [Fitness(Goal.Minimize)] public float Error() => Weights[0] * Weights[0] + Math.Abs(Order[0] - 3);
 }
@@ -31,7 +31,7 @@ public class SuggestionTests
     [InlineData("[Gene(Length = 21), Domain(0, 255)] public partial Span<int> X { get; }", null)] // saves 63 bytes
     [InlineData("[Gene(Length = 500), Domain(-1, 40000)] public partial Span<int> X { get; }", null)]
     [InlineData("[Gene(Length = 500), Domain(0, 9)] public partial Span<byte> X { get; }", null)]
-    [InlineData("[PermutationGene(Length = 100)] public partial Span<int> X { get; }", null)]
+    [InlineData("[Permutation, Gene(Length = 100)] public partial Span<int> X { get; }", null)]
     public void Smaller_integer_types_are_suggested(string gene, string? type)
     {
         var result = GeneratorTests.Run("[Genome] public ref partial struct G { " + gene + " }");

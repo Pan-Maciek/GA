@@ -1,7 +1,7 @@
 namespace GA;
 
 /// <summary>
-/// The domain of a <see cref="GeneAttribute"/> or <see cref="BinaryGeneAttribute"/>: every scalar of the
+/// The domain of a <see cref="GeneAttribute"/>: every scalar of the
 /// gene stays in [<see cref="Min"/>, <see cref="Max"/>] (both inclusive), e.g.
 /// <c>[Gene(Length = 20), Domain(-5.12, 5.12)]</c>.
 /// </summary>

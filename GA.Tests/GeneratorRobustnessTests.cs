@@ -19,9 +19,9 @@ public class GeneratorRobustnessTests
     [InlineData(Header + "[Gene, Domain(null, null)] public partial ref float X { get; } }")]
     [InlineData(Header + "[Gene, Domain(1)] public partial ref float X { get; } }")]
     [InlineData(Header + "[Gene, Domain(\"a\", \"b\")] public partial ref float X { get; } }")]
-    [InlineData(Header + "[BinaryGene(Bits = 1.5)] public partial float X { get; set; } }")]
-    [InlineData(Header + "[BinaryGene(Bits = Missing)] public partial float X { get; set; } }")]
-    [InlineData(Header + "[BinaryGene(Gray = 1)] public partial float X { get; set; } }")]
+    [InlineData(Header + "[Binary(Bits = 1.5), Gene] public partial float X { get; set; } }")]
+    [InlineData(Header + "[Binary(Bits = Missing), Gene] public partial float X { get; set; } }")]
+    [InlineData(Header + "[Binary(Gray = 1), Gene] public partial float X { get; set; } }")]
     [InlineData(Header + "[Gene, GaussianMutation(\"a\")] public partial ref float X { get; } }")]
     [InlineData(Header + "[Gene, GaussianMutation(Missing)] public partial ref float X { get; } }")]
     [InlineData(Header + "[Gene, Mutation<Missing>] public partial ref float X { get; } }")]
@@ -59,17 +59,17 @@ public class GeneratorRobustnessTests
     [Theory]
     [InlineData("GA028", "[Gene, Domain(-3e9, 3e9)] public partial int X { get; set; }")]
     [InlineData("GA028", "[Gene, Domain(0.5, 10)] public partial ref int X { get; }")]
-    [InlineData("GA028", "[BinaryGene(Bits = 32), Domain(-3e9, 3e9)] public partial int X { get; set; }")]
-    [InlineData("GA028", "[BinaryGene, Domain(-3e9, 3e9)] public partial int X { get; set; }")]
+    [InlineData("GA028", "[Binary(Bits = 32), Gene, Domain(-3e9, 3e9)] public partial int X { get; set; }")]
+    [InlineData("GA028", "[Binary, Gene, Domain(-3e9, 3e9)] public partial int X { get; set; }")]
     [InlineData("GA028", "[Gene, Domain(-1e50, 1e50)] public partial ref float X { get; }")]
     [InlineData("GA028", "[Gene, Domain(-3e38, 3e38)] public partial ref float X { get; }")]
-    [InlineData("GA028", "[BinaryGene, Domain(0, 1e39)] public partial float X { get; set; }")]
+    [InlineData("GA028", "[Binary, Gene, Domain(0, 1e39)] public partial float X { get; set; }")]
     [InlineData("GA028", "[Gene, Domain(-1e308, 1e308)] public partial ref double X { get; }")]
     [InlineData("GA009", "[Gene, Domain(double.NaN, 1)] public partial ref double X { get; }")]
     [InlineData("GA009", "[Gene, Domain(0, double.PositiveInfinity)] public partial ref double X { get; }")]
-    [InlineData("GA009", "[BinaryGene, Domain(5, -5)] public partial int X { get; set; }")]
-    [InlineData("GA008", "[BinaryGene(Bits = 0), Domain(0, 1)] public partial float X { get; set; }")]
-    [InlineData("GA008", "[BinaryGene(Bits = 53), Domain(0, 1)] public partial float X { get; set; }")]
+    [InlineData("GA009", "[Binary, Gene, Domain(5, -5)] public partial int X { get; set; }")]
+    [InlineData("GA008", "[Binary(Bits = 0), Gene, Domain(0, 1)] public partial float X { get; set; }")]
+    [InlineData("GA008", "[Binary(Bits = 53), Gene, Domain(0, 1)] public partial float X { get; set; }")]
     [InlineData("GA006", "[Gene, GaussianMutation(double.PositiveInfinity)] public partial ref double X { get; }")]
     [InlineData("GA006", "[Gene, GaussianMutation(1e40)] public partial ref float X { get; }")]
     [InlineData("GA006", "[Gene, BlendCrossover(double.NaN)] public partial ref double X { get; }")]
@@ -88,7 +88,7 @@ public class GeneratorRobustnessTests
     {
         var result = Run(Header +
             "[Gene, Domain(-2147483648, 2147483647)] public partial int A { get; set; }" +
-            "[BinaryGene, Domain(-2147483648, 2147483647)] public partial int B { get; set; }" +
+            "[Binary, Gene, Domain(-2147483648, 2147483647)] public partial int B { get; set; }" +
             "[Gene, Domain(-1e38, 1e38)] public partial ref float C { get; }" +
             "[Gene, Domain(-1e307, 1e307), GaussianMutation(1e-300)] public partial ref double D { get; }" +
             "[Gene, Domain(0.1, 0.30000000000000004)] public partial ref double E { get; } }");
@@ -168,8 +168,8 @@ public class GeneratorRobustnessTests
                 [Gene] public readonly partial ref P ReadOnlyRef { get; }
                 [Gene] internal partial ref readonly double Internal { get; }
                 [Gene] public partial float SetOnly { set; }
-                [BinaryGene] public partial float BinaryInit { get; init; }
-                [BinaryGene, Domain(0, 9)] public partial int BinaryProtected { readonly get; private set; }
+                [Binary, Gene] public partial float BinaryInit { get; init; }
+                [Binary, Gene, Domain(0, 9)] public partial int BinaryProtected { readonly get; private set; }
                 [Gene] public partial ref decimal Invalid { get; }
                 [Gene, Domain(5, -5)] public partial float InvalidInit { get; init; }
                 [Gene, Domain(5, -5)] public partial float InvalidPrivate { readonly get; private set; }
@@ -274,7 +274,7 @@ public class GeneratorRobustnessTests
             {
                 [Gene(Length = 2), Domain(-1.5, 2.25), GaussianMutation(0.125)] public partial Span<P> A { get; }
                 [Gene, Domain(-7, 9)] public partial ref int B { get; }
-                [BinaryGene(Bits = 10), Domain(-0.5, 0.75)] public partial double C { get; set; }
+                [Binary(Bits = 10), Gene, Domain(-0.5, 0.75)] public partial double C { get; set; }
                 [Gene, Domain(2.5, -2.5)] public partial ref float Bad { get; }
                 [Fitness] public float F() => 0;
             }

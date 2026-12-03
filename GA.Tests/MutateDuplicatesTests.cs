@@ -13,7 +13,7 @@ public readonly ref partial struct SmallInts
 [Genome]
 public readonly ref partial struct TwoBits
 {
-    [BinaryGene(Bits = 2), Domain(0, 3)] public partial int N { get; set; }
+    [Binary(Bits = 2), Gene, Domain(0, 3)] public partial int N { get; set; }
 
     [Fitness(Goal.Maximize)] public double Value() => N;
 }

@@ -21,14 +21,14 @@ public readonly ref partial struct Integers
 [Genome]
 public readonly ref partial struct BinaryIntegers
 {
-    [BinaryGene, Domain(0, 255)] public partial byte U8 { get; set; }
-    [BinaryGene(Gray = false), Domain(-128, 127)] public partial sbyte S8 { get; set; }
-    [BinaryGene, Domain(-5, 900)] public partial short S16 { get; set; }
-    [BinaryGene, Domain(10, 60000)] public partial ushort U16 { get; set; }
-    [BinaryGene, Domain(1, uint.MaxValue)] public partial uint U32 { get; set; }
-    [BinaryGene, Domain(long.MinValue, long.MaxValue)] public partial long S64 { get; set; }
-    [BinaryGene(Gray = false), Domain(3UL, ulong.MaxValue)] public partial ulong U64 { get; set; }
-    [BinaryGene(Bits = 60), Domain(-1000, 1000)] public partial long Narrow { get; set; }
+    [Binary, Gene, Domain(0, 255)] public partial byte U8 { get; set; }
+    [Binary(Gray = false), Gene, Domain(-128, 127)] public partial sbyte S8 { get; set; }
+    [Binary, Gene, Domain(-5, 900)] public partial short S16 { get; set; }
+    [Binary, Gene, Domain(10, 60000)] public partial ushort U16 { get; set; }
+    [Binary, Gene, Domain(1, uint.MaxValue)] public partial uint U32 { get; set; }
+    [Binary, Gene, Domain(long.MinValue, long.MaxValue)] public partial long S64 { get; set; }
+    [Binary(Gray = false), Gene, Domain(3UL, ulong.MaxValue)] public partial ulong U64 { get; set; }
+    [Binary(Bits = 60), Gene, Domain(-1000, 1000)] public partial long Narrow { get; set; }
 
     [Fitness] public double Sum() => U8 + S8 + S16;
 }
@@ -75,10 +75,10 @@ public class IntegerGeneTests
     [Fact]
     public void Too_few_bits_warn_and_stay_in_the_domain()
     {
-        var result = GeneratorTests.Run("[Genome] public ref partial struct G { [BinaryGene(Bits = 4), Domain(0, 100)] public partial int X { get; set; } }");
+        var result = GeneratorTests.Run("[Genome] public ref partial struct G { [Binary(Bits = 4), Gene, Domain(0, 100)] public partial int X { get; set; } }");
         Assert.Equal("GA054", Assert.Single(result.GeneratorDiagnostics).Id);
         Assert.Empty(result.CompilationErrors);
-        result = GeneratorTests.Run("[Genome] public ref partial struct G { [BinaryGene(Bits = 7), Domain(0, 100)] public partial int X { get; set; } }");
+        result = GeneratorTests.Run("[Genome] public ref partial struct G { [Binary(Bits = 7), Gene, Domain(0, 100)] public partial int X { get; set; } }");
         Assert.Empty(result.GeneratorDiagnostics);
 
         var bits = new ulong[1];
@@ -139,8 +139,8 @@ public class IntegerGeneTests
     [InlineData("GA028", "[Gene, Domain(0.0, 18446744073709551616.0)] public partial ulong X { get; set; }")]
     [InlineData("GA009", "[Gene, Domain(long.MaxValue, long.MaxValue - 1)] public partial long X { get; set; }")]
     [InlineData("GA033", "[Gene] public partial byte X { get; set; }")]
-    [InlineData("GA008", "[BinaryGene(Bits = 65), Domain(0, 5)] public partial long X { get; set; }")]
-    [InlineData("GA008", "[BinaryGene(Bits = 53), Domain(0, 5)] public partial uint X { get; set; }")]
+    [InlineData("GA008", "[Binary(Bits = 65), Gene, Domain(0, 5)] public partial long X { get; set; }")]
+    [InlineData("GA008", "[Binary(Bits = 53), Gene, Domain(0, 5)] public partial uint X { get; set; }")]
     [InlineData("GA007", "[Gene] public partial char X { get; set; }")]
     public void Invalid_integer_genes_are_reported(string id, string gene)
     {

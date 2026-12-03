@@ -33,7 +33,7 @@ Status: everything ticked below is merged into `main`.
 ### B. Generator: gene granularity
 - [x] **3. Atomic items by default.** Uniform, single-point and two-point crossover move whole items of struct genes
   (a `Point` is never split). Opt out with `PerScalar = true`. Numeric crossovers (blend, SBX, arithmetic) stay per scalar.
-- [x] **12. Per-gene mutation rate.** `MutationRateFactor` (default 1) on `[Gene]` and `[BinaryGene]` multiplies the
+- [x] **12. Per-gene mutation rate.** `MutationRateFactor` (default 1) on `[Gene]` multiplies the
   mutation rate of that gene, capped at 1. 0 = never mutated (crossover still applies). Ids GA042-GA043.
 
 ### C. Initialisation
@@ -44,7 +44,7 @@ Status: everything ticked below is merged into `main`.
 
 ## Wave 2
 
-- [x] **7. Permutation genes.** `[PermutationGene(Length = n)] partial Span<int> Name { get; }`, always a permutation of
+- [x] **7. Permutation genes.** `[Permutation, Gene(Length = n)] partial Span<int> Name { get; }`, always a permutation of
   0..n-1. Crossover: OX1 (default), PMX, cycle. Mutation: inversion (default), swap, insertion, scramble. O(n), no
   allocations. Counts as n decision variables (D) and 1 mutable unit (U). Comes with a TSP sample. Uses GA044.
 - [x] **16. Sequence mutations on ordinary `Span` genes.** The same four mutations, moving whole items. Applied once per

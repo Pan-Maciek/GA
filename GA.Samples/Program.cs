@@ -80,7 +80,7 @@ Run("Team split, 2 × 10 players (minimize skill gap; optimum is 1)", () =>
     Console.WriteLine(problem.Describe(ga.Best));
 });
 
-// [PermutationGene]: a tour is always a valid permutation, whatever the operators do to it.
+// [Permutation]: a tour is always a valid permutation, whatever the operators do to it.
 Run("Travelling salesman, 30 cities on a circle (minimize tour length; optimum is 6.2717)", () =>
 {
     var problem = new TspProblem(Tour.Cities, seed: 7);

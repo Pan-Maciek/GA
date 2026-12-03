@@ -1,9 +1,9 @@
 namespace GA.Benchmarks;
 
-[Genome] public readonly ref partial struct Tour20 { [PermutationGene(Length = 20)] public partial Span<int> Order { get; } }
-[Genome] public readonly ref partial struct Tour50 { [PermutationGene(Length = 50)] public partial Span<int> Order { get; } }
-[Genome] public readonly ref partial struct Tour100 { [PermutationGene(Length = 100)] public partial Span<int> Order { get; } }
-[Genome] public readonly ref partial struct Tour200 { [PermutationGene(Length = 200)] public partial Span<int> Order { get; } }
+[Genome] public readonly ref partial struct Tour20 { [Permutation, Gene(Length = 20)] public partial Span<int> Order { get; } }
+[Genome] public readonly ref partial struct Tour50 { [Permutation, Gene(Length = 50)] public partial Span<int> Order { get; } }
+[Genome] public readonly ref partial struct Tour100 { [Permutation, Gene(Length = 100)] public partial Span<int> Order { get; } }
+[Genome] public readonly ref partial struct Tour200 { [Permutation, Gene(Length = 200)] public partial Span<int> Order { get; } }
 
 /// <summary>Random cities in the unit square. <see cref="Reference"/> is a near-optimal tour length, not a proven optimum.</summary>
 [Problem]

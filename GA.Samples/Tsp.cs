@@ -11,7 +11,7 @@ public readonly ref partial struct Tour
 
     // Defaults: order crossover (OX1) keeps a stretch of one parent's tour and fills in the rest in the other's order;
     // inversion mutation reverses a stretch of the tour, which is exactly a 2-opt move.
-    [PermutationGene(Length = Cities)]
+    [Permutation, Gene(Length = Cities)]
     public partial Span<int> Order { get; }
 }
 

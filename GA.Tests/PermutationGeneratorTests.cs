@@ -7,39 +7,39 @@ public class PermutationGeneratorTests
     public static TheoryData<string, string> InvalidSources => new()
     {
         // GA044: shape, length, and what it cannot be combined with
-        { "GA044", Genome("[PermutationGene] public partial Span<int> X { get; }") },
-        { "GA044", Genome("[PermutationGene(Length = 0)] public partial Span<int> X { get; }") },
-        { "GA044", Genome("[PermutationGene(Length = -4)] public partial Span<int> X { get; }") },
-        { "GA044", Genome("[PermutationGene(Length = 3)] public partial Span<float> X { get; }") },
-        { "GA044", Genome("[PermutationGene(Length = 3)] public partial ref int X { get; }") },
-        { "GA044", Genome("[PermutationGene(Length = 3)] public partial int X { get; set; }") },
-        { "GA044", Genome("[PermutationGene(Length = 3)] public partial Span<int> X { get; set; }") },
-        { "GA044", Genome("[PermutationGene(Length = 3), Gene] public partial Span<int> X { get; }") },
-        { "GA044", Genome("[PermutationGene(Length = 3), BinaryGene] public partial Span<int> X { get; }") },
-        { "GA044", Genome("[PermutationGene(Length = 3), Domain(0, 2)] public partial Span<int> X { get; }") },
-        { "GA004", Genome("[PermutationGene(Length = 3)] public Span<int> X => default;") },
-        { "GA042", Genome("[PermutationGene(Length = 3, MutationRateFactor = -1)] public partial Span<int> X { get; }") },
-        { "GA011", Genome("[PermutationGene(Length = 3), SwapMutation, InversionMutation] public partial Span<int> X { get; }") },
-        { "GA011", Genome("[PermutationGene(Length = 3), OrderCrossover, CycleCrossover] public partial Span<int> X { get; }") },
+        { "GA044", Genome("[Permutation, Gene] public partial Span<int> X { get; }") },
+        { "GA044", Genome("[Permutation, Gene(Length = 0)] public partial Span<int> X { get; }") },
+        { "GA044", Genome("[Permutation, Gene(Length = -4)] public partial Span<int> X { get; }") },
+        { "GA044", Genome("[Permutation, Gene(Length = 3)] public partial Span<float> X { get; }") },
+        { "GA044", Genome("[Permutation, Gene(Length = 3)] public partial ref int X { get; }") },
+        { "GA044", Genome("[Permutation, Gene(Length = 3)] public partial int X { get; set; }") },
+        { "GA044", Genome("[Permutation, Gene(Length = 3)] public partial Span<int> X { get; set; }") },
+        { "GA044", Genome("[Permutation] public partial Span<int> X { get; }") },
+        { "GA044", Genome("[Permutation, Gene(Length = 3), Binary] public partial Span<int> X { get; }") },
+        { "GA044", Genome("[Permutation, Gene(Length = 3), Domain(0, 2)] public partial Span<int> X { get; }") },
+        { "GA004", Genome("[Permutation, Gene(Length = 3)] public Span<int> X => default;") },
+        { "GA042", Genome("[Permutation, Gene(Length = 3, MutationRateFactor = -1)] public partial Span<int> X { get; }") },
+        { "GA011", Genome("[Permutation, Gene(Length = 3), SwapMutation, InversionMutation] public partial Span<int> X { get; }") },
+        { "GA011", Genome("[Permutation, Gene(Length = 3), OrderCrossover, CycleCrossover] public partial Span<int> X { get; }") },
 
         // GA012: the other operators do not apply to permutation genes
-        { "GA012", Genome("[PermutationGene(Length = 3), GaussianMutation] public partial Span<int> X { get; }") },
-        { "GA012", Genome("[PermutationGene(Length = 3), RandomResetMutation] public partial Span<int> X { get; }") },
-        { "GA012", Genome("[PermutationGene(Length = 3), CreepMutation] public partial Span<int> X { get; }") },
-        { "GA012", Genome("[PermutationGene(Length = 3), Mutation<Op>] public partial Span<int> X { get; }") },
-        { "GA012", Genome("[PermutationGene(Length = 3), UniformCrossover] public partial Span<int> X { get; }") },
-        { "GA012", Genome("[PermutationGene(Length = 3), SinglePointCrossover] public partial Span<int> X { get; }") },
-        { "GA012", Genome("[PermutationGene(Length = 3), TwoPointCrossover] public partial Span<int> X { get; }") },
-        { "GA012", Genome("[PermutationGene(Length = 3), ArithmeticCrossover] public partial Span<int> X { get; }") },
-        { "GA012", Genome("[PermutationGene(Length = 3), BlendCrossover] public partial Span<int> X { get; }") },
-        { "GA012", Genome("[PermutationGene(Length = 3), SbxCrossover] public partial Span<int> X { get; }") },
-        { "GA012", Genome("[PermutationGene(Length = 3), Crossover<Op>] public partial Span<int> X { get; }") },
+        { "GA012", Genome("[Permutation, Gene(Length = 3), GaussianMutation] public partial Span<int> X { get; }") },
+        { "GA012", Genome("[Permutation, Gene(Length = 3), RandomResetMutation] public partial Span<int> X { get; }") },
+        { "GA012", Genome("[Permutation, Gene(Length = 3), CreepMutation] public partial Span<int> X { get; }") },
+        { "GA012", Genome("[Permutation, Gene(Length = 3), Mutation<Op>] public partial Span<int> X { get; }") },
+        { "GA012", Genome("[Permutation, Gene(Length = 3), UniformCrossover] public partial Span<int> X { get; }") },
+        { "GA012", Genome("[Permutation, Gene(Length = 3), SinglePointCrossover] public partial Span<int> X { get; }") },
+        { "GA012", Genome("[Permutation, Gene(Length = 3), TwoPointCrossover] public partial Span<int> X { get; }") },
+        { "GA012", Genome("[Permutation, Gene(Length = 3), ArithmeticCrossover] public partial Span<int> X { get; }") },
+        { "GA012", Genome("[Permutation, Gene(Length = 3), BlendCrossover] public partial Span<int> X { get; }") },
+        { "GA012", Genome("[Permutation, Gene(Length = 3), SbxCrossover] public partial Span<int> X { get; }") },
+        { "GA012", Genome("[Permutation, Gene(Length = 3), Crossover<Op>] public partial Span<int> X { get; }") },
 
         // GA012: OX / PMX / CX only apply to permutation genes
         { "GA012", Genome("[Gene(Length = 3), OrderCrossover] public partial Span<float> X { get; }") },
         { "GA012", Genome("[Gene(Length = 3), Domain(0, 5), PartiallyMappedCrossover] public partial Span<int> X { get; }") },
         { "GA012", Genome("[Gene, CycleCrossover] public partial ref float X { get; }") },
-        { "GA012", Genome("[BinaryGene, OrderCrossover] public partial float X { get; set; }") },
+        { "GA012", Genome("[Binary, Gene, OrderCrossover] public partial float X { get; set; }") },
         { "GA012", Genome("[Gene, CycleCrossover] public partial E X { get; set; }") },
 
         // GA012: sequence mutations need a Span gene of real or integer kind
@@ -47,8 +47,8 @@ public class PermutationGeneratorTests
         { "GA012", Genome("[Gene, Domain(0, 5), SwapMutation] public partial ref int X { get; }") },
         { "GA012", Genome("[Gene, InsertionMutation] public partial float X { get; set; }") },
         { "GA012", Genome("[Gene, Domain(0, 5), ScrambleMutation] public partial int X { get; set; }") },
-        { "GA012", Genome("[BinaryGene, InversionMutation] public partial float X { get; set; }") },
-        { "GA012", Genome("[BinaryGene, Domain(0, 5), SwapMutation] public partial int X { get; set; }") },
+        { "GA012", Genome("[Binary, Gene, InversionMutation] public partial float X { get; set; }") },
+        { "GA012", Genome("[Binary, Gene, Domain(0, 5), SwapMutation] public partial int X { get; set; }") },
         { "GA012", Genome("[Gene, InsertionMutation] public partial E X { get; set; }") },
         { "GA012", Genome("[Gene, ScrambleMutation] public partial E X { get; set; }") },
         { "GA011", Genome("[Gene(Length = 3), SwapMutation, InversionMutation] public partial Span<float> X { get; }") },
@@ -63,10 +63,11 @@ public class PermutationGeneratorTests
     }
 
     [Theory]
-    [InlineData("[PermutationGene] public partial Span<int> X { get; }")]
-    [InlineData("[PermutationGene(Length = 3)] public partial Span<float> X { get; }")]
-    [InlineData("[PermutationGene(Length = 3), Domain(0, 2)] public partial Span<int> X { get; }")]
-    [InlineData("[PermutationGene(Length = 3), GaussianMutation] public partial Span<int> X { get; }")]
+    [InlineData("[Permutation, Gene] public partial Span<int> X { get; }")]
+    [InlineData("[Permutation] public partial Span<int> X { get; }")]
+    [InlineData("[Permutation, Gene(Length = 3)] public partial Span<float> X { get; }")]
+    [InlineData("[Permutation, Gene(Length = 3), Domain(0, 2)] public partial Span<int> X { get; }")]
+    [InlineData("[Permutation, Gene(Length = 3), GaussianMutation] public partial Span<int> X { get; }")]
     [InlineData("[Gene, InversionMutation] public partial ref float X { get; }")]
     public void Invalid_permutation_genes_do_not_cause_cascading_compiler_errors(string member)
     {
@@ -84,10 +85,10 @@ public class PermutationGeneratorTests
             [Genome]
             public readonly ref partial struct G
             {
-                [PermutationGene(Length = 5)] public partial Span<int> A { get; }
-                [PermutationGene(Length = 5), PartiallyMappedCrossover, SwapMutation] public partial Span<int> B { get; }
-                [PermutationGene(Length = 5, MutationRateFactor = 2.5), CycleCrossover, InsertionMutation] public partial Span<int> C { get; }
-                [PermutationGene(Length = 1), OrderCrossover, ScrambleMutation] public partial Span<int> D { get; }
+                [Permutation, Gene(Length = 5)] public partial Span<int> A { get; }
+                [Permutation, Gene(Length = 5), PartiallyMappedCrossover, SwapMutation] public partial Span<int> B { get; }
+                [Permutation, Gene(Length = 5, MutationRateFactor = 2.5), CycleCrossover, InsertionMutation] public partial Span<int> C { get; }
+                [Permutation, Gene(Length = 1), OrderCrossover, ScrambleMutation] public partial Span<int> D { get; }
                 [Gene(Length = 5), Domain(-1, 1), InversionMutation] public partial Span<float> E { get; }
                 [Gene(Length = 5), Domain(0, 9), SwapMutation, UniformCrossover] public partial Span<int> F { get; }
                 [Gene(Length = 5), Domain(-1, 1), InsertionMutation, SbxCrossover] public partial Span<Pt> H { get; }
@@ -119,7 +120,7 @@ public class PermutationGeneratorTests
             [Genome]
             public readonly ref partial struct G
             {
-                [PermutationGene(Length = {{items}})] public partial Span<int> Order { get; }
+                [Permutation, Gene(Length = {{items}})] public partial Span<int> Order { get; }
                 [Gene(Length = {{reals}}), Domain(-1, 1)] public partial Span<float> Plain { get; }
             }
             """);
@@ -135,7 +136,7 @@ public class PermutationGeneratorTests
             [Genome]
             public readonly ref partial struct G
             {
-                [PermutationGene(Length = 10)] public partial Span<int> Order { get; }
+                [Permutation, Gene(Length = 10)] public partial Span<int> Order { get; }
                 [Gene, Domain(-1, 1)] public partial ref float Single { get; }
                 [Gene(Length = 5), Domain(-1, 1)] public partial Span<float> Plain { get; }
                 [Gene(Length = 3), Domain(-1, 1), InversionMutation] public partial Span<Pt> Points { get; }
@@ -185,9 +186,9 @@ public class PermutationGeneratorTests
             [Genome]
             public readonly ref partial struct G
             {
-                [PermutationGene(Length = 9, MutationRateFactor = 0.5)] public partial Span<int> P { get; }
+                [Permutation, Gene(Length = 9, MutationRateFactor = 0.5)] public partial Span<int> P { get; }
                 [Gene(Length = 20, MutationRateFactor = 0.5), Domain(-1, 1), SwapMutation] public partial Span<float> S { get; }
-                [PermutationGene(Length = 9, MutationRateFactor = 0)] public partial Span<int> Frozen { get; }
+                [Permutation, Gene(Length = 9, MutationRateFactor = 0)] public partial Span<int> Frozen { get; }
                 [Gene(Length = 20), Domain(-1, 1)] public partial Span<float> Plain { get; }
             }
             """);

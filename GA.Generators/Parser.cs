@@ -18,8 +18,8 @@ internal static class Parser
     public const string GenomeAttribute = "GA.GenomeAttribute";
     public const string ProblemAttribute = "GA.ProblemAttribute";
     private const string GeneAttribute = "GA.GeneAttribute";
-    private const string BinaryGeneAttribute = "GA.BinaryGeneAttribute";
-    private const string PermutationGeneAttribute = "GA.PermutationGeneAttribute";
+    private const string BinaryAttribute = "GA.BinaryAttribute";
+    private const string PermutationAttribute = "GA.PermutationAttribute";
     private const string GenomeSpanType = "GA.GenomeSpan`1";
     private const string BitSetType = "GA.BitSet";
     private const string DomainAttribute = "GA.DomainAttribute";
@@ -691,13 +691,13 @@ internal static class Parser
         nestedGene = null;
         var compilation = context.Compilation;
         var geneAttr = GetAttribute(property, GeneAttribute);
-        var binaryAttr = GetAttribute(property, BinaryGeneAttribute);
+        var binaryAttr = GetAttribute(property, BinaryAttribute);
         var domainAttr = GetAttribute(property, DomainAttribute);
-        var permutationAttr = GetAttribute(property, PermutationGeneAttribute);
+        bool isPermutation = HasAttribute(property, PermutationAttribute);
 
         string name = property.Name;
         var location = LocationInfo.Of(property);
-        if (geneAttr is null && binaryAttr is null && permutationAttr is null)
+        if (geneAttr is null && binaryAttr is null && !isPermutation)
         {
             if (domainAttr is not null)
                 Report(diagnostics, Diagnostics.DomainWithoutGene, location, name);
@@ -705,11 +705,6 @@ internal static class Parser
         }
         int errorsBefore = CountErrors(diagnostics);
 
-        if (geneAttr is not null && binaryAttr is not null)
-        {
-            Report(diagnostics, Diagnostics.ConflictingGeneAttributes, location, name);
-            return null;
-        }
         if (property.IsStatic || !property.IsPartialDefinition || property.PartialImplementationPart is not null)
         {
             Report(diagnostics, Diagnostics.GeneMustBePartialProperty, location, name);
@@ -721,19 +716,23 @@ internal static class Parser
             nestedGene = ParseNestedGene(property, nestedElement, declaring, context, location, diagnostics, errorsBefore, ct);
             return null;
         }
-        if (permutationAttr is not null)
-            return ParsePermutationGene(property, permutationAttr, geneAttr is not null || binaryAttr is not null, domainAttr is not null,
+        if (isPermutation)
+            return ParsePermutationGene(property, geneAttr, binaryAttr is not null, domainAttr is not null,
                 compilation, location, diagnostics, errorsBefore, ct);
 
         bool isBinary = binaryAttr is not null;
-        var attr = (geneAttr ?? binaryAttr)!;
+        if (geneAttr is null)
+        {
+            Report(diagnostics, Diagnostics.InvalidBinaryGene, location, name, "[Binary] needs [Gene] as well");
+            return null;
+        }
 
         // Erroneous arguments (Kind == Error) are reported by the compiler; they are ignored here.
         int length = 0;
         int? bits = null;
         bool gray = true;
         double factor = 1;
-        foreach (var named in attr.NamedArguments)
+        foreach (var named in binaryAttr is null ? geneAttr.NamedArguments : geneAttr.NamedArguments.AddRange(binaryAttr.NamedArguments))
         {
             switch (named.Key)
             {
@@ -1164,7 +1163,7 @@ internal static class Parser
         foreach (var attribute in property.GetAttributes())
         {
             string? attributeName = FullName(attribute.AttributeClass);
-            if (attributeName is not (GeneAttribute or BinaryGeneAttribute or PermutationGeneAttribute)) continue;
+            if (attributeName is not GeneAttribute) continue;
             foreach (var named in attribute.NamedArguments)
             {
                 switch (named.Key)
@@ -1175,8 +1174,8 @@ internal static class Parser
             }
         }
 
-        if (HasAttribute(property, BinaryGeneAttribute)) Invalid("[BinaryGene] does not apply; the child declares its own genes");
-        if (HasAttribute(property, PermutationGeneAttribute)) Invalid("[PermutationGene] does not apply; the child declares its own genes");
+        if (HasAttribute(property, BinaryAttribute)) Invalid("[Binary] does not apply; the child declares its own genes");
+        if (HasAttribute(property, PermutationAttribute)) Invalid("[Permutation] does not apply; the child declares its own genes");
         if (HasAttribute(property, DomainAttribute)) Invalid("[Domain] does not apply; the genes of the child declare their own domains");
 
         if (property.ReturnsByRef || property.ReturnsByRefReadonly)
@@ -1390,19 +1389,26 @@ internal static class Parser
     }
 
     /// <summary>
-    /// A permutation gene: <c>[PermutationGene(Length = n)] partial Span&lt;int&gt; Name { get; }</c>. It is stored as ints
+    /// A permutation gene: <c>[Permutation, Gene(Length = n)] partial Span&lt;int&gt; Name { get; }</c>. It is stored as ints
     /// (n scalars), has no domain (the values are 0..n-1) and counts as n decision variables but one mutable unit.
     /// </summary>
     private static GeneModel? ParsePermutationGene(
-        IPropertySymbol property, AttributeData attr, bool otherGeneAttribute, bool hasDomain,
+        IPropertySymbol property, AttributeData? geneAttr, bool isBinary, bool hasDomain,
         Compilation compilation, LocationInfo? location, List<DiagnosticInfo> diagnostics, int errorsBefore, CancellationToken ct)
     {
         string name = property.Name;
         void Invalid(string reason) => Report(diagnostics, Diagnostics.InvalidPermutationGene, location, name, reason);
 
+        if (isBinary) Invalid("cannot be combined with [Binary]");
+        if (geneAttr is null)
+        {
+            Invalid("[Permutation] needs [Gene(Length = n)] as well");
+            return null;
+        }
+
         int length = 0;
         double factor = 1;
-        foreach (var named in attr.NamedArguments)
+        foreach (var named in geneAttr.NamedArguments)
         {
             switch (named.Key)
             {
@@ -1411,7 +1417,6 @@ internal static class Parser
             }
         }
 
-        if (otherGeneAttribute) Invalid("cannot be combined with [Gene] or [BinaryGene]");
         if (hasDomain) Invalid("[Domain] does not apply; the values are always 0..Length-1");
         if (property.ReturnsByRef || property.ReturnsByRefReadonly || SpanElement(property.Type)?.SpecialType != SpecialType.System_Int32)
             Invalid("must be declared as 'partial Span<int> Name { get; }' (or ReadOnlySpan<int>)");
@@ -1774,7 +1779,7 @@ internal static class Parser
     // ---- helpers ----------------------------------------------------------------------------
 
     private static bool IsGene(IPropertySymbol property) =>
-        HasAttribute(property, GeneAttribute) || HasAttribute(property, BinaryGeneAttribute) || HasAttribute(property, PermutationGeneAttribute);
+        HasAttribute(property, GeneAttribute) || HasAttribute(property, BinaryAttribute) || HasAttribute(property, PermutationAttribute);
 
     private static bool IsStubCandidate(IPropertySymbol property) =>
         !property.IsStatic && property.IsPartialDefinition && property.PartialImplementationPart is null && IsGene(property);

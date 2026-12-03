@@ -43,10 +43,6 @@ internal static class Diagnostics
         "GA004", "Gene must be a partial instance property",
         "Gene '{0}' must be a non-static property declared 'partial' without an implementation");
 
-    public static readonly DiagnosticDescriptor ConflictingGeneAttributes = Error(
-        "GA005", "Conflicting gene attributes",
-        "Gene '{0}' cannot have both [Gene] and [BinaryGene]");
-
     public static readonly DiagnosticDescriptor InvalidGeneShape = Error(
         "GA006", "Invalid gene property shape",
         "Gene '{0}': {1}");
@@ -129,7 +125,7 @@ internal static class Diagnostics
 
     public static readonly DiagnosticDescriptor EmptyGenome = Error(
         "GA019", "Genome has no genes",
-        "Genome '{0}' must declare at least one [Gene] or [BinaryGene] property");
+        "Genome '{0}' must declare at least one [Gene] property");
 
     public static readonly DiagnosticDescriptor DomainNotRepresentable = Error(
         "GA028", "Gene domain is not representable",
@@ -149,7 +145,7 @@ internal static class Diagnostics
 
     public static readonly DiagnosticDescriptor DomainWithoutGene = Error(
         "GA032", "Domain without a gene",
-        "Property '{0}' has [Domain] but no [Gene] or [BinaryGene] attribute");
+        "Property '{0}' has [Domain] but no [Gene] attribute");
 
     public static readonly DiagnosticDescriptor IntegerGeneRequiresDomain = Error(
         "GA033", "Integer gene requires a domain",

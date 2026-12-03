@@ -15,7 +15,7 @@ public readonly ref partial struct Engine
     [Gene, Domain(0, 1)] public partial ref float Power { get; }
     [Gene(Length = 3), Domain(-5, 5)] public partial Span<double> Cylinders { get; }
     [Gene, Domain(0, 9)] public partial ref int Gear { get; }
-    [BinaryGene(Bits = 10), Domain(0, 1)] public partial float Tune { get; set; }
+    [Binary(Bits = 10), Gene, Domain(0, 1)] public partial float Tune { get; set; }
     [Gene] public partial Fuel Fuel { get; set; }
 }
 
@@ -25,7 +25,7 @@ public readonly ref partial struct Wheel
 {
     [Gene(Length = 2), Domain(0, 1)] public partial Span<float> Pressure { get; }
     [Gene, Domain(0, 3)] public partial ref int Id { get; }
-    [PermutationGene(Length = 5)] public partial Span<int> Lugs { get; }
+    [Permutation, Gene(Length = 5)] public partial Span<int> Lugs { get; }
 }
 
 [Genome]
@@ -610,8 +610,8 @@ public class NestedGenomeTests
         { "GA045", ChildE + "[Genome] public ref partial struct P { [Gene(Length = -3)] public partial GenomeSpan<E> C { get; } }" },
         { "GA045", ChildE + "[Genome] public ref partial struct P { [Gene(Length = 2)] public partial E C { get; } }" },
         { "GA045", ChildE + "[Genome] public ref partial struct P { [Gene(Length = 1)] public partial E C { get; } }" },
-        { "GA045", ChildE + "[Genome] public ref partial struct P { [BinaryGene] public partial E C { get; } }" },
-        { "GA045", ChildE + "[Genome] public ref partial struct P { [PermutationGene(Length = 2)] public partial E C { get; } }" },
+        { "GA045", ChildE + "[Genome] public ref partial struct P { [Binary, Gene] public partial E C { get; } }" },
+        { "GA045", ChildE + "[Genome] public ref partial struct P { [Permutation, Gene(Length = 2)] public partial E C { get; } }" },
         { "GA045", ChildE + "[Genome] public ref partial struct P { [Gene, Domain(0, 1)] public partial E C { get; } }" },
         { "GA045", ChildE + "[Genome] public ref partial struct P { [Gene(Length = 1 << 30)] public partial GenomeSpan<E> C { get; } }" },
         { "GA045", "[Genome] public partial struct E { [Gene] public partial ref float X { get; } } [Genome] public ref partial struct P { [Gene] public partial E C { get; } }" },
@@ -639,7 +639,7 @@ public class NestedGenomeTests
 
     [Theory]
     [InlineData(ChildE + "[Genome] public ref partial struct P { [Gene] public partial E C { get; set; } [Gene] public partial ref float X { get; } }")]
-    [InlineData(ChildE + "[Genome] public ref partial struct P { [Gene(Length = 2), BinaryGene] public partial GenomeSpan<E> C { get; } }")]
+    [InlineData(ChildE + "[Genome] public ref partial struct P { [Gene(Length = 2), Binary] public partial GenomeSpan<E> C { get; } }")]
     [InlineData(ChildE + "[Genome] public ref partial struct P { [Gene, Domain(0, 1), GaussianMutation, UniformCrossover] public partial E C { get; } }")]
     [InlineData(ChildE + "[Genome] public ref partial struct P { [Gene] public partial GenomeSpan<E> C { get; } [Gene] public partial ref float X { get; } }")]
     [InlineData(ChildE + "[Genome] public ref partial struct P { [Gene(Length = 1 << 30)] public partial GenomeSpan<E> C { get; } [Gene] public partial ref float X { get; } }")]

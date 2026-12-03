@@ -29,7 +29,7 @@ namespace GA;
 /// <para>
 /// A <c>Span&lt;T&gt;</c> gene of real or integer kind may use a sequence mutation (<see cref="InversionMutationAttribute"/>,
 /// <see cref="SwapMutationAttribute"/>, <see cref="InsertionMutationAttribute"/>, <see cref="ScrambleMutationAttribute"/>)
-/// instead of a per-scalar one; it then counts as one mutable unit. Permutations use <see cref="PermutationGeneAttribute"/>.
+/// instead of a per-scalar one; it then counts as one mutable unit. For permutations add <see cref="PermutationAttribute"/>.
 /// </para>
 /// </summary>
 [AttributeUsage(AttributeTargets.Property, Inherited = false)]

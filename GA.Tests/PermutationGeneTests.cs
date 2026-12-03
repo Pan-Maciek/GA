@@ -5,54 +5,54 @@ namespace GA.Tests;
 [Genome]
 public readonly ref partial struct PermOx
 {
-    [PermutationGene(Length = 1), OrderCrossover, InversionMutation] public partial Span<int> P1 { get; }
-    [PermutationGene(Length = 2), OrderCrossover, InversionMutation] public partial Span<int> P2 { get; }
-    [PermutationGene(Length = 3), OrderCrossover, InversionMutation] public partial Span<int> P3 { get; }
-    [PermutationGene(Length = 10)] public partial Span<int> P10 { get; } // defaults: OX1 and inversion
-    [PermutationGene(Length = 300), OrderCrossover, InversionMutation] public partial Span<int> P300 { get; }
-    [PermutationGene(Length = 1000), OrderCrossover, InversionMutation] public partial Span<int> P1000 { get; }
+    [Permutation, Gene(Length = 1), OrderCrossover, InversionMutation] public partial Span<int> P1 { get; }
+    [Permutation, Gene(Length = 2), OrderCrossover, InversionMutation] public partial Span<int> P2 { get; }
+    [Permutation, Gene(Length = 3), OrderCrossover, InversionMutation] public partial Span<int> P3 { get; }
+    [Permutation, Gene(Length = 10)] public partial Span<int> P10 { get; } // defaults: OX1 and inversion
+    [Permutation, Gene(Length = 300), OrderCrossover, InversionMutation] public partial Span<int> P300 { get; }
+    [Permutation, Gene(Length = 1000), OrderCrossover, InversionMutation] public partial Span<int> P1000 { get; }
 }
 
 [Genome]
 public readonly ref partial struct PermPmx
 {
-    [PermutationGene(Length = 1), PartiallyMappedCrossover, SwapMutation] public partial Span<int> P1 { get; }
-    [PermutationGene(Length = 2), PartiallyMappedCrossover, SwapMutation] public partial Span<int> P2 { get; }
-    [PermutationGene(Length = 3), PartiallyMappedCrossover, SwapMutation] public partial Span<int> P3 { get; }
-    [PermutationGene(Length = 10), PartiallyMappedCrossover, SwapMutation] public partial Span<int> P10 { get; }
-    [PermutationGene(Length = 300), PartiallyMappedCrossover, SwapMutation] public partial Span<int> P300 { get; }
-    [PermutationGene(Length = 1000), PartiallyMappedCrossover, SwapMutation] public partial Span<int> P1000 { get; }
+    [Permutation, Gene(Length = 1), PartiallyMappedCrossover, SwapMutation] public partial Span<int> P1 { get; }
+    [Permutation, Gene(Length = 2), PartiallyMappedCrossover, SwapMutation] public partial Span<int> P2 { get; }
+    [Permutation, Gene(Length = 3), PartiallyMappedCrossover, SwapMutation] public partial Span<int> P3 { get; }
+    [Permutation, Gene(Length = 10), PartiallyMappedCrossover, SwapMutation] public partial Span<int> P10 { get; }
+    [Permutation, Gene(Length = 300), PartiallyMappedCrossover, SwapMutation] public partial Span<int> P300 { get; }
+    [Permutation, Gene(Length = 1000), PartiallyMappedCrossover, SwapMutation] public partial Span<int> P1000 { get; }
 }
 
 [Genome]
 public readonly ref partial struct PermCx
 {
-    [PermutationGene(Length = 1), CycleCrossover, InsertionMutation] public partial Span<int> P1 { get; }
-    [PermutationGene(Length = 2), CycleCrossover, InsertionMutation] public partial Span<int> P2 { get; }
-    [PermutationGene(Length = 3), CycleCrossover, InsertionMutation] public partial Span<int> P3 { get; }
-    [PermutationGene(Length = 10), CycleCrossover, InsertionMutation] public partial Span<int> P10 { get; }
-    [PermutationGene(Length = 300), CycleCrossover, InsertionMutation] public partial Span<int> P300 { get; }
-    [PermutationGene(Length = 1000), CycleCrossover, InsertionMutation] public partial Span<int> P1000 { get; }
+    [Permutation, Gene(Length = 1), CycleCrossover, InsertionMutation] public partial Span<int> P1 { get; }
+    [Permutation, Gene(Length = 2), CycleCrossover, InsertionMutation] public partial Span<int> P2 { get; }
+    [Permutation, Gene(Length = 3), CycleCrossover, InsertionMutation] public partial Span<int> P3 { get; }
+    [Permutation, Gene(Length = 10), CycleCrossover, InsertionMutation] public partial Span<int> P10 { get; }
+    [Permutation, Gene(Length = 300), CycleCrossover, InsertionMutation] public partial Span<int> P300 { get; }
+    [Permutation, Gene(Length = 1000), CycleCrossover, InsertionMutation] public partial Span<int> P1000 { get; }
 }
 
 [Genome]
 public readonly ref partial struct PermScramble
 {
-    [PermutationGene(Length = 1), ScrambleMutation] public partial Span<int> P1 { get; }
-    [PermutationGene(Length = 2), ScrambleMutation] public partial Span<int> P2 { get; }
-    [PermutationGene(Length = 3), ScrambleMutation] public partial Span<int> P3 { get; }
-    [PermutationGene(Length = 10), ScrambleMutation] public partial Span<int> P10 { get; }
-    [PermutationGene(Length = 300), ScrambleMutation] public partial Span<int> P300 { get; }
-    [PermutationGene(Length = 1000), ScrambleMutation] public partial Span<int> P1000 { get; }
+    [Permutation, Gene(Length = 1), ScrambleMutation] public partial Span<int> P1 { get; }
+    [Permutation, Gene(Length = 2), ScrambleMutation] public partial Span<int> P2 { get; }
+    [Permutation, Gene(Length = 3), ScrambleMutation] public partial Span<int> P3 { get; }
+    [Permutation, Gene(Length = 10), ScrambleMutation] public partial Span<int> P10 { get; }
+    [Permutation, Gene(Length = 300), ScrambleMutation] public partial Span<int> P300 { get; }
+    [Permutation, Gene(Length = 1000), ScrambleMutation] public partial Span<int> P1000 { get; }
 }
 
 [Genome]
 public readonly ref partial struct PermRates
 {
-    [PermutationGene(Length = 10, MutationRateFactor = 0.5), SwapMutation] public partial Span<int> Half { get; }
-    [PermutationGene(Length = 10), SwapMutation] public partial Span<int> Plain { get; }
-    [PermutationGene(Length = 10, MutationRateFactor = 4), SwapMutation] public partial Span<int> Quad { get; }
-    [PermutationGene(Length = 10, MutationRateFactor = 0), SwapMutation] public partial Span<int> Frozen { get; }
+    [Permutation, Gene(Length = 10, MutationRateFactor = 0.5), SwapMutation] public partial Span<int> Half { get; }
+    [Permutation, Gene(Length = 10), SwapMutation] public partial Span<int> Plain { get; }
+    [Permutation, Gene(Length = 10, MutationRateFactor = 4), SwapMutation] public partial Span<int> Quad { get; }
+    [Permutation, Gene(Length = 10, MutationRateFactor = 0), SwapMutation] public partial Span<int> Frozen { get; }
     [Gene(Length = 10, MutationRateFactor = 0.5), Domain(0, 100), SwapMutation] public partial Span<int> HalfSeq { get; }
 }
 
@@ -71,7 +71,7 @@ public readonly ref partial struct SeqGenome
 [Genome]
 public readonly ref partial struct HeuristicGenome
 {
-    [PermutationGene(Length = 10)] public partial Span<int> Order { get; }                           // D 10, U 1
+    [Permutation, Gene(Length = 10)] public partial Span<int> Order { get; }                           // D 10, U 1
     [Gene, Domain(-1, 1)] public partial ref float Single { get; }                                   // D 1,  U 1
     [Gene(Length = 5), Domain(-1, 1)] public partial Span<float> Plain { get; }                      // D 5,  U 5
     [Gene(Length = 3), Domain(-1, 1), InversionMutation] public partial Span<Pt> Points { get; }    // D 6,  U 1
@@ -82,9 +82,9 @@ public readonly ref partial struct HeuristicGenome
 [Genome]
 public readonly ref partial struct PermEngine
 {
-    [PermutationGene(Length = 12)] public partial Span<int> Ox { get; }
-    [PermutationGene(Length = 300), PartiallyMappedCrossover, SwapMutation] public partial Span<int> Pmx { get; }
-    [PermutationGene(Length = 40), CycleCrossover, InsertionMutation] public partial Span<int> Cx { get; }
+    [Permutation, Gene(Length = 12)] public partial Span<int> Ox { get; }
+    [Permutation, Gene(Length = 300), PartiallyMappedCrossover, SwapMutation] public partial Span<int> Pmx { get; }
+    [Permutation, Gene(Length = 40), CycleCrossover, InsertionMutation] public partial Span<int> Cx { get; }
     [Gene(Length = 8), Domain(-1, 1), ScrambleMutation] public partial Span<float> Seq { get; }
 
     /// <summary>Wants every gene sorted: identity permutations and a ramp.</summary>

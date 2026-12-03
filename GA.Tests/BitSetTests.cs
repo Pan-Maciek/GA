@@ -114,7 +114,7 @@ public class BitSetTests
     }
 
     [Theory]
-    [InlineData("[BinaryGene] public partial bool X { get; set; }")]
+    [InlineData("[Binary, Gene] public partial bool X { get; set; }")]
     [InlineData("[Gene, Domain(0, 1)] public partial bool X { get; set; }")]
     [InlineData("[Gene] public partial ref bool X { get; }")]
     [InlineData("[Gene(Length = 3)] public partial bool X { get; set; }")]

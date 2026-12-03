@@ -65,7 +65,7 @@ public class GeneratorTests
         {
             [Gene(Length = 4), Domain(-10, 10)] public partial Span<P> Points { get; }
             [Gene, Domain(0, 9)] public partial ref int N { get; }
-            [BinaryGene, Domain(0, 1)] public partial float R { get; set; }
+            [Binary, Gene, Domain(0, 1)] public partial float R { get; set; }
         }
 
         public static class Outer2 { }
@@ -123,7 +123,7 @@ public class GeneratorTests
             {
                 [Gene(Length = 3), Domain(-1, 1)] public partial Span<float> A { get; }
                 [Gene, Domain(0, 9)] public partial ref int B { get; }
-                [BinaryGene(Bits = 3)] public partial float C { get; set; }
+                [Binary(Bits = 3), Gene] public partial float C { get; set; }
                 [Gene(Length = 2), Domain(-1, 1)] public partial Span<float> D { get; }
                 [Gene] public partial double E { get; set; }
             }
@@ -163,11 +163,11 @@ public class GeneratorTests
             [Genome]
             public readonly ref partial struct G
             {
-                [BinaryGene(Bits = 12), Domain(0, 1)] public partial float B1 { get; set; }
+                [Binary(Bits = 12), Gene, Domain(0, 1)] public partial float B1 { get; set; }
                 [Gene] public partial float MiddleFloat { get; set; }
-                [BinaryGene(Bits = 20), Domain(0, 1)] public partial float B2 { get; set; }
+                [Binary(Bits = 20), Gene, Domain(0, 1)] public partial float B2 { get; set; }
                 [Gene] public partial Mode M { get; set; }
-                [BinaryGene(Bits = 10), Domain(0, 1)] public partial float B3 { get; set; }
+                [Binary(Bits = 10), Gene, Domain(0, 1)] public partial float B3 { get; set; }
             }
             """);
         Assert.Empty(result.GeneratorDiagnostics);
@@ -186,15 +186,15 @@ public class GeneratorTests
     {
         { "GA001", "[Genome] public partial struct G { [Gene] public partial ref int N { get; } }" },
         { "GA004", "[Genome] public ref partial struct G { [Gene] public int N { get; set; } }" },
-        { "GA005", "[Genome] public ref partial struct G { [Gene, BinaryGene] public partial int N { get; set; } }" },
+        { "GA008", "[Genome] public ref partial struct G { [Binary, Domain(0, 5)] public partial int N { get; set; } }" }, // no [Gene]
         { "GA006", "[Genome] public ref partial struct G { [Gene] public partial Span<float> X { get; } }" },
         { "GA007", "[Genome] public ref partial struct G { [Gene] public partial ref decimal X { get; } }" },
         { "GA007", "public record struct Mixed(float A, string B); [Genome] public ref partial struct G { [Gene] public partial ref Mixed X { get; } }" },
-        { "GA008", "[Genome] public ref partial struct G { [BinaryGene(Length = 3)] public partial Span<float> X { get; } }" },
+        { "GA008", "[Genome] public ref partial struct G { [Binary, Gene(Length = 3)] public partial Span<float> X { get; } }" },
         { "GA009", "[Genome] public ref partial struct G { [Gene, Domain(5, -5)] public partial ref float X { get; } }" },
         { "GA011", "[Genome] public ref partial struct G { [Gene, GaussianMutation, RandomResetMutation] public partial ref float X { get; } }" },
         { "GA012", "[Genome] public ref partial struct G { [Gene, CreepMutation] public partial ref float X { get; } }" },
-        { "GA012", "[Genome] public ref partial struct G { [BinaryGene, BlendCrossover] public partial float X { get; set; } }" },
+        { "GA012", "[Genome] public ref partial struct G { [Binary, Gene, BlendCrossover] public partial float X { get; set; } }" },
         { "GA013", "public struct Op { } [Genome] public ref partial struct G { [Gene, Mutation<Op>] public partial ref float X { get; } }" },
         { "GA014", "[Genome] public ref partial struct G { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { }" },
         { "GA015", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { [Fitness] public float A(G g) => 0; [Fitness] public float B(G g) => 0; }" },
@@ -217,8 +217,8 @@ public class GeneratorTests
         { "GA031", "[Genome] internal readonly ref partial struct G { [Gene] public partial ref float X { get; } } [Problem] public sealed partial class P { [Fitness] internal float F(G g) => 0; }" },
         { "GA032", "[Genome] public ref partial struct G { [Gene] public partial ref float X { get; } [Domain(0, 1)] public float Y { get; set; } }" },
         { "GA033", "[Genome] public ref partial struct G { [Gene] public partial ref int X { get; } }" },
-        { "GA033", "[Genome] public ref partial struct G { [BinaryGene(Bits = 4)] public partial int X { get; set; } }" },
-        { "GA034", "public enum E { A, B } [Genome] public ref partial struct G { [BinaryGene] public partial E X { get; set; } }" },
+        { "GA033", "[Genome] public ref partial struct G { [Binary(Bits = 4), Gene] public partial int X { get; set; } }" },
+        { "GA034", "public enum E { A, B } [Genome] public ref partial struct G { [Binary, Gene] public partial E X { get; set; } }" },
         { "GA034", "public enum E { A, B } [Genome] public ref partial struct G { [Gene(Length = 3), Domain(0, 1)] public partial Span<E> X { get; } }" },
         { "GA034", "public enum E { A, B } [Genome] public ref partial struct G { [Gene] public partial ref E X { get; } }" },
         { "GA034", "public enum E { A, B } [Genome] public ref partial struct G { [Gene, Domain(0, 1)] public partial E X { get; set; } }" },
@@ -253,7 +253,7 @@ public class GeneratorTests
         { "GA042", "[Genome] public ref partial struct G { [Gene(MutationRateFactor = -1)] public partial ref float X { get; } }" },
         { "GA042", "[Genome] public ref partial struct G { [Gene(MutationRateFactor = double.NaN)] public partial ref float X { get; } }" },
         { "GA042", "[Genome] public ref partial struct G { [Gene(MutationRateFactor = double.PositiveInfinity), Domain(0, 3)] public partial ref int X { get; } }" },
-        { "GA042", "[Genome] public ref partial struct G { [BinaryGene(MutationRateFactor = -0.5), Domain(0, 1)] public partial float X { get; set; } }" },
+        { "GA042", "[Genome] public ref partial struct G { [Binary, Gene(MutationRateFactor = -0.5), Domain(0, 1)] public partial float X { get; set; } }" },
         { "GA042", "public enum E { A, B } [Genome] public ref partial struct G { [Gene(MutationRateFactor = -2)] public partial E X { get; set; } }" },
     };
 
@@ -297,7 +297,7 @@ public class GeneratorTests
 
     [Theory]
     [InlineData("[Genome] public ref partial struct G { [Gene] public partial ref float Ok { get; } [Gene] public partial Span<float> Bad { get; } }")]
-    [InlineData("[Genome] public ref partial struct G { [Gene] public partial ref decimal Bad { get; } [BinaryGene, Domain(9, 1)] public partial int Worse { get; set; } }")]
+    [InlineData("[Genome] public ref partial struct G { [Gene] public partial ref decimal Bad { get; } [Binary, Gene, Domain(9, 1)] public partial int Worse { get; set; } }")]
     public void Invalid_genes_do_not_cause_cascading_compiler_errors(string source)
     {
         var result = Run(source);
@@ -310,7 +310,7 @@ public class GeneratorTests
     {
         const string body = "public enum E {{ A, B, C }} [Genome] public readonly ref partial struct G {{ " +
             "[Gene(Length = 20{0}), Domain(-1, 1)] public partial Span<float> S {{ get; }} " +
-            "[BinaryGene(Bits = 20{0}), Domain(0, 1)] public partial float B {{ get; set; }} " +
+            "[Binary(Bits = 20), Gene({1}), Domain(0, 1)] public partial float B {{ get; set; }} " +
             "[Gene({1})] public partial E M {{ get; set; }} }}";
         var plain = Run(string.Format(body, "", ""));
         var one = Run(string.Format(body, ", MutationRateFactor = 1", "MutationRateFactor = 1"));
@@ -332,8 +332,8 @@ public class GeneratorTests
             {
                 [Gene(Length = 20, MutationRateFactor = 0.5), Domain(-1, 1)] public partial Span<float> S { get; }
                 [Gene(Length = 20, MutationRateFactor = 0.5), Domain(-1, 1)] public partial Span<float> T { get; }
-                [BinaryGene(Bits = 20, MutationRateFactor = 2), Domain(0, 1)] public partial float B1 { get; set; }
-                [BinaryGene(Bits = 20, MutationRateFactor = 3), Domain(0, 1)] public partial float B2 { get; set; }
+                [Binary(Bits = 20), Gene(MutationRateFactor = 2), Domain(0, 1)] public partial float B1 { get; set; }
+                [Binary(Bits = 20), Gene(MutationRateFactor = 3), Domain(0, 1)] public partial float B2 { get; set; }
                 [Gene(MutationRateFactor = 0)] public partial E Frozen { get; set; }
             }
             """);
@@ -358,9 +358,9 @@ public class GeneratorTests
             [Genome]
             public readonly ref partial struct G
             {
-                [BinaryGene(Bits = 12, MutationRateFactor = 2), Domain(0, 1)] public partial float A { get; set; }
-                [BinaryGene(Bits = 12, MutationRateFactor = 2), Domain(0, 1)] public partial float B { get; set; }
-                [BinaryGene(Bits = 12), Domain(0, 1)] public partial float C { get; set; }
+                [Binary(Bits = 12), Gene(MutationRateFactor = 2), Domain(0, 1)] public partial float A { get; set; }
+                [Binary(Bits = 12), Gene(MutationRateFactor = 2), Domain(0, 1)] public partial float B { get; set; }
+                [Binary(Bits = 12), Gene, Domain(0, 1)] public partial float C { get; set; }
             }
             """);
         Assert.Empty(result.CompilationErrors);
