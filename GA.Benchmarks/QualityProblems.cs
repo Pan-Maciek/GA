@@ -92,30 +92,112 @@ public sealed partial class RandomTsp
     }
 }
 
-[Genome]
-public readonly ref partial struct Pack
+/// <summary>Quadratic assignment: facility i goes to location <c>Order[i]</c>. A permutation problem without tours or neighbours.</summary>
+[Genome] public readonly ref partial struct Assignment60 { [Permutation, Gene(Length = 60)] public partial Span<int> Order { get; } }
+
+/// <summary>Random symmetric flows and locations in the unit square. <see cref="Reference"/> is near-optimal, not proven.</summary>
+[Problem]
+public sealed partial class RandomAssignment
 {
-    [Gene(Length = 100)] public partial BitSet Taken { get; }
+    private const int N = 60;
+    private readonly double[] _flow = new double[N * N], _distance = new double[N * N];
+
+    public RandomAssignment(int seed)
+    {
+        var random = new Random(seed);
+        var x = Enumerable.Range(0, N).Select(_ => random.NextDouble()).ToArray();
+        var y = Enumerable.Range(0, N).Select(_ => random.NextDouble()).ToArray();
+        for (int i = 0; i < N; i++)
+        {
+            for (int j = 0; j < i; j++)
+            {
+                _flow[i * N + j] = _flow[j * N + i] = random.Next(4) == 0 ? random.Next(1, 10) : 0;
+                _distance[i * N + j] = _distance[j * N + i] = Math.Sqrt(Math.Pow(x[i] - x[j], 2) + Math.Pow(y[i] - y[j], 2));
+            }
+        }
+        Reference = IteratedLocalSearch(random, rounds: 2000);
+    }
+
+    public double Reference { get; }
+
+    [Fitness(Goal.Minimize)] public double Cost(Assignment60 assignment) => Cost(assignment.Order);
+
+    private double Cost(ReadOnlySpan<int> order)
+    {
+        double cost = 0;
+        for (int i = 0; i < N; i++)
+            for (int j = 0; j < i; j++)
+                cost += _flow[i * N + j] * _distance[order[i] * N + order[j]];
+        return cost;
+    }
+
+    /// <summary>Best swap improvements from a random start, then repeatedly: a few random swaps, improve again, keep if not worse.</summary>
+    private double IteratedLocalSearch(Random random, int rounds)
+    {
+        var order = Enumerable.Range(0, N).ToArray();
+        random.Shuffle(order);
+        Improve(order);
+        double best = Cost(order);
+        for (int r = 0; r < rounds; r++)
+        {
+            var candidate = (int[])order.Clone();
+            for (int k = random.Next(3, 12); k > 0; k--)
+            {
+                int i = random.Next(N), j = random.Next(N);
+                (candidate[i], candidate[j]) = (candidate[j], candidate[i]);
+            }
+            Improve(candidate);
+            double cost = Cost(candidate);
+            if (cost > best) continue;
+            (best, order) = (cost, candidate);
+        }
+        return best;
+    }
+
+    private void Improve(int[] order)
+    {
+        for (bool improved = true; improved;)
+        {
+            improved = false;
+            for (int a = 0; a < N; a++)
+            {
+                for (int b = 0; b < a; b++)
+                {
+                    double delta = 0;
+                    for (int k = 0; k < N; k++)
+                        if (k != a && k != b)
+                            delta += (_flow[a * N + k] - _flow[b * N + k]) * (_distance[order[b] * N + order[k]] - _distance[order[a] * N + order[k]]);
+                    if (delta >= -1e-9) continue;
+                    (order[a], order[b]) = (order[b], order[a]);
+                    improved = true;
+                }
+            }
+        }
+    }
 }
+
+[Genome] public readonly ref partial struct Pack100 { [Gene(Length = 100)] public partial BitSet Taken { get; } }
+[Genome] public readonly ref partial struct Pack500 { [Gene(Length = 500)] public partial BitSet Taken { get; } }
 
 /// <summary>0/1 knapsack with a capacity constraint; <see cref="Optimum"/> is exact (dynamic programming).</summary>
 [Problem]
 public sealed partial class Knapsack
 {
-    private readonly int[] _weight = new int[100], _value = new int[100];
+    private readonly int[] _weight, _value;
     private readonly int _capacity;
 
-    public Knapsack(int seed)
+    public Knapsack(int items, int seed)
     {
         var random = new Random(seed);
-        for (int i = 0; i < _weight.Length; i++)
+        (_weight, _value) = (new int[items], new int[items]);
+        for (int i = 0; i < items; i++)
         {
             _weight[i] = random.Next(10, 101);
             _value[i] = _weight[i] + random.Next(-10, 11); // value and weight correlate: greedy choices are not enough
         }
         _capacity = _weight.Sum() / 3;
         var best = new int[_capacity + 1];
-        for (int i = 0; i < _weight.Length; i++)
+        for (int i = 0; i < items; i++)
             for (int c = _capacity; c >= _weight[i]; c--)
                 best[c] = Math.Max(best[c], best[c - _weight[i]] + _value[i]);
         Optimum = best[_capacity];
@@ -123,28 +205,80 @@ public sealed partial class Knapsack
 
     public double Optimum { get; }
 
-    [Fitness(Goal.Maximize)] public double Value(Pack pack) => Sum(pack, _value);
-    [Constraint] public double Overweight(Pack pack) => Sum(pack, _weight) - _capacity;
+    [Fitness(Goal.Maximize)] public double Value100(Pack100 pack) => Sum(pack.Taken, _value);
+    [Fitness(Goal.Maximize)] public double Value500(Pack500 pack) => Sum(pack.Taken, _value);
+    [Constraint] public double Overweight100(Pack100 pack) => Sum(pack.Taken, _weight) - _capacity;
+    [Constraint] public double Overweight500(Pack500 pack) => Sum(pack.Taken, _weight) - _capacity;
 
-    private static int Sum(Pack pack, int[] amounts)
+    private static int Sum(BitSet taken, int[] amounts)
     {
         int sum = 0;
-        foreach (int i in pack.Taken.SetBits) sum += amounts[i];
+        foreach (int i in taken.SetBits) sum += amounts[i];
         return sum;
     }
 }
 
-/// <summary>Multimodal, global minimum 0; the default operators for real genes.</summary>
-[Genome]
-public readonly ref partial struct Rastrigin20
-{
-    [Gene(Length = 20), Domain(-5.12, 5.12)] public partial Span<double> X { get; }
+[Genome] public readonly ref partial struct Real10 { [Gene(Length = 10), Domain(-5, 5)] public partial Span<double> X { get; } }
+[Genome] public readonly ref partial struct Real50 { [Gene(Length = 50), Domain(-5, 5)] public partial Span<double> X { get; } }
 
-    [Fitness(Goal.Minimize)]
-    public double Value()
+public enum Landscape { Rastrigin, Rosenbrock, Ackley, Griewank }
+
+/// <summary>
+/// Standard test functions with minimum 0. The minimum is moved to a random point (different per seed), because
+/// crossovers that average or blend favour the middle of the domain.
+/// </summary>
+[Problem]
+public sealed partial class RealFunction
+{
+    private readonly Landscape _landscape;
+    private readonly double[] _shift;
+
+    public RealFunction(Landscape landscape, int dimensions, int seed)
     {
-        double sum = 10.0 * X.Length;
-        foreach (double x in X) sum += x * x - 10.0 * Math.Cos(2.0 * Math.PI * x);
-        return sum;
+        _landscape = landscape;
+        var random = new Random(seed);
+        _shift = Enumerable.Range(0, dimensions).Select(_ => 6 * random.NextDouble() - 3).ToArray();
+    }
+
+    [Fitness(Goal.Minimize)] public double Value10(Real10 genome) => Value(genome.X);
+    [Fitness(Goal.Minimize)] public double Value50(Real50 genome) => Value(genome.X);
+
+    private double Value(ReadOnlySpan<double> x)
+    {
+        double sum = 0, product = 1, cosines = 0;
+        int n = x.Length;
+        switch (_landscape)
+        {
+            case Landscape.Rastrigin:
+                for (int i = 0; i < n; i++)
+                {
+                    double z = x[i] - _shift[i];
+                    sum += z * z - 10 * Math.Cos(2 * Math.PI * z) + 10;
+                }
+                return sum;
+            case Landscape.Rosenbrock: // a curved valley; neighbouring variables depend on each other
+                for (int i = 0; i + 1 < n; i++)
+                {
+                    double z = x[i] - _shift[i] + 1, next = x[i + 1] - _shift[i + 1] + 1;
+                    sum += 100 * Math.Pow(next - z * z, 2) + Math.Pow(1 - z, 2);
+                }
+                return sum;
+            case Landscape.Ackley:
+                for (int i = 0; i < n; i++)
+                {
+                    double z = 6 * (x[i] - _shift[i]); // usual domain about [-30, 30]
+                    sum += z * z;
+                    cosines += Math.Cos(2 * Math.PI * z);
+                }
+                return -20 * Math.Exp(-0.2 * Math.Sqrt(sum / n)) - Math.Exp(cosines / n) + 20 + Math.E;
+            default:
+                for (int i = 0; i < n; i++)
+                {
+                    double z = 120 * (x[i] - _shift[i]); // usual domain about [-600, 600]
+                    sum += z * z / 4000;
+                    product *= Math.Cos(z / Math.Sqrt(i + 1));
+                }
+                return sum - product + 1;
+        }
     }
 }

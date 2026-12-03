@@ -10,9 +10,10 @@ namespace GA.Benchmarks;
 /// <remarks>
 /// <code>
 /// dotnet run -c Release --project GA.Benchmarks -- quality                       # generated defaults, all problems
+/// dotnet run -c Release --project GA.Benchmarks -- quality population --problem real        # the real functions
 /// dotnet run -c Release --project GA.Benchmarks -- quality population --problem tsp --seeds 20 --evals 3000000
 /// </code>
-/// Cells: median distance from the reference in percent (Rastrigin: the median value itself), and in how many seeds the
+/// Cells: median distance from the reference in percent (real functions: the median value itself), and in how many seeds the
 /// configuration beat the first one, e.g. <c>3.1 (17)</c>.
 /// </remarks>
 public static class QualityHarness
@@ -25,7 +26,10 @@ public static class QualityHarness
     {
         "defaults" => [new("defaults", o => o)],
         "population" => [new("defaults", o => o), .. new[] { 50, 100, 200, 300, 500, 1000 }.Select(p =>
-            new Config($"population {p}", o => WithPopulation(o, p)))],
+            new Config($"population {p}", o => WithPopulation(o, p))),
+            // The generated defaults use tournament 2 below 200 individuals.
+            .. new[] { 50, 100 }.Select(p => new Config($"population {p}, tournament 2",
+                o => WithPopulation(o, p) with { Selection = Selection.Tournament(2) }))],
         "pressure" => [new("defaults", o => o), .. new[] { 2, 3, 5 }.Select(t =>
             new Config($"tournament {t}", o => o with { Selection = Selection.Tournament(t) }))],
         "rates" => [new("defaults", o => o),
@@ -84,18 +88,40 @@ public static class QualityHarness
         Tsp<Tour50>(50);
         Tsp<Tour100>(100);
         Tsp<Tour200>(200);
-        if ("knapsack".Contains(filter))
+        if ("assignment60".Contains(filter))
         {
-            var problems = Enumerable.Range(0, seeds).Select(s => new Knapsack(s)).ToArray();
-            Compare<Pack>("knapsack", "% below the optimum", configs, budgets, seeds, threads,
-                s => problems[s], (s, best) => 100 * (1 - best / problems[s].Optimum));
+            var problems = new RandomAssignment[seeds];
+            Parallel.For(0, seeds, new ParallelOptions { MaxDegreeOfParallelism = threads }, s => problems[s] = new RandomAssignment(s));
+            Compare<Assignment60>("assignment60", "% above the reference cost", configs, budgets, seeds, threads,
+                s => problems[s], (s, best) => 100 * (best / problems[s].Reference - 1));
         }
-        if ("rastrigin".Contains(filter))
-            Compare<Rastrigin20>("rastrigin", "value, optimum 0", configs, budgets, seeds, threads, null, (_, best) => best);
+
+        void Pack<TPack>(int items) where TPack : IGenome<TPack>, allows ref struct
+        {
+            if (!$"knapsack{items}".Contains(filter)) return;
+            var problems = Enumerable.Range(0, seeds).Select(s => new Knapsack(items, s)).ToArray();
+            Compare<TPack>($"knapsack{items}", "% below the optimum", configs, budgets, seeds, threads,
+                s => (IProblem<TPack>)(object)problems[s], (s, best) => 100 * (1 - best / problems[s].Optimum));
+        }
+        Pack<Pack100>(100);
+        Pack<Pack500>(500);
+
+        void Real<TReal>(Landscape landscape, int dimensions) where TReal : IGenome<TReal>, allows ref struct
+        {
+            string name = $"{landscape}{dimensions}".ToLowerInvariant();
+            if (!name.Contains(filter) && filter != "real") return;
+            Compare<TReal>(name, "value, optimum 0", configs, budgets, seeds, threads,
+                s => (IProblem<TReal>)(object)new RealFunction(landscape, dimensions, s), (_, best) => best);
+        }
+        foreach (var landscape in Enum.GetValues<Landscape>())
+        {
+            Real<Real10>(landscape, 10);
+            Real<Real50>(landscape, 50);
+        }
     }
 
     private static void Compare<TGenome>(string name, string unit, Config[] configs, long[] budgets, int seeds, int threads,
-        Func<int, IProblem<TGenome>>? problem, Func<int, double, double> gap)
+        Func<int, IProblem<TGenome>> problem, Func<int, double, double> gap)
         where TGenome : IGenome<TGenome>, allows ref struct
     {
         var gaps = new double[configs.Length, seeds, budgets.Length];
@@ -103,7 +129,7 @@ public static class QualityHarness
         {
             int c = k / seeds, s = k % seeds;
             GaOptions Configure(GaOptions o) => configs[c].Change(o) with { Seed = (ulong)s, Parallel = false };
-            var ga = problem is null ? Create<TGenome>(Configure) : new GeneticAlgorithm<TGenome>(problem(s), Configure);
+            var ga = new GeneticAlgorithm<TGenome>(problem(s), Configure);
             int children = ga.PopulationSize - ga.Options.EliteCount;
             long used = ga.PopulationSize;
             for (int b = 0; b < budgets.Length; b++)
@@ -125,13 +151,11 @@ public static class QualityHarness
                 var sorted = Enumerable.Range(0, seeds).Select(s => gaps[c, s, b]).Order().ToArray();
                 double median = (sorted[(seeds - 1) / 2] + sorted[seeds / 2]) / 2;
                 int better = Enumerable.Range(0, seeds).Count(s => gaps[c, s, b] < gaps[0, s, b] - 1e-9);
-                Console.Write($"{(c == 0 ? $"{median:F2}" : $"{median:F2} ({better})"),14}");
+                Console.Write($"{(c == 0 ? Format(median) : $"{Format(median)} ({better})"),14}");
             }
             Console.WriteLine();
         }
     }
 
-    private static GeneticAlgorithm<TGenome> Create<TGenome>(Func<GaOptions, GaOptions> configure)
-        where TGenome : IGenome<TGenome>, allows ref struct
-        => (GeneticAlgorithm<TGenome>)(object)GeneticAlgorithm.Create<Rastrigin20>(configure);
+    private static string Format(double value) => value is < 0.01 and > 1e-12 ? value.ToString("0.0e0") : value.ToString("F2");
 }
