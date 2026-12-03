@@ -110,6 +110,23 @@ public class PermutationGeneratorTests
         Assert.Contains("global::GA.SequenceOperators.Scramble<double>(", g);
     }
 
+    [Theory]
+    [InlineData(100, 99, "200 = 10 × D = 1990, rounded up to a multiple of 10, clamped to [50, 200] because most variables are permutation items")]
+    [InlineData(100, 100, "1000 = 10 × D = 2000, rounded up to a multiple of 10, clamped to [50, 1000]")] // exactly half is not most
+    public void Population_is_capped_lower_when_most_variables_are_permutation_items(int items, int reals, string expected)
+    {
+        var result = GeneratorTests.Run($$"""
+            [Genome]
+            public readonly ref partial struct G
+            {
+                [PermutationGene(Length = {{items}})] public partial Span<int> Order { get; }
+                [Gene(Length = {{reals}}), Domain(-1, 1)] public partial Span<float> Plain { get; }
+            }
+            """);
+        Assert.Empty(result.GeneratorDiagnostics);
+        Assert.Contains("/// PopulationSize  " + expected + "\n", result.Sources.Single().Replace("\r", ""));
+    }
+
     [Fact]
     public void Complexity_is_n_variables_and_one_unit_in_the_generated_docs()
     {
