@@ -607,7 +607,7 @@ public class PermutationGeneTests
         Assert.Equal(9, HeuristicGenome.GeneCount);
         var o = HeuristicGenome.RecommendedOptions;
         Assert.Equal(200, o.PopulationSize);          // 10 x D = 260, capped
-        Assert.Equal(new FixedRate(1f / 9), o.MutationRate);          // 1 / U
+        Assert.Equal(new FixedRate(1f / 15), o.MutationRate);         // 1 / (U + B): B = 6 BLX scalars (Single, Plain)
         Assert.Equal(1300, o.MaxGenerations);          // 50 x D
         Assert.Equal(104, HeuristicGenome.RecordSize); // 12 floats (48 B) + 14 ints (56 B)
 

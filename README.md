@@ -380,6 +380,7 @@ from its complexity:
 - **D**: decision variables. Every real or integer scalar counts once, and each binary or enum gene
   counts once regardless of its bit count. Every `bool` / `BitSet` flag counts once.
 - **U**: mutable units, meaning scalars, enum genes and the bits of binary genes. What the mutation rate applies to.
+- **B**: real scalars bred by BLX-α, the default real crossover. They count twice in the mutation rate.
 
 Nested genomes add their children's D and U, times each `Length`. A permutation gene of n items is n decision variables (D) but exactly **one** mutable unit (U): a mutation
 rearranges it at most once per child. A real or integer `Span` gene with a sequence mutation (below) counts the same
@@ -391,9 +392,15 @@ the default mutation rate of a genome with such a gene is capped at 0.2. On a 20
 | `PopulationSize` | 10 × D, rounded up to 10, clamped to [50, 200] |
 | `EliteCount` | 1% of the population, at least 1 |
 | `Selection` | `Selection.Tournament(5)` at every population |
-| `MutationRate` | 1 / U (one mutated unit per child on average); at most 0.2 with a permutation or sequence-mutated gene |
+| `MutationRate` | 1 / (U + B): one mutated unit per child on average, half a unit on BLX reals; at most 0.2 with a permutation or sequence-mutated gene |
 | `CrossoverRate` | 0.9 |
 | `MaxGenerations` | 50 × D, rounded up to 100, clamped to [200, 5000] |
+
+BLX-α spreads children beyond their parents, so it explores on its own and needs fewer mutations. Measured on eight
+test functions with 10, 20 and 50 variables (`GA.Benchmarks -- quality scale --problem real`), half the rate ended better
+on 23 of the 24 after 1 million evaluations, mostly by orders of magnitude (Ackley with 50 variables after 100,000 evaluations: 2e-8 against 7e-3).
+The exception was Rosenbrock with 10 variables (2.2 against 0.08 after 1 million). With SBX a lower rate was worse everywhere,
+so other crossovers keep 1 / U.
 
 The generated `<remarks>` on `RecommendedOptions` show the actual numbers and how each was derived.
 These rules live in one place (`GA.Generators/OptionsHeuristic.cs`).
@@ -474,9 +481,10 @@ and 3.5% with swap and CX (`GA.Benchmarks -- quality tournament --problem assign
 ERX pays off when evaluations are few. For long runs combine `[InversionMutation, OrOptMutation]`: 3.0% with OX1 and 3.5% with ERX
 at 1 million evaluations, against 14.6% and 13.3% at 100,000. On their own with OX1, Or-opt (10.0%) and displacement (10.3%) ended behind inversion (8.6%).
 
-**Real genes.** `[SbxCrossover, PolynomialMutation]` ended closer to the optimum than the defaults on 50-dimensional Rastrigin,
-Ackley and Griewank functions (Ackley after 1 million evaluations: 7e-9 against 5e-4), mostly thanks to SBX. On Rosenbrock, where
-neighbouring variables depend on each other, the default BLX-α was better (44 against 82).
+**Real genes.** With 50 variables and 1 million evaluations, the defaults (Gaussian and BLX-α) and
+`[SbxCrossover, PolynomialMutation]` both reach the optimum of Rastrigin, Ackley, Griewank, Sphere, Levy and
+Schwefel 2.22. On Rosenbrock, where neighbouring variables depend on each other, the defaults end better (41 against 82),
+and on the ill-conditioned ellipsoid they are faster. SBX is far ahead on Rastrigin at 100,000 evaluations (0.004 against 16).
 
 **Sequence mutations on ordinary genes.** The same six mutation attributes also work on `[Gene(Length = n)] Span<T>`
 genes of real and integer kind, e.g. `[Gene(Length = 20), Domain(0, 9), SwapMutation]`. They move whole items (a
@@ -487,7 +495,7 @@ crossover that creates values, or accept that the value set is fixed by the init
 
 **Per-gene mutation rate.** `[Gene(MutationRateFactor = 0.5)]` (also with `[Binary]`) gives that gene the rate
 `min(1, MutationRate × factor)`. With 0 the gene is never mutated, but crossover still applies. The default
-rate 1 / U counts such genes as if the factor were 1. A permutation gene takes `[Permutation, Gene(Length = n, MutationRateFactor = 0.5)]`.
+rate counts such genes as if the factor were 1. A permutation gene takes `[Permutation, Gene(Length = n, MutationRateFactor = 0.5)]`.
 
 **Rates that change during a run.** `GaOptions.MutationRate` is an `IRate`:
 

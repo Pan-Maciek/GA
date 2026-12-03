@@ -178,12 +178,13 @@ public class OptionsTests
     [Fact]
     public void Recommended_options_follow_genome_complexity()
     {
-        // MixedGenome: D = 12 real + 2 integer + 3 binary genes = 17 variables; U = 14 scalars + 60 bits = 74 units.
+        // MixedGenome: D = 12 real + 2 integer + 3 binary genes = 17 variables; U = 14 scalars + 60 bits = 74 units;
+        // B = 6 real scalars bred by BLX (Weights and Bias; the SBX Positions do not count).
         var o = MixedGenome.RecommendedOptions;
         Assert.Equal(170, o.PopulationSize);   // 10 x D
         Assert.Equal(1, o.EliteCount);         // 1%, at least 1
         Assert.Equal(Selection.Tournament(5), o.Selection);
-        Assert.Equal(1f / 74, Assert.IsType<FixedRate>(o.MutationRate).Value, 1e-6f);
+        Assert.Equal(1f / 80, Assert.IsType<FixedRate>(o.MutationRate).Value, 1e-6f); // 1 / (U + B)
         Assert.Equal(0.9f, o.CrossoverRate);
         Assert.Equal(900, o.MaxGenerations);   // 50 x D = 850, rounded up to 100
 

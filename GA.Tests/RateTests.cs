@@ -79,13 +79,14 @@ public class RateTests
     }
 
     [Fact]
-    public void Fixed_rates_compare_by_value_and_null_means_one_unit_per_child()
+    public void Fixed_rates_compare_by_value_and_null_means_the_recommended_rate()
     {
         GaOptions options = With(Rate.Fixed(0.25f));
         Assert.Equal(new FixedRate(0.25f), options.MutationRate);
         Assert.Equal("0.25", options.MutationRate!.ToString());
         Assert.Equal(0.25f, GeneticAlgorithm.Create<Sphere>(options).MutationRate);
-        Assert.Equal(1f / Sphere.GeneCount, GeneticAlgorithm.Create<Sphere>(With(null)).MutationRate);
+        // Sphere is all BLX reals, so the recommended rate is half a unit per child.
+        Assert.Equal(1f / (2 * Sphere.GeneCount), GeneticAlgorithm.Create<Sphere>(With(null)).MutationRate);
     }
 
     [Fact]

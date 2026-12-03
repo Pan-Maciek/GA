@@ -197,7 +197,8 @@ public class PermutationGeneratorTests
         Assert.Contains("D = 26 decision variables (12 real, 4 integer, 0 enum, 0 binary, 10 permutation items)", g);
         Assert.Contains("U = 9 mutable units (6 scalars + 0 enums + 0 bits + 1 permutations + 2 sequences)", g);
         Assert.Contains("/// PopulationSize  200 = 10 × D = 260, rounded up to a multiple of 10, clamped to [50, 200]", g);
-        Assert.Contains("mutation rate 1/9", g);
+        Assert.Contains("mutation rate 1/15", g); // 1 / (U + B): the 6 BLX scalars of Single and Plain count twice
+        Assert.Contains("1 / (U + B) with B = 6 real scalars bred by BLX: BLX moves values itself, so they get half the mutations", g);
         Assert.Contains("public static int GeneCount => 9;", g);
         Assert.Contains("Span<int>, permutation of 0..9 (D = 10, U = 1)", g);                 // layout table
         Assert.Contains("Span<global::Pt>, 3 × Pt (2 floats each) (U = 1)", g.Replace("Span<Pt>", "Span<global::Pt>"));

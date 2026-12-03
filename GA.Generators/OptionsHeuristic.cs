@@ -14,10 +14,11 @@ namespace GA.Generators;
 /// U = mutable units: scalars, enum genes and the bits of binary genes, i.e. what the mutation rate applies to.
 /// A permutation gene is n decision variables (its items) but exactly one mutable unit, and so is a real or integer
 /// <c>Span</c> gene with a sequence mutation: it is mutated at most once as a whole.
+/// B = real scalars bred by BLX (the default real crossover). BLX moves values itself, so they count twice in the rate.
 /// </remarks>
 internal sealed record OptionsHeuristic(
     int RealScalars, int IntegerScalars, int EnumGenes, int BinaryGenes, int Bits,
-    int PermutationItems, int PermutationGenes, int SequenceGenes, int SequenceScalars,
+    int PermutationItems, int PermutationGenes, int SequenceGenes, int SequenceScalars, int BlendScalars,
     int PopulationSize, int EliteCount, int TournamentSize, double MutationRate, double CrossoverRate, int MaxGenerations)
 {
     /// <summary>
@@ -45,10 +46,20 @@ internal sealed record OptionsHeuristic(
     /// </summary>
     public const double MaxWholeGeneRate = 0.2;
 
-    private bool IsRateCapped => PermutationGenes + SequenceGenes > 0 && 1.0 / Math.Max(1, Units) > MaxWholeGeneRate;
+    private bool IsRateCapped => PermutationGenes + SequenceGenes > 0 && UncappedRate > MaxWholeGeneRate;
+
+    /// <summary>
+    /// 1 / (U + B): one mutated unit per child on average, but half as many on real scalars bred by BLX. BLX spreads children
+    /// beyond their parents, so it explores on its own. Measured with <c>GA.Benchmarks -- quality scale --problem real</c> on
+    /// eight functions with 10, 20 and 50 variables: half the rate ends better on 23 of 24 with BLX after a million evaluations, by orders of magnitude
+    /// on most (Rastrigin50 at 100,000 evaluations: 15.7 instead of 23.5; Ackley50: 2e-8 instead of 7e-3). Rosenbrock with
+    /// 10 variables is the exception (2.2 instead of 0.08 at a million). With SBX a lower rate is worse everywhere, so SBX
+    /// genes keep 1 / U.
+    /// </summary>
+    private double UncappedRate => 1.0 / Math.Max(1, Units + BlendScalars);
 
     /// <summary>The default mutation rate for generated docs: <c>1 / U</c> with the number, or the cap.</summary>
-    public string RateText => IsRateCapped ? Text.Number(MaxWholeGeneRate) : $"1 / {Units}";
+    public string RateText => IsRateCapped ? Text.Number(MaxWholeGeneRate) : $"1 / {Units + BlendScalars}";
 
     // SequenceScalars are real/integer scalars of genes mutated as a whole: decision variables, but one unit per gene.
     public int Variables => RealScalars + IntegerScalars + EnumGenes + BinaryGenes + PermutationItems;
@@ -80,11 +91,12 @@ internal sealed record OptionsHeuristic(
         PermutationGenes = PermutationGenes + other.PermutationGenes * times,
         SequenceGenes = SequenceGenes + other.SequenceGenes * times,
         SequenceScalars = SequenceScalars + other.SequenceScalars * times,
+        BlendScalars = BlendScalars + other.BlendScalars * times,
     };
 
     private static OptionsHeuristic Counts(IEnumerable<GeneModel> genes)
     {
-        int real = 0, integer = 0, enums = 0, binary = 0, bits = 0, permutationItems = 0, permutations = 0, sequences = 0, sequenceScalars = 0;
+        int real = 0, integer = 0, enums = 0, binary = 0, bits = 0, permutationItems = 0, permutations = 0, sequences = 0, sequenceScalars = 0, blend = 0;
         foreach (var g in genes)
         {
             switch (g.Kind)
@@ -102,23 +114,25 @@ internal sealed record OptionsHeuristic(
                 sequences++;
                 sequenceScalars += g.Count;
             }
+            else if (g.Kind == GeneKind.Real && g.Crossover.Kind == OpKind.Blend && !g.ResetsItems)
+                blend += g.Count;
         }
-        return new OptionsHeuristic(real, integer, enums, binary, bits, permutationItems, permutations, sequences, sequenceScalars, 0, 0, 0, 0, 0, 0);
+        return new OptionsHeuristic(real, integer, enums, binary, bits, permutationItems, permutations, sequences, sequenceScalars, blend, 0, 0, 0, 0, 0, 0);
     }
 
     /// <summary>Fills in the recommended options from the counts.</summary>
     private static OptionsHeuristic Derive(OptionsHeuristic counts)
     {
         int d = Math.Max(1, counts.Variables);
-        int u = Math.Max(1, counts.Units);
 
         // Population grows linearly with dimensionality (the "10 x D" rule of thumb from DE/real-coded GAs).
         int population = Clamp(RoundUp(10 * d, 10), MinPopulation, MaxPopulation);
         // Keep the top 1%: enough to never lose the best, few enough not to stall diversity.
         int elite = Math.Max(1, population / 100);
         int tournament = DefaultTournament;
-        // One mutated unit per child on average, but genes that are rearranged as a whole need unmutated children too.
-        double mutation = counts.IsRateCapped ? MaxWholeGeneRate : 1.0 / u;
+        // One mutated unit per child on average (half a unit on BLX scalars), but genes that are rearranged as a whole
+        // need unmutated children too.
+        double mutation = counts.IsRateCapped ? MaxWholeGeneRate : counts.UncappedRate;
         // Budget grows with dimensionality as well.
         int generations = Clamp(RoundUp(50 * d, 100), MinGenerations, MaxGenerationsCap);
 
@@ -141,15 +155,18 @@ internal sealed record OptionsHeuristic(
         yield return ("PopulationSize", $"{PopulationSize} = 10 × D = {10 * Variables}, rounded up to a multiple of 10, clamped to [{MinPopulation}, {MaxPopulation}]");
         yield return ("EliteCount", $"{EliteCount} = 1% of the population, at least 1");
         yield return ("Selection", $"Tournament({TournamentSize}) = size {DefaultTournament} at every population");
+        string formula = BlendScalars > 0 ? $"1 / (U + B) with B = {BlendScalars} real scalars bred by BLX" : "1 / U";
         yield return ("MutationRate", IsRateCapped
-            ? $"{Text.Number(MutationRate)} = 1 / U = {Text.Number(1.0 / Math.Max(1, Units))}, capped at {Text.Number(MaxWholeGeneRate)} because permutations and sequences are rearranged as a whole"
-            : $"{Text.Number(MutationRate)} = 1 / U: one mutated unit per child on average");
+            ? $"{Text.Number(MutationRate)} = {formula} = {Text.Number(UncappedRate)}, capped at {Text.Number(MaxWholeGeneRate)} because permutations and sequences are rearranged as a whole"
+            : BlendScalars > 0
+                ? $"{Text.Number(MutationRate)} = {formula}: BLX moves values itself, so they get half the mutations"
+                : $"{Text.Number(MutationRate)} = 1 / U: one mutated unit per child on average");
         yield return ("CrossoverRate", $"{Text.Number(CrossoverRate)} = usual value for generational GAs");
         yield return ("MaxGenerations", $"{MaxGenerations} = 50 × D = {50 * Variables}, rounded up to a multiple of 100, clamped to [{MinGenerations}, {MaxGenerationsCap}]");
     }
 
     public string Summary =>
-        $"population {PopulationSize}, {MaxGenerations} generations, mutation rate {(IsRateCapped ? Text.Number(MaxWholeGeneRate) : $"1/{Units}")}, elite {EliteCount}, tournament {TournamentSize}";
+        $"population {PopulationSize}, {MaxGenerations} generations, mutation rate {(IsRateCapped ? Text.Number(MaxWholeGeneRate) : $"1/{Units + BlendScalars}")}, elite {EliteCount}, tournament {TournamentSize}";
 
     private static int RoundUp(int value, int step) => (value + step - 1) / step * step;
 

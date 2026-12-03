@@ -183,7 +183,8 @@ public class NestedGenomeTests
         var o = Car.RecommendedOptions;
         Assert.Equal(200, o.PopulationSize);       // 10 x D = 410, capped; D = 2 + 7 + 4 * 8 = 41
         Assert.Equal(2100, o.MaxGenerations);      // 50 x 41 = 2050, rounded up to 100
-        Assert.Equal(1f / 34, Assert.IsType<FixedRate>(o.MutationRate).Value); // U = 2 + 16 + 4 * 4
+        // U = 2 + 16 + 4 * 4; B = 13 BLX reals (Drag, Power, 3 Cylinders, 4 x 2 Pressure) count twice.
+        Assert.Equal(1f / 47, Assert.IsType<FixedRate>(o.MutationRate).Value);
         Assert.Equal(200, Fleet.RecommendedOptions.PopulationSize); // 10 x (3 * 41 + 7) = 1300, clamped
     }
 

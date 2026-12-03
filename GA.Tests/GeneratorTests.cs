@@ -397,4 +397,26 @@ public class GeneratorTests
         Assert.Contains("single point: prefix from parent A, suffix from parent B (per scalar: the cut may fall inside an item)", g);
         Assert.Contains("(cuts between items)", g);
     }
+
+    [Fact]
+    public void Blx_reals_count_twice_in_the_default_mutation_rate()
+    {
+        static string Generate(string attributes) => Run($$"""
+            [Genome]
+            public readonly ref partial struct G
+            {
+                [Gene(Length = 4), Domain(-1, 1){{attributes}}] public partial Span<double> X { get; }
+                [Gene, Domain(0, 9)] public partial ref int N { get; }
+            }
+            """).Sources.Single();
+
+        // BLX (the default): U = 5, B = 4, so 1 / 9.
+        string blx = Generate("");
+        Assert.Contains("mutation rate 1/9", blx);
+        Assert.Contains("MutationRate = global::GA.Rate.Fixed(0.11111111f)", blx);
+        // SBX and arithmetic crossovers keep 1 / U; so does a sequence mutation, which makes the gene one unit.
+        Assert.Contains("mutation rate 1/5", Generate(", SbxCrossover"));
+        Assert.Contains("mutation rate 1/5", Generate(", ArithmeticCrossover"));
+        Assert.Contains("MutationRate    0.2 = 1 / U = 0.5, capped at 0.2", Generate(", SwapMutation"));
+    }
 }

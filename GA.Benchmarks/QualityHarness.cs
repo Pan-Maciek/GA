@@ -44,11 +44,17 @@ public static class QualityHarness
             new("population 100", o => WithPopulation(o, 100)),
             new("population 100, MutateDuplicates", o => WithPopulation(o, 100) with { MutateDuplicates = true }),
             new("population 100, both", o => Stagnation(WithPopulation(o, 100)) with { MutateDuplicates = true })],
-        _ => throw new ArgumentException("Usage: quality [defaults|population|pressure|tournament|rates|diversity] [--problem NAME] [--seeds N] [--evals N] [--threads N]"),
+        "scale" => [new("defaults", o => o), .. new[] { 0.3f, 0.4f, 0.5f, 0.6f, 0.7f }.Select(f =>
+            new Config($"mutation rate x{f}", o => Scale(o, f)))],
+        _ => throw new ArgumentException("Usage: quality [defaults|population|pressure|tournament|rates|scale|diversity] [--problem NAME] [--seeds N] [--evals N] [--threads N]"),
     };
 
     /// <summary>Only the population changes; the elite stays 1% of it, as in the generated defaults. The tournament size stays.</summary>
     private static GaOptions WithPopulation(GaOptions o, int population) => o with { PopulationSize = population, EliteCount = Math.Max(1, population / 100) };
+
+    /// <summary>The generated mutation rate times <paramref name="factor"/>.</summary>
+    private static GaOptions Scale(GaOptions o, float factor) =>
+        o with { MutationRate = Rate.Fixed(Math.Min(1f, factor * o.MutationRate!.Get(new RateContext(0, o.MaxGenerations, 0, 1)))) };
 
     private static GaOptions Stagnation(GaOptions o)
     {
@@ -135,6 +141,7 @@ public static class QualityHarness
         foreach (var landscape in Enum.GetValues<Landscape>())
         {
             Real<Real10>(landscape, 10);
+            Real<Real20>(landscape, 20);
             Real<Real50>(landscape, 50);
             Real<Real50Polynomial>(landscape, 50, ", polynomial and BLX");
             Real<Real50Sbx>(landscape, 50, ", Gaussian and SBX");

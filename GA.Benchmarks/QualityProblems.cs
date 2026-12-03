@@ -249,12 +249,13 @@ public sealed partial class Knapsack
 }
 
 [Genome] public readonly ref partial struct Real10 { [Gene(Length = 10), Domain(-5, 5)] public partial Span<double> X { get; } }
+[Genome] public readonly ref partial struct Real20 { [Gene(Length = 20), Domain(-5, 5)] public partial Span<double> X { get; } }
 [Genome] public readonly ref partial struct Real50 { [Gene(Length = 50), Domain(-5, 5)] public partial Span<double> X { get; } }
 [Genome] public readonly ref partial struct Real50Polynomial { [Gene(Length = 50), Domain(-5, 5), PolynomialMutation] public partial Span<double> X { get; } }
 [Genome] public readonly ref partial struct Real50Sbx { [Gene(Length = 50), Domain(-5, 5), SbxCrossover] public partial Span<double> X { get; } }
 [Genome] public readonly ref partial struct Real50SbxPolynomial { [Gene(Length = 50), Domain(-5, 5), PolynomialMutation, SbxCrossover] public partial Span<double> X { get; } }
 
-public enum Landscape { Rastrigin, Rosenbrock, Ackley, Griewank }
+public enum Landscape { Rastrigin, Rosenbrock, Ackley, Griewank, Sphere, Ellipsoid, Levy, Schwefel222 }
 
 /// <summary>
 /// Standard test functions with minimum 0. The minimum is moved to a random point (different per seed), because
@@ -274,6 +275,7 @@ public sealed partial class RealFunction
     }
 
     [Fitness(Goal.Minimize)] public double Value10(Real10 genome) => Value(genome.X);
+    [Fitness(Goal.Minimize)] public double Value20(Real20 genome) => Value(genome.X);
     [Fitness(Goal.Minimize)] public double Value50(Real50 genome) => Value(genome.X);
     [Fitness(Goal.Minimize)] public double Value50Polynomial(Real50Polynomial genome) => Value(genome.X);
     [Fitness(Goal.Minimize)] public double Value50Sbx(Real50Sbx genome) => Value(genome.X);
@@ -307,6 +309,41 @@ public sealed partial class RealFunction
                     cosines += Math.Cos(2 * Math.PI * z);
                 }
                 return -20 * Math.Exp(-0.2 * Math.Sqrt(sum / n)) - Math.Exp(cosines / n) + 20 + Math.E;
+            case Landscape.Sphere: // unimodal and separable: the easiest case
+                for (int i = 0; i < n; i++)
+                {
+                    double z = x[i] - _shift[i];
+                    sum += z * z;
+                }
+                return sum;
+            case Landscape.Ellipsoid: // unimodal but ill-conditioned: weights from 1 to 10^6
+                for (int i = 0; i < n; i++)
+                {
+                    double z = x[i] - _shift[i];
+                    sum += Math.Pow(1e6, n > 1 ? i / (n - 1.0) : 0) * z * z;
+                }
+                return sum;
+            case Landscape.Levy: // multimodal, minimum at z = 1 for every variable
+            {
+                static double W(double z) => 1 + (z - 1) / 4;
+                // z = 2 (x - shift) + 1: usual domain about [-10, 10]
+                double w0 = W(2 * (x[0] - _shift[0]) + 1), wn = W(2 * (x[n - 1] - _shift[n - 1]) + 1);
+                sum = Math.Pow(Math.Sin(Math.PI * w0), 2) + Math.Pow(wn - 1, 2) * (1 + Math.Pow(Math.Sin(2 * Math.PI * wn), 2));
+                for (int i = 0; i + 1 < n; i++)
+                {
+                    double w = W(2 * (x[i] - _shift[i]) + 1);
+                    sum += Math.Pow(w - 1, 2) * (1 + 10 * Math.Pow(Math.Sin(Math.PI * w + 1), 2));
+                }
+                return sum;
+            }
+            case Landscape.Schwefel222: // sum plus product of |z|: unimodal, not smooth at the optimum
+                for (int i = 0; i < n; i++)
+                {
+                    double z = Math.Abs(x[i] - _shift[i]);
+                    sum += z;
+                    product *= z;
+                }
+                return sum + product;
             default:
                 for (int i = 0; i < n; i++)
                 {
