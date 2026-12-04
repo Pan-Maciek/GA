@@ -79,7 +79,8 @@ internal sealed record GeneModel(
     OpModel Crossover,
     EquatableArray<string> EnumMembers = default, // enum genes: the declared values (fully qualified, distinct), in index order
     double MutationRateFactor = 1, // effective mutation rate = min(1, rate * factor); 0 = never mutated
-    string? RandomMethod = null)   // the [Random] method of the item struct, fully qualified
+    string? RandomMethod = null,   // the [Random] method of the item struct, fully qualified
+    VariableLength? Variable = null) // a Span gene whose length changes: Length is then its capacity (MaxLength)
 {
     /// <summary>Values are whole numbers: integer genes, binary-encoded ints and enum indices.</summary>
     public bool IsInteger => ValueStorage.IsInteger();
@@ -89,6 +90,19 @@ internal sealed record GeneModel(
 
     /// <summary>The gene is mutated by rearranging its items, once per gene: a permutation gene or a Span gene with a sequence mutation.</summary>
     public bool IsSequenceMutated => Mutation.IsSequenceMutation;
+}
+
+/// <summary>
+/// The length range of a variable-length <c>Span</c> gene (<c>[Gene(MinLength = 1, MaxLength = 50)]</c>) and its length
+/// mutation (<c>[LengthMutation(Insert, Delete)]</c>). The record holds an <c>int</c> with the current length and room for
+/// <see cref="Max"/> items; the items at positions &gt;= length are always zero bytes.
+/// </summary>
+/// <param name="Insert">Per-child probability of inserting a random item (before the mutation rate factor).</param>
+/// <param name="Delete">Per-child probability of deleting an item (before the mutation rate factor).</param>
+internal sealed record VariableLength(int Min, int Max, double Insert, double Delete)
+{
+    /// <summary>The length is mutated at all.</summary>
+    public bool MutatesLength => Insert > 0 || Delete > 0;
 }
 
 /// <summary>
@@ -111,7 +125,8 @@ internal sealed record NestedModel(
     double MutationRateFactor,
     int ChildRecordSize,
     OptionsHeuristic Child,
-    StructItemModel? Struct = null);
+    StructItemModel? Struct = null,
+    VariableLength? Variable = null); // struct items only: Length is then the capacity (MaxLength)
 
 /// <summary>
 /// The items of a gene whose struct type has its own operators per field. It is handled like a nested genome: the generator
@@ -229,6 +244,8 @@ internal static class Text
         GeneKind.EnumSpan => "enum span",
         _ => "enum",
     };
+
+    public static bool IsVariable(this GeneModel gene) => gene.Variable is not null;
 
     public static string Label(this NestedModel nested) => nested.Struct is null ? "nested genome" : "struct";
 

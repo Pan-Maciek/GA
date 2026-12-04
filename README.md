@@ -94,6 +94,7 @@ because tournament selection reads them at random indices.
 | Gene shape | Example |
 |---|---|
 | `Span<T>` with `Length` | `[Gene(Length = 32), Domain(-10, 10)] public partial Span<Point> Points { get; }` |
+| `Span<T>` of variable length | `[Gene(MinLength = 1, MaxLength = 50), Domain(0, 999)] public partial Span<int> Stops { get; }` |
 | `ReadOnlySpan<T>`, when your code never writes the gene | `[Gene(Length = 32), Domain(-1, 1)] public partial ReadOnlySpan<float> Weights { get; }` |
 | `ref T` | `[Gene, Domain(0, 100)] public partial ref int Count { get; }` |
 | `T { get; set; }` | `[Gene, Domain(-1, 1)] public partial double Bias { get; set; }` |
@@ -166,6 +167,42 @@ its crossovers and mutations keep it one, so no repair or penalty is needed for 
 or assignments. Writing duplicates or out-of-range values through the span breaks that promise: a crossover then
 either throws (`IndexOutOfRangeException` or `InvalidOperationException`) or returns a child that is not a permutation
 either. It never writes out of bounds or hangs. A permutation gene has `MutationRateFactor` like the other genes.
+
+A **variable-length gene** is a `Span<T>` or `ReadOnlySpan<T>` gene with `MaxLength` (and optionally `MinLength`, default 0)
+instead of `Length`. Its length changes during evolution: think of routes with an unknown number of stops, rule lists, or a
+variable number of polygons. `Stops.Length` is the current length. The genome gets two members per such gene:
+
+```csharp
+g.SetStopsLength(12);              // throws ArgumentOutOfRangeException outside [MinLength, MaxLength]
+int cap = Route.StopsMaxLength;    // a constant: 50
+```
+
+The record stays fixed-size: it holds an `int` length and room for `MaxLength` items, so the engine, copies and checkpoints
+treat it like any other gene, and `D` and `U` count `MaxLength` items. The items past the current length are always zero
+bytes. Every generated operator keeps it so, and `SetStopsLength` clears the items that a shorter length drops. A longer
+length exposes zero items, which may lie outside the domain, so write them. Because of the zero tail, two genes with the
+same items are equal byte for byte, so duplicate detection and `SkipUnchangedChildren` work as for fixed genes.
+
+Items can be reals, integers, structs (also with fields bred on their own) and enums. Permutation, binary, `bool`,
+`BitSet`, nested genome and single-value genes cannot be variable-length, and `Length` and `MaxLength` cannot be combined (GA059).
+
+- **Initialisation**: a uniform length in `[MinLength, MaxLength]`, then items as for a fixed gene (uniform in the domain, or
+  from the item's `[Random]` method).
+- **Crossover**: **cut-and-splice** by default, for every item type. The child is a prefix of parent A followed by a suffix of
+  parent B: the cut in A is uniform, and the cut in B is uniform among those that keep the child's length in range. Items move
+  whole. Positions in two lists of different lengths rarely mean the same thing, so BLX on aligned positions isn't the
+  default here. `[SinglePointCrossover]` is the same. With `[UniformCrossover]`, `[TwoPointCrossover]`, `[BlendCrossover]`,
+  `[SbxCrossover]` or `[ArithmeticCrossover]` the child takes the length of a random parent P; the common prefix of both
+  parents is bred as on a fixed gene, and the rest comes from P.
+- **Mutation**: the gene's mutation (Gaussian, creep, random reset, sequence mutations, ...) runs on the live items. Then
+  `[LengthMutation(Insert = 0.05, Delete = 0.05)]`, applied by default with these values: with probability
+  `Insert × MutationRateFactor` a new random item is inserted at a random position (while the gene is shorter than
+  `MaxLength`), then with probability `Delete × MutationRateFactor` an item at a random position is removed (while it is
+  longer than `MinLength`). These are fixed probabilities per child, not scaled by `MutationRate`, so a decaying rate doesn't
+  freeze the length. `[LengthMutation(Insert = 0, Delete = 0)]` turns it off. It counts as one mutable unit.
+
+Custom `[Mutation<T>]` and `[Crossover<T>]` operators and the permutation crossovers are not supported on variable-length
+genes (GA060).
 
 Every genome has a generated `CopyTo(destination)`, which copies all genes, nested ones included, as one block:
 `solution.Genome.CopyTo(g)`. Like other writes through a view, it doesn't update a stored fitness.
@@ -420,6 +457,7 @@ For the genome-level `[Fitness]` shortcut, use a `static` `[Options]` method on 
 Operators are chosen per gene with attributes. Their parameters are compile-time constants baked
 into the generated calls. Mutation rate is a runtime option (`GaOptions.MutationRate`, default
 1 / number of mutable units) and applies per scalar, per enum gene, per bit, and once per permutation or sequence-mutated gene.
+The length mutation of variable-length genes has its own fixed probabilities (see above).
 
 | | Real | Integer | Binary, `bool`, `BitSet` | Enum | Permutation |
 |---|---|---|---|---|---|
@@ -676,7 +714,7 @@ interruption. Both methods also take a `Stream`, and genomes with their own `[Fi
 | GA011 / GA012 / GA013 | Second crossover or mutation on a gene (only sequence mutations can be combined), operator not applicable to the gene (e.g. Gaussian mutation or uniform crossover on a permutation gene; a permutation crossover on anything else; a sequence mutation on a `ref`, value, binary or enum gene; any operator on a nested genome), bad custom operator type |
 | GA014 / GA015 / GA016 | Problem without fitness, two `[Fitness]` / `[Evaluate]` methods for one genome, bad fitness signature (or `[Fitness]` on a property or field of a genome or problem) |
 | GA017 (warning) | Genome fitness method should be `readonly` |
-| GA018 / GA019 | Member name reserved for generated code; genome without genes |
+| GA018 / GA019 | Member name reserved for generated code (also `Set{Name}Length` and `{Name}MaxLength` of a variable-length gene); genome without genes |
 | GA020 / GA021 (warning) | Problem must be a `partial class`; it should be `sealed` |
 | GA022 / GA023 | Problem fitness must take a `[Genome]`, optionally followed by workspaces; genome fitness can't take parameters |
 | GA024 / GA025 | Invalid `[Options]` signature; more than one `[Options]` method for the same target |
@@ -699,6 +737,8 @@ interruption. Both methods also take a `Stream`, and genomes with their own `[Fi
 | GA051 (suggestion) | No code in the project writes through a `Span<T>` gene, so it can be a `ReadOnlySpan<T>`. Found by an analyzer that looks at the whole project, so some IDEs show it only with full solution analysis on |
 | GA052 | Invalid `[Evaluate]` method: wrong parameters, no struct returned, not exactly one `[Fitness]` member, or a member that isn't a readable `float`, `double` or `int` |
 | GA053 | Invalid `[Workspace]`: a method with parameters or a value type as result, a duplicate name, or a parameter that matches no workspace, several, or the same one as another parameter |
+| GA059 | Invalid variable-length gene: `MaxLength` on a permutation, binary, `bool`, `BitSet`, nested genome or single-value gene; `Length` together with `MaxLength`; `MinLength` without `MaxLength`; `MaxLength` below 1 or `MinLength` outside [0, `MaxLength`]; `[LengthMutation]` without `MaxLength` or with a probability outside [0, 1] |
+| GA060 | A custom or permutation operator on a variable-length gene |
 | GA055 | Invalid `[Random]` method: a second one, a wrong signature (struct: `static T Name(ref Rng rng)`, genome: `void Name(ref Rng rng)`), or one the genome can't access |
 | GA044 | Invalid permutation gene: not a get-only `partial Span<int>`, `[Permutation]` without `[Gene]`, `Length` below 1, or combined with `[Binary]` or `[Domain]` |
 

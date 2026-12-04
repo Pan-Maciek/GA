@@ -15,10 +15,13 @@ namespace GA.Generators;
 /// A permutation gene is n decision variables (its items) but exactly one mutable unit, and so is a real or integer
 /// <c>Span</c> gene with a sequence mutation: it is mutated at most once as a whole.
 /// B = real scalars bred by BLX (the default real crossover). BLX moves values itself, so they count twice in the rate.
+/// A variable-length gene counts its <c>MaxLength</c> items like a fixed gene of that length, plus one unit for its length
+/// mutation; its default crossover is cut-and-splice, so its scalars count in B only with an explicit BLX.
 /// </remarks>
 internal sealed record OptionsHeuristic(
     int RealScalars, int IntegerScalars, int EnumGenes, int BinaryGenes, int Bits,
     int PermutationItems, int PermutationGenes, int SequenceGenes, int SequenceScalars, int BlendScalars,
+    int LengthGenes,
     int PopulationSize, int EliteCount, int TournamentSize, double MutationRate, double CrossoverRate, int MaxGenerations)
 {
     /// <summary>
@@ -63,7 +66,7 @@ internal sealed record OptionsHeuristic(
 
     // SequenceScalars are real/integer scalars of genes mutated as a whole: decision variables, but one unit per gene.
     public int Variables => RealScalars + IntegerScalars + EnumGenes + BinaryGenes + PermutationItems;
-    public int Units => RealScalars + IntegerScalars - SequenceScalars + EnumGenes + Bits + PermutationGenes + SequenceGenes;
+    public int Units => RealScalars + IntegerScalars - SequenceScalars + EnumGenes + Bits + PermutationGenes + SequenceGenes + LengthGenes;
 
     /// <summary>
     /// The counts of a genome with nested genomes: its own genes plus every child's counts times the child's length.
@@ -73,7 +76,10 @@ internal sealed record OptionsHeuristic(
     {
         var own = Counts(genes);
         foreach (var n in nested)
+        {
             own = own.Plus(n.Child, n.Length);
+            if (n.Variable is { MutatesLength: true }) own = own with { LengthGenes = own.LengthGenes + 1 };
+        }
         return Derive(own);
     }
 
@@ -92,11 +98,12 @@ internal sealed record OptionsHeuristic(
         SequenceGenes = SequenceGenes + other.SequenceGenes * times,
         SequenceScalars = SequenceScalars + other.SequenceScalars * times,
         BlendScalars = BlendScalars + other.BlendScalars * times,
+        LengthGenes = LengthGenes + other.LengthGenes * times,
     };
 
     private static OptionsHeuristic Counts(IEnumerable<GeneModel> genes)
     {
-        int real = 0, integer = 0, enums = 0, binary = 0, bits = 0, permutationItems = 0, permutations = 0, sequences = 0, sequenceScalars = 0, blend = 0;
+        int real = 0, integer = 0, enums = 0, binary = 0, bits = 0, permutationItems = 0, permutations = 0, sequences = 0, sequenceScalars = 0, blend = 0, lengths = 0;
         foreach (var g in genes)
         {
             switch (g.Kind)
@@ -116,8 +123,9 @@ internal sealed record OptionsHeuristic(
             }
             else if (g.Kind == GeneKind.Real && g.Crossover.Kind == OpKind.Blend && !g.ResetsItems)
                 blend += g.Count;
+            if (g.Variable is { MutatesLength: true }) lengths++; // insert and delete: one unit
         }
-        return new OptionsHeuristic(real, integer, enums, binary, bits, permutationItems, permutations, sequences, sequenceScalars, blend, 0, 0, 0, 0, 0, 0);
+        return new OptionsHeuristic(real, integer, enums, binary, bits, permutationItems, permutations, sequences, sequenceScalars, blend, lengths, 0, 0, 0, 0, 0, 0);
     }
 
     /// <summary>Fills in the recommended options from the counts.</summary>
@@ -150,8 +158,9 @@ internal sealed record OptionsHeuristic(
         string permutationItems = PermutationItems > 0 ? $", {PermutationItems} permutation items" : "";
         string permutations = PermutationGenes > 0 ? $" + {PermutationGenes} permutations" : "";
         string sequences = SequenceGenes > 0 ? $" + {SequenceGenes} sequences" : "";
+        string lengths = LengthGenes > 0 ? $" + {LengthGenes} lengths" : "";
         yield return ("Complexity", $"D = {Variables} decision variables ({RealScalars} real, {IntegerScalars} integer, {EnumGenes} enum, {BinaryGenes} binary{permutationItems})");
-        yield return ("", $"U = {Units} mutable units ({RealScalars + IntegerScalars - SequenceScalars} scalars + {EnumGenes} enums + {Bits} bits{permutations}{sequences})");
+        yield return ("", $"U = {Units} mutable units ({RealScalars + IntegerScalars - SequenceScalars} scalars + {EnumGenes} enums + {Bits} bits{permutations}{sequences}{lengths})");
         yield return ("PopulationSize", $"{PopulationSize} = 10 × D = {10 * Variables}, rounded up to a multiple of 10, clamped to [{MinPopulation}, {MaxPopulation}]");
         yield return ("EliteCount", $"{EliteCount} = 1% of the population, at least 1");
         yield return ("Selection", $"Tournament({TournamentSize}) = size {DefaultTournament} at every population");

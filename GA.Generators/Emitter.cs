@@ -23,14 +23,30 @@ internal static class Emitter
     private const int BernoulliThreshold = 8; // matches GeometricSkip.BernoulliThreshold
 
     /// <summary>A gene together with its byte offset in the record (bit-packed genes: its bit offset in the bit block).</summary>
-    private sealed record Placed(GeneModel Gene, int Offset)
+    /// <param name="LengthOffset">Byte offset of the <c>int</c> length of a variable-length gene; -1 for the others.</param>
+    private sealed record Placed(GeneModel Gene, int Offset, int LengthOffset = -1)
     {
         /// <summary>The C# keyword of the scalars the gene is stored as.</summary>
         public string Scalar => Gene.Storage.Keyword();
-        /// <summary>All scalars of the gene as one span.</summary>
-        public string ScalarsOf(string instance) => $"{instance}.__Span<{Scalar}>({Offset}, {Gene.Count})";
-        /// <summary>The gene's items as a span of its item type (whole structs for struct items).</summary>
-        public string ItemsOf(string instance) => $"{instance}.__Span<{Gene.ElementType}>({Offset}, {Gene.Length})";
+        /// <summary>A variable-length Span gene: its spans hold the current length, read from the record.</summary>
+        public bool IsVariable => Gene.Variable is not null;
+        /// <summary>Scalars per item.</summary>
+        public int PerItem => Gene.Count / Math.Max(1, Gene.Length);
+        /// <summary>The current length of a variable-length gene, as a variable.</summary>
+        public string LengthOf(string instance) => $"{instance}.__Ref<int>({LengthOffset})";
+        private string Items(string instance, string? items) =>
+            items ?? (IsVariable ? LengthOf(instance) : Gene.Length.ToString(CultureInfo.InvariantCulture));
+        /// <summary>All scalars of the gene as one span; of the first <paramref name="items"/> items, when given, or of the live items of a variable-length gene.</summary>
+        public string ScalarsOf(string instance, string? items = null)
+        {
+            if (items is null && !IsVariable) return $"{instance}.__Span<{Scalar}>({Offset}, {Gene.Count})";
+            string n = Items(instance, items);
+            return $"{instance}.__Span<{Scalar}>({Offset}, {(PerItem == 1 ? n : $"{n} * {PerItem}")})";
+        }
+        /// <summary>The gene's items as a span of its item type (whole structs for struct items); the live ones of a variable-length gene.</summary>
+        public string ItemsOf(string instance, string? items = null) => $"{instance}.__Span<{Gene.ElementType}>({Offset}, {Items(instance, items)})";
+        /// <summary>All the room of a variable-length gene: <c>MaxLength</c> items.</summary>
+        public string CapacityOf(string instance) => $"{instance}.__Span<{Gene.ElementType}>({Offset}, {Gene.Length})";
         /// <summary>Bit-packed (binary and enum genes): shares the bit block.</summary>
         public bool InBits => Gene.Storage == Storage.Bits;
         /// <summary>Where the gene is: a bit range of the bit block or a byte range of the record.</summary>
@@ -44,19 +60,27 @@ internal static class Emitter
     {
         public int Size => (int)BlockSize(Nested);
         public string Range => $"[{Offset}, {Offset + Size})";
+        /// <summary>A variable-length struct gene: its block starts with the length, then the items.</summary>
+        public bool IsVariable => Nested.Variable is not null;
+        /// <summary>Where the first item (or child) is.</summary>
+        public int ItemsOffset => Offset + (IsVariable ? NestedLengthBytes : 0);
+        /// <summary>The current length of a variable-length struct gene, as a variable.</summary>
+        public string LengthOf(string instance) => $"{instance}.__Ref<int>({Offset})";
+        /// <summary>The number of items in use: the live length of a variable-length gene, else <c>Length</c>.</summary>
+        public string ItemCount(string instance) => IsVariable ? LengthOf(instance) : Nested.Length.ToString(CultureInfo.InvariantCulture);
 
         /// <summary>Expression for the view over child <paramref name="index"/> (an expression of type int, or null for the only child) of <paramref name="instance"/>.</summary>
         public string View(string instance, string? index = null) =>
             $"{Nested.ChildType}.Create(ref global::System.Runtime.CompilerServices.Unsafe.Add(ref {instance}.__data, " +
-            (index is null ? Offset.ToString(CultureInfo.InvariantCulture) : $"{Offset} + {index} * {Nested.ChildRecordSize}") + "))";
+            (index is null ? ItemsOffset.ToString(CultureInfo.InvariantCulture) : $"{ItemsOffset} + {index} * {Nested.ChildRecordSize}") + "))";
     }
 
     public static string Emit(GenomeModel model)
     {
         // ---- layout: one block per gene, see Layout.cs -------------------------------------
-        var offsets = Place(model.Genes, out int words, out long ownBytes);
+        var offsets = Place(model.Genes, out int words, out long ownBytes, out var lengthOffsets);
         int ownSize = (int)ownBytes;
-        var placed = model.Genes.Select((gene, i) => new Placed(gene, offsets[i])).ToList();
+        var placed = model.Genes.Select((gene, i) => new Placed(gene, offsets[i], lengthOffsets[i])).ToList();
         int bitCount = placed.Where(p => p.InBits).Sum(p => p.Gene.Count);
         var heuristic = OptionsHeuristic.Compute(model.Genes, model.Nested);
         // Nested genomes follow the own genes, one contiguous block each, in declaration order.
@@ -105,12 +129,15 @@ internal static class Emitter
             w.Line();
             EmitGeneDocs(w, p, heuristic.RateText, model.RandomMethod);
             EmitAccessor(w, p);
+            if (p.IsVariable && complete) EmitLengthMembers(w, p.Gene.Name, p.Gene.Variable!, p.Gene.ElementType, p.CapacityOf("this"), p.LengthOf("this"));
         }
         foreach (var n in nested)
         {
             w.Line();
             EmitNestedDocs(w, n, heuristic.RateText);
             EmitNestedAccessor(w, n);
+            if (n.IsVariable && complete)
+                EmitLengthMembers(w, n.Nested.Name, n.Nested.Variable!, n.Nested.Struct!.Type, NestedCapacity(n, "this"), n.LengthOf("this"));
             if (n.Nested.Struct is not null) EmitItemView(w, n);
         }
         foreach (var stub in model.Stubs)
@@ -169,9 +196,12 @@ internal static class Emitter
             }
 
             w.Line();
-            w.Line(placed.Any(p => p.Gene.IsSequenceMutated)
-                ? "/// <summary>Independently mutable units: scalars, bits of binary genes, and one per enum, permutation or sequence-mutated gene.</summary>"
-                : "/// <summary>Independently mutable units: scalars, bits of binary genes, and one per enum gene.</summary>");
+            string units = placed.Any(p => p.Gene.IsSequenceMutated)
+                ? "Independently mutable units: scalars, bits of binary genes, and one per enum, permutation or sequence-mutated gene"
+                : "Independently mutable units: scalars, bits of binary genes, and one per enum gene";
+            if (placed.Any(p => p.Gene.Variable is { MutatesLength: true }) || nested.Any(n => n.Nested.Variable is { MutatesLength: true }))
+                units += ", plus one per variable-length gene for its length mutation (the items are counted at MaxLength)";
+            w.Line($"/// <summary>{units}.</summary>");
             if (nested.Count > 0)
                 w.Line("/// <remarks>Includes the units of every nested genome, once per child.</remarks>");
             w.Line($"public static int GeneCount => {geneCount};");
@@ -249,6 +279,37 @@ internal static class Emitter
             """);
     }
 
+    /// <summary><c>Set{Name}Length</c> and <c>{Name}MaxLength</c> of a variable-length gene.</summary>
+    private static void EmitLengthMembers(CodeWriter w, string name, VariableLength v, string itemType, string capacity, string length)
+    {
+        w.Block($$"""
+
+            /// <summary>Sets the number of items of <see cref="{{name}}"/>, between {{v.Min}} and {{v.Max}}.</summary>
+            /// <remarks>
+            /// Items that a shorter length drops are cleared. A longer length adds items that are all zero bytes, which may lie
+            /// outside the domain: write them.
+            /// </remarks>
+            /// <exception cref="global::System.ArgumentOutOfRangeException"><paramref name="length"/> is outside [{{v.Min}}, {{v.Max}}].</exception>
+            public readonly void {{Parser.SetLengthName(name)}}(int length)
+            {
+                if (length < {{v.Min}} || length > {{v.Max}})
+                    throw new global::System.ArgumentOutOfRangeException(nameof(length), length, "{{name}} holds between {{v.Min}} and {{v.Max}} items.");
+                global::GA.VariableLengthOperators.SetLength<{{itemType}}>({{capacity}}, ref {{length}}, length);
+            }
+
+            /// <summary>The most items <see cref="{{name}}"/> can hold: its <c>MaxLength</c>.</summary>
+            public const int {{Parser.MaxLengthName(name)}} = {{v.Max}};
+            """);
+    }
+
+    /// <summary>All the room of a variable-length struct gene.</summary>
+    private static string NestedCapacity(PlacedNested n, string instance) =>
+        $"{instance}.__Span<{n.Nested.Struct!.Type}>({n.ItemsOffset}, {n.Nested.Length})";
+
+    /// <summary>Picks a uniform length in [MinLength, MaxLength] and clears the items past it.</summary>
+    private static string RandomLength(VariableLength v, string capacity, string length) =>
+        $"{{ int length = {v.Min} + rng.NextInt({v.Max - v.Min + 1}); {capacity}.Slice(length).Clear(); {length} = length; }}";
+
     private static void EmitRandomize(CodeWriter w, string name, List<Placed> placed, List<PlacedNested> nested, string? randomMethod = null)
     {
         w.Block($$"""
@@ -267,6 +328,11 @@ internal static class Emitter
         }
         foreach (var p in placed)
         {
+            if (p.Gene.Variable is { } v)
+            {
+                w.Line($"// {p.Gene.Name}: length at byte {p.LengthOffset}, uniform in [{v.Min}, {v.Max}]; the items past it stay zero.");
+                w.Line(RandomLength(v, p.CapacityOf("genome"), p.LengthOf("genome")));
+            }
             w.Line(p.Gene.RandomMethod is not null ? $"// {p.Gene.Name}: {p.Where}, every item from {ShortCall(p.Gene.RandomMethod)}."
                 : p.Gene.Kind == GeneKind.Permutation
                 ? $"// {p.Gene.Name}: {p.Where}, random permutation of 0..{p.Gene.Length - 1} (Fisher-Yates)."
@@ -275,6 +341,11 @@ internal static class Emitter
         }
         foreach (var n in nested)
         {
+            if (n.Nested.Variable is { } v)
+            {
+                w.Line($"// {n.Nested.Name}: length at byte {n.Offset}, uniform in [{v.Min}, {v.Max}]; the items past it stay zero.");
+                w.Line(RandomLength(v, NestedCapacity(n, "genome"), n.LengthOf("genome")));
+            }
             if (n.Nested.Struct is { RandomMethod: { } random } item)
             {
                 w.Line($"// {n.Nested.Name}: {NestedWhere(n)}, {n.Nested.Label()}: every item from {ShortCall(random)}.");
@@ -288,7 +359,8 @@ internal static class Emitter
     }
 
     /// <summary>The items of a struct gene with its own fields, as a span of the struct.</summary>
-    private static string ItemsOf(PlacedNested n, StructItemModel item) => $"genome.__Span<{item.Type}>({n.Offset}, {n.Nested.Length})";
+    private static string ItemsOf(PlacedNested n, StructItemModel item, string instance = "genome") =>
+        $"{instance}.__Span<{item.Type}>({n.ItemsOffset}, {n.ItemCount(instance)})";
 
     /// <summary><c>Point.Create</c> for <c>global::Demo.Point.Create</c>.</summary>
     private static string ShortCall(string method)
@@ -317,6 +389,12 @@ internal static class Emitter
         }
         foreach (var n in nested)
         {
+            if (n.Nested is { Variable: { } v, Struct: { } item })
+            {
+                w.Line($"// {n.Nested.Name}: {NestedWhere(n)}, {n.Nested.Label()}: cut-and-splice of whole items, length in [{v.Min}, {v.Max}].");
+                w.Line($"{n.LengthOf("child")} = global::GA.VariableLengthOperators.CutAndSplice<{item.Type}>({ItemsOf(n, item, "a")}, {ItemsOf(n, item, "b")}, {NestedCapacity(n, "child")}, {v.Min}, ref rng);");
+                continue;
+            }
             w.Line($"// {n.Nested.Name}: {NestedWhere(n)}, {n.Nested.Label()}: its own Crossover.");
             EmitNestedCall(w, n, i => $"{n.Nested.ChildType}.Crossover({n.View("a", i)}, {n.View("b", i)}, {n.View("child", i)}, ref rng);");
         }
@@ -644,10 +722,15 @@ internal static class Emitter
     private static void EmitLayoutHash(CodeWriter w, string name, List<Placed> placed, List<PlacedNested> nested)
     {
         var text = new StringBuilder();
-        foreach (var p in placed) Describe(p.Gene, p.Offset);
+        foreach (var p in placed)
+        {
+            Describe(p.Gene, p.Offset);
+            if (p.Gene.Variable is { } v) text.Append($"length {p.LengthOffset}|variable {v.Min}..{v.Max}\n");
+        }
         foreach (var n in nested)
         {
-            text.Append($"{n.Nested.Name}|{n.Offset}|{n.Nested.Length}|{n.Nested.ChildRecordSize}\n");
+            text.Append($"{n.Nested.Name}|{n.Offset}|{n.Nested.Length}|{n.Nested.ChildRecordSize}")
+                .Append(n.Nested.Variable is { } v ? $"|variable {v.Min}..{v.Max}" : "").Append('\n');
             if (n.Nested.Struct is { } item)
                 for (int i = 0; i < item.Fields.Length; i++) Describe(item.Fields[i], item.Offsets[i]);
         }
@@ -704,9 +787,9 @@ internal static class Emitter
         var parts = new List<string>();
         if (bitCount > 0) parts.Add($"{Plural(bitCount, "bit")} in {Plural(words, "ulong")} at byte 0");
         foreach (var p in placed.Where(p => !p.InBits).OrderBy(p => p.Offset))
-            parts.Add($"{p.Gene.Name} at byte {p.Offset}");
+            parts.Add(p.IsVariable ? $"{p.Gene.Name} at byte {p.Offset} (its length at byte {p.LengthOffset})" : $"{p.Gene.Name} at byte {p.Offset}");
         foreach (var n in nested)
-            parts.Add($"nested {n.Nested.Name} at byte {n.Offset} ({n.Size} bytes)");
+            parts.Add(n.IsVariable ? $"nested {n.Nested.Name} at byte {n.Offset} ({n.Size} bytes, its length first)" : $"nested {n.Nested.Name} at byte {n.Offset} ({n.Size} bytes)");
         return parts.Count == 0 ? "Empty record." : $"{string.Join(", ", parts)}; {recordSize} bytes in all (padded to a multiple of 8).";
     }
 
@@ -715,7 +798,9 @@ internal static class Emitter
     private static void EmitLayoutComment(
         CodeWriter w, GenomeModel model, List<Placed> placed, List<PlacedNested> nested, int bitCount, int words, OptionsHeuristic heuristic, int ownSize)
     {
-        var rows = placed.Select(p => new[] { p.Where, p.Gene.Name, TypeText(p) }).ToList();
+        var rows = placed.SelectMany(p => p.IsVariable
+            ? new[] { new[] { $"bytes [{p.LengthOffset}, {p.LengthOffset + 4})", p.Gene.Name + " length", $"int, the current length of {p.Gene.Name}" }, new[] { p.Where, p.Gene.Name, TypeText(p) } }
+            : new[] { new[] { p.Where, p.Gene.Name, TypeText(p) } }).ToList();
         var header = new[] { "Where", "Gene", "Type" };
         var widths = Enumerable.Range(0, header.Length)
             .Select(i => rows.Select(r => r[i].Length).DefaultIfEmpty(0).Max())
@@ -791,6 +876,13 @@ internal static class Emitter
             if (g.IsSequenceMutated)
                 lines.Add(("Complexity", $"{g.Count} decision variables, 1 mutable unit (the gene is mutated as a whole)"));
         }
+        if (g.Variable is { } variable)
+        {
+            lines.Insert(2, ("Length", $"variable, {variable.Min} to {variable.Max} items; the current length is an int at byte {p.LengthOffset}"));
+            lines.Insert(3, ("", $"room for {variable.Max} items; those past the length are always zero"));
+            int initial = lines.FindIndex(l => l.Item1 == "Initial");
+            lines[initial] = ("Initial", $"length uniform in [{variable.Min}, {variable.Max}], then {lines[initial].Item2}");
+        }
         if (randomMethod is not null) // the genome's [Random] method constructs all genes
             lines[lines.FindIndex(l => l.Item1 == "Initial")] = ("Initial", $"written by the genome's [Random] method {randomMethod}");
         lines.Add(("Mutation", MutationText(p, brief: false)));
@@ -807,13 +899,18 @@ internal static class Emitter
                 ? "MutationRateFactor = 0: never mutated (crossover still applies)"
                 : $"MutationRateFactor = {Number(g.MutationRateFactor)}: effective rate = min(1, mutation rate × {Number(g.MutationRateFactor)})"));
         if (g.IsSequenceMutated && g.Kind != GeneKind.Permutation)
-            lines.Add(("", "only rearranges existing values: new values come from crossover and initialisation"));
+            lines.Add(("", g.IsVariable() ? "only rearranges existing values: new values come from crossover, length mutation and initialisation"
+                : "only rearranges existing values: new values come from crossover and initialisation"));
+        if (g.Variable is { } lengths) lines.Add(("Length", LengthMutationText(lengths, g.MutationRateFactor, brief: false)));
         lines.Add(("Crossover", CrossoverText(p, brief: false)));
         if (g.Mutation.IsDefault || g.Crossover.IsDefault)
-            lines.Add(("", $"defaults for {g.Kind.Label()} genes; override with an operator attribute"));
+            lines.Add(("", g.IsVariable() ? $"defaults for variable-length {g.Kind.Label()} genes; override with an operator attribute"
+                : $"defaults for {g.Kind.Label()} genes; override with an operator attribute"));
 
         w.Line("/// <remarks>");
         w.Line("/// <para>Generated view into the genome's flat storage: reads and writes go straight to the population arrays.</para>");
+        if (g.Variable is { } v)
+            w.Line($"/// <para>Variable length: the span holds {v.Min} to {v.Max} items, and its <c>Length</c> is the current length. Change it with <c>{Parser.SetLengthName(g.Name)}</c>, which clears dropped items; new items start as zero bytes, so write them. Items past the length stay zero, so copies and duplicate checks see equal genes as equal.</para>");
         w.Line("/// <code>");
         foreach (var (key, value) in lines)
             w.Line($"/// {key.PadRight(10)} {Xml(value)}");
@@ -826,6 +923,8 @@ internal static class Emitter
         if (n.Nested.Struct is { } item)
         {
             string type = ShortName(item.Type);
+            if (n.Nested.Variable is { } v)
+                return $"span of {v.Min}..{v.Max} × {type} (variable; {n.Nested.ChildRecordSize} bytes each, after an int length)";
             return n.Nested.IsSpan ? $"span of {n.Nested.Length} × {type} ({n.Nested.ChildRecordSize} bytes each)" : $"{type} ({n.Nested.ChildRecordSize} bytes)";
         }
         string child = ShortName(n.Nested.ChildType);
@@ -852,6 +951,12 @@ internal static class Emitter
             lines.Add(("", g.MutationRateFactor == 0
                 ? "MutationRateFactor = 0: never mutated (crossover still applies)"
                 : $"MutationRateFactor = {Number(g.MutationRateFactor)}: {child} is mutated with rate min(1, mutation rate × {Number(g.MutationRateFactor)}) (default {defaultRate})"));
+        if (g.Variable is { } v)
+        {
+            lines.Insert(2, ("Length", $"variable, {v.Min} to {v.Max} items; the current length is an int at byte {n.Offset}, the items follow at byte {n.ItemsOffset}"));
+            lines.Add(("Length", LengthMutationText(v, g.MutationRateFactor, brief: false)));
+            lines.Add(("Crossover", $"cut-and-splice of whole items: a prefix of parent A, then a suffix of parent B cut at a point that keeps the length in [{v.Min}, {v.Max}]"));
+        }
         if (g.Struct is { } item)
             for (int i = 0; i < item.Fields.Length; i++)
             {
@@ -860,6 +965,8 @@ internal static class Emitter
             }
         w.Line("/// <remarks>");
         w.Line($"/// <para>A view into the parent's record: {(g.IsSpan ? "each child" : "the child")} reads and writes the parent's own bytes, nothing is copied.</para>");
+        if (g.Variable is { } variable)
+            w.Line($"/// <para>Variable length: the span holds {variable.Min} to {variable.Max} items, and its <c>Length</c> is the current length. Change it with <c>{Parser.SetLengthName(g.Name)}</c>, which clears dropped items; new items start as zero bytes, so write them. Items past the length stay zero.</para>");
         w.Line("/// <code>");
         foreach (var (key, value) in lines)
             w.Line($"/// {key.PadRight(10)} {Xml(value)}");
@@ -881,7 +988,7 @@ internal static class Emitter
             string reference = $"this.__Ref<{item.Type}>({n.Offset})";
             (type, get) = item.Shape switch
             {
-                GeneShape.Span => (type, $"this.__Span<{item.Type}>({n.Offset}, {g.Length})"),
+                GeneShape.Span => (type, ItemsOf(n, item, "this")),
                 GeneShape.Ref => ("ref " + item.Type, "ref " + reference),
                 GeneShape.RefReadOnly => ("ref readonly " + item.Type, "ref " + reference),
                 _ => (type, reference),
@@ -896,8 +1003,9 @@ internal static class Emitter
     }
 
     /// <summary>A statement (one line) running <paramref name="call"/> on the child, or on each child of a span in a loop.</summary>
-    private static string NestedCall(PlacedNested n, Func<string?, string> call) =>
-        n.Nested.IsSpan ? $"for (int i = 0; i < {n.Nested.Length}; i++) {call("i")}" : call(null);
+    /// <remarks>A variable-length gene loops over the live items of <paramref name="instance"/>.</remarks>
+    private static string NestedCall(PlacedNested n, Func<string?, string> call, string instance = "genome") =>
+        n.Nested.IsSpan ? $"for (int i = 0; i < {n.ItemCount(instance)}; i++) {call("i")}" : call(null);
 
     private static void EmitNestedCall(CodeWriter w, PlacedNested n, Func<string?, string> call) => w.Line(NestedCall(n, call));
 
@@ -911,6 +1019,7 @@ internal static class Emitter
         return g.Shape switch
         {
             GeneShape.Span when g.Kind == GeneKind.Permutation => $"{span}<int>, permutation of 0..{g.Length - 1} (D = {g.Length}, U = 1)",
+            GeneShape.Span when g.Variable is { } v => $"{span}<{element}>, {v.Min}..{v.Max} × {element}{items} (variable{(g.IsSequenceMutated ? $", U = {(v.MutatesLength ? 2 : 1)}" : "")})",
             GeneShape.Span when g.IsSequenceMutated => $"{span}<{element}>, {g.Length} × {element}{items} (U = 1)",
             GeneShape.Span => $"{span}<{element}>, {g.Length} × {element}{items}",
             GeneShape.BitSet => $"BitSet, {Plural(g.Count, "flag")}",
@@ -971,8 +1080,27 @@ internal static class Emitter
         };
     }
 
+    /// <summary>The length mutation of a variable-length gene.</summary>
+    private static string LengthMutationText(VariableLength v, double factor, bool brief)
+    {
+        double insert = Math.Min(1, v.Insert * factor), delete = Math.Min(1, v.Delete * factor);
+        if (insert == 0 && delete == 0) return "never changed by mutation";
+        return brief
+            ? $"length insert {Number(insert)} / delete {Number(delete)}"
+            : $"insert a random item with p = {Number(insert)}, then delete one with p = {Number(delete)}, per child (not scaled by the mutation rate)";
+    }
+
     private static string CrossoverText(Placed p, bool brief)
     {
+        if (p.Gene.Variable is { } v)
+        {
+            if (p.Gene.Crossover.Kind == OpKind.SinglePoint)
+                return brief ? "cut-and-splice"
+                    : $"cut-and-splice: a prefix of parent A, then a suffix of parent B cut at a point that keeps the length in [{v.Min}, {v.Max}]; items move whole";
+            var fixedGene = p with { Gene = p.Gene with { Variable = null } };
+            return brief ? $"{CrossoverText(fixedGene, brief: true)} over the common prefix"
+                : $"length and the items past the shorter parent from a random parent; over the common prefix {CrossoverText(fixedGene, brief: false)}";
+        }
         var op = p.Gene.Crossover;
         string unit = p.InBits ? "bit" : "scalar";
         // Struct items: whole items by default, single scalars with PerScalar = true. Scalar items need no remark.
@@ -1142,7 +1270,8 @@ internal static class Emitter
 
     /// <param name="Call">Null when the gene is never mutated (factor 0).</param>
     /// <param name="Factor">Mutation rate factor of the gene(s): the call uses the rate or skip scaled by it.</param>
-    private sealed record MutationStep(string Comment, string? Call, bool UsesSkip, double Factor = 1);
+    /// <param name="Independent">Uses neither the rate nor the skip (length mutation, with fixed probabilities).</param>
+    private sealed record MutationStep(string Comment, string? Call, bool UsesSkip, double Factor = 1, bool Independent = false);
 
     /// <summary>Local names of the rate and skip scaled by a factor other than 1 (e.g. <c>rate2</c>, <c>skip2</c>).</summary>
     private static string RateName(List<double> factors, double factor) =>
@@ -1156,7 +1285,7 @@ internal static class Emitter
     private static void EmitMutationSteps(CodeWriter w, List<MutationStep> steps, List<double> factors, bool rateIsLocal)
     {
         // rateIsLocal: the method receives a skip, so "rate" is derived from it when some step needs it.
-        bool needsRate = steps.Any(s => s.Call is not null && s.Factor == 1 && !s.UsesSkip) || factors.Count > 0;
+        bool needsRate = steps.Any(s => s.Call is not null && !s.Independent && s.Factor == 1 && !s.UsesSkip) || factors.Count > 0;
         if (rateIsLocal && needsRate) w.Line("float rate = skip.Rate;");
         foreach (double f in factors)
         {
@@ -1281,9 +1410,11 @@ internal static class Emitter
 
             bool skipGene = UsesGeometricSkip(p);
             steps.Add(new MutationStep(
-                $"// {p.Gene.Name}: {p.Where}, {MutationText(p, brief: true)}{FactorSuffix(factor)}.",
+                $"// {p.Gene.Name}: {p.Where}, {MutationText(p, brief: true)}{(p.IsVariable ? " on the live items" : "")}{FactorSuffix(factor)}.",
                 MutationCall(p, skipGene ? SkipName(factors, factor) : RateName(factors, factor)),
                 skipGene, factor));
+            if (p.Gene.Variable is { MutatesLength: true } v)
+                steps.Add(LengthStep(p.Gene.Name, v, factor, p.Gene.ElementType, p.CapacityOf("genome"), p.LengthOf("genome"), NewItem(p)));
         }
 
         // Nested genomes come last. Each child mutates itself with the skip (scaled by the factor, if any); the child's own
@@ -1302,12 +1433,48 @@ internal static class Emitter
             {
                 steps.Add(new MutationStep($"// {n.Nested.Name}: {NestedWhere(n)}, {n.Nested.Label()}: random reset of whole items{FactorSuffix(factor)}.",
                     ResetItems(ItemsOf(n, item), item.Type, item.RandomMethod!, RateName(factors, factor), n.Nested.Child.Units), false, factor));
-                continue;
             }
-            string skip = SkipName(factors, factor);
-            steps.Add(new MutationStep(comment, NestedCall(n, i => $"{n.Nested.ChildType}.Mutate({n.View("genome", i)}, {skip}, ref rng);"), true, factor));
+            else
+            {
+                string skip = SkipName(factors, factor);
+                steps.Add(new MutationStep(comment, NestedCall(n, i => $"{n.Nested.ChildType}.Mutate({n.View("genome", i)}, {skip}, ref rng);"), true, factor));
+            }
+            if (n.Nested is { Variable: { MutatesLength: true } v, Struct: { } structItem })
+            {
+                string fill = structItem.RandomMethod is { } random
+                    ? $"items[at] = {random}(ref rng);"
+                    : $"{n.Nested.ChildType}.Randomize({n.View("genome", "at")}, ref rng);";
+                steps.Add(LengthStep(n.Nested.Name, v, factor, structItem.Type, NestedCapacity(n, "genome"), n.LengthOf("genome"), fill));
+            }
         }
         return steps;
+    }
+
+    /// <summary>
+    /// Inserts a random item and deletes one, each with its fixed probability per child (times the gene's rate factor).
+    /// <paramref name="fill"/> writes the new item <c>items[at]</c>.
+    /// </summary>
+    private static MutationStep LengthStep(string name, VariableLength v, double factor, string itemType, string capacity, string length, string fill)
+    {
+        double insert = Math.Min(1, v.Insert * factor), delete = Math.Min(1, v.Delete * factor);
+        var call = new StringBuilder($"{{ ref int length = ref {length}; var items = {capacity};");
+        if (insert > 0)
+            call.Append($" if (length < {v.Max} && rng.NextDouble() < {Literal(insert, "double")}) {{ int at = global::GA.VariableLengthOperators.Insert<{itemType}>(items, ref length, ref rng); {fill} }}");
+        if (delete > 0)
+            call.Append($" if (length > {v.Min} && rng.NextDouble() < {Literal(delete, "double")}) global::GA.VariableLengthOperators.Delete<{itemType}>(items, ref length, ref rng);");
+        call.Append(" }");
+        return new MutationStep($"// {name}: {LengthMutationText(v, factor, brief: false)}.", call.ToString(), false, Independent: true);
+    }
+
+    /// <summary>Writes a new random item <c>items[at]</c> of a variable-length gene, as Randomize would.</summary>
+    private static string NewItem(Placed p)
+    {
+        var g = p.Gene;
+        if (g.RandomMethod is not null) return $"items[at] = {g.RandomMethod}(ref rng);";
+        if (g.Kind == GeneKind.EnumSpan) return $"items[at] = {MembersField(p)}[rng.NextInt({g.EnumMembers.Length})];";
+        string scalars = $"genome.__Span<{p.Scalar}>({p.Offset} + at * {p.PerItem * g.Storage.Size()}, {p.PerItem})";
+        string family = g.Kind == GeneKind.Integer ? "IntegerOperators" : "RealOperators";
+        return $"global::GA.{family}.RandomUniform<{p.Scalar}>({scalars}, {Bounds(g)}, ref rng);";
     }
 
     private static bool UsesGeometricSkip(Placed p)
@@ -1364,18 +1531,27 @@ internal static class Emitter
         return $"if (rng.NextDouble() < {rate}) {{ double pick = rng.NextDouble(); {string.Join(" else ", branches)} }}";
     }
 
-    private static string CrossoverCall(Placed p)
+    /// <param name="items">The number of items to breed (an expression), instead of the gene's own; for the common prefix of variable-length genes.</param>
+    private static string CrossoverCall(Placed p, string? items = null)
     {
         var g = p.Gene;
         var op = g.Crossover;
         string t = p.Scalar;
+
+        if (g.Variable is { } v && items is null)
+        {
+            string parents = $"{p.ItemsOf("a")}, {p.ItemsOf("b")}, {p.CapacityOf("child")}";
+            if (op.Kind == OpKind.SinglePoint)
+                return $"{p.LengthOf("child")} = global::GA.VariableLengthOperators.CutAndSplice<{g.ElementType}>({parents}, {v.Min}, ref rng);";
+            return $"{{ int common = global::GA.VariableLengthOperators.Align<{g.ElementType}>({parents}, ref {p.LengthOf("child")}, ref rng); {CrossoverCall(p, "common")} }}";
+        }
 
         if (g.Kind == GeneKind.Enum)
             return $"global::GA.EnumOperators.Uniform(a.__bits, b.__bits, child.__bits, {p.Offset}, {g.Count}, ref rng);";
         if (g.Kind is GeneKind.Binary or GeneKind.Bool)
             return $"global::GA.BitOperators.{op.Kind}(a.__bits, b.__bits, child.__bits, {p.Offset}, {g.Count}, ref rng);";
 
-        string spans = $"{p.ScalarsOf("a")}, {p.ScalarsOf("b")}, {p.ScalarsOf("child")}";
+        string spans = $"{p.ScalarsOf("a", items)}, {p.ScalarsOf("b", items)}, {p.ScalarsOf("child", items)}";
         if (g.Kind == GeneKind.Permutation)
         {
             string method = op.Kind switch
@@ -1392,8 +1568,8 @@ internal static class Emitter
         if (op.Kind is OpKind.Uniform or OpKind.SinglePoint or OpKind.TwoPoint && !g.ElementIsScalar && !op.PerScalar)
         {
             // Whole items: the operator runs over spans of the struct item type, so it never splits one.
-            string items = $"{p.ItemsOf("a")}, {p.ItemsOf("b")}, {p.ItemsOf("child")}";
-            return $"global::GA.CrossoverOperators.{op.Kind}<{g.ElementType}>({items}, ref rng);";
+            string whole = $"{p.ItemsOf("a", items)}, {p.ItemsOf("b", items)}, {p.ItemsOf("child", items)}";
+            return $"global::GA.CrossoverOperators.{op.Kind}<{g.ElementType}>({whole}, ref rng);";
         }
         string family = g.Kind == GeneKind.Integer ? "IntegerOperators" : "RealOperators";
         return op.Kind switch
@@ -1434,7 +1610,7 @@ internal static class Emitter
             string sep = placed.Count + i == 0 ? "" : ", ";
             if (n.Nested.Struct is { } item)
                 w.Line(n.Nested.IsSpan
-                    ? $"sb.Append(\"{sep}{n.Nested.Name} = [\"); __AppendJoin(sb, this.__Span<{item.Type}>({n.Offset}, {n.Nested.Length})); sb.Append(']');"
+                    ? $"sb.Append(\"{sep}{n.Nested.Name} = [\"); __AppendJoin(sb, {ItemsOf(n, item, "this")}); sb.Append(']');"
                     : $"sb.Append(\"{sep}{n.Nested.Name} = \").Append(__Format(this.__Ref<{item.Type}>({n.Offset})));");
             else if (n.Nested.IsSpan)
                 w.Line($"sb.Append(\"{sep}{n.Nested.Name} = [\"); for (int i = 0; i < {n.Nested.Length}; i++) {{ if (i > 0) sb.Append(\", \"); sb.Append({n.View("this", "i")}.ToString()); }} sb.Append(']');");

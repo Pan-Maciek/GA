@@ -32,12 +32,42 @@ namespace GA;
 /// <see cref="DisplacementMutationAttribute"/>, <see cref="OrOptMutationAttribute"/>)
 /// instead of a per-scalar one; it then counts as one mutable unit. For permutations add <see cref="PermutationAttribute"/>.
 /// </para>
+/// <para>
+/// A <c>Span&lt;T&gt;</c> gene with <see cref="MaxLength"/> instead of <see cref="Length"/> has a length that changes during
+/// evolution, between <see cref="MinLength"/> and <see cref="MaxLength"/>: <c>Name.Length</c> is the current length, and the
+/// generated <c>SetNameLength(int)</c> and <c>NameMaxLength</c> change and bound it. See <see cref="MaxLength"/>.
+/// </para>
 /// </summary>
 [AttributeUsage(AttributeTargets.Property, Inherited = false)]
 public sealed class GeneAttribute : Attribute
 {
     /// <summary>Number of items for <c>Span&lt;T&gt;</c> genes, and of genomes for <c>GenomeSpan&lt;T&gt;</c> genes.</summary>
     public int Length { get; set; }
+
+    /// <summary>
+    /// Makes a <c>Span&lt;T&gt;</c> gene variable-length: it holds between <see cref="MinLength"/> and <c>MaxLength</c> items,
+    /// and its <c>Length</c> is the current length. Cannot be combined with <see cref="Length"/> (GA059).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Allowed for spans of real, integer, struct and enum items. Not for permutation, binary, <c>BitSet</c>,
+    /// <c>GenomeSpan&lt;T&gt;</c> and single-value genes (GA059), nor with custom or permutation operators (GA060).
+    /// </para>
+    /// <para>
+    /// The record keeps room for <c>MaxLength</c> items, and the items past the current length are always zero, so copies,
+    /// duplicate detection and checkpoints work as for fixed genes. The genome gets <c>SetNameLength(int)</c>, which throws
+    /// outside [MinLength, MaxLength], and the constant <c>NameMaxLength</c>.
+    /// </para>
+    /// <para>
+    /// Initial genes get a uniform length in [MinLength, MaxLength]. The default crossover is cut-and-splice: a prefix of one
+    /// parent followed by a suffix of the other, with a length that stays in range. Mutation changes the live items as on a
+    /// fixed gene, and <see cref="LengthMutationAttribute"/> inserts and deletes items.
+    /// </para>
+    /// </remarks>
+    public int MaxLength { get; set; }
+
+    /// <summary>The fewest items a variable-length gene (one with <see cref="MaxLength"/>) may hold. Default 0.</summary>
+    public int MinLength { get; set; }
 
     /// <summary>
     /// Scales the mutation rate of this gene: its effective per-scalar (per-bit) rate is

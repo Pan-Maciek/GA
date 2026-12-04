@@ -89,6 +89,11 @@ One implementing agent at a time: every item touches the parser, layout and emit
 - [x] **31. Mixed-type structs**. `Span<Layer>` for `record struct Layer(int Units, float Dropout, ...)`,
   stored as contiguous items like nested genomes, with `[Domain]` and operators per field. Needs 26. Id GA049. Operators are called per field and item; not yet optimised for long lists.
 - [x] **32. `ReadOnlySpan<T>` genes**, and a suggestion (GA051) when a `Span<T>` gene is never written through.
+- [x] **Variable-length `Span` genes.** `[Gene(MinLength = 1, MaxLength = 50)]` on spans of real, integer, struct and enum
+  items: an `int` length plus room for `MaxLength` items, whose tail is always zero. Generated `Set{Name}Length` and
+  `{Name}MaxLength`. Cut-and-splice crossover by default, aligned prefix breeding with the other crossovers, and
+  `[LengthMutation(Insert, Delete)]` (0.05 each by default, fixed per child). Ids GA059-GA060. Custom operators wait for
+  genome-level operators.
 
 ## Learned from Jenetics
 

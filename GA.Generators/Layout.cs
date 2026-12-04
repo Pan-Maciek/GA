@@ -12,6 +12,8 @@ namespace GA.Generators;
 /// genes; each <c>BitSet</c> starts on its own word after the small ones), then one block per other gene, largest scalar first and otherwise in declaration order, so no block needs
 /// padding in front of it. That part is padded to a multiple of 8. The nested genomes follow in declaration order, each a
 /// contiguous block of <c>Length</c> child records; every child record size is a multiple of 8, so the alignment holds.
+/// A variable-length gene adds an <c>int</c> length: a 4-byte block before its items (own genes), or the first 8 bytes of
+/// its block (struct items with their own fields).
 /// </remarks>
 internal static class Layout
 {
@@ -32,10 +34,18 @@ internal static class Layout
     /// in the bit block, which starts at byte 0); <paramref name="ownSize"/> is the size of all of them, padded to 8 bytes
     /// (a long, so the parser can reject sizes beyond int).
     /// </summary>
-    public static int[] Place(IEnumerable<GeneModel> genes, out int words, out long ownSize)
+    public static int[] Place(IEnumerable<GeneModel> genes, out int words, out long ownSize) => Place(genes, out words, out ownSize, out _);
+
+    /// <summary>
+    /// Like the other overload; <paramref name="lengthOffsets"/> is the byte offset of the <c>int</c> length of each
+    /// variable-length gene (-1 for the others). The length is a 4-byte block placed just before the gene's items in
+    /// declaration order, so genomes without such genes keep their layout.
+    /// </summary>
+    public static int[] Place(IEnumerable<GeneModel> genes, out int words, out long ownSize, out int[] lengthOffsets)
     {
         var all = genes.ToArray();
         var offsets = new int[all.Length];
+        lengthOffsets = Enumerable.Repeat(-1, all.Length).ToArray();
         int bit = 0;
         foreach (int i in Enumerable.Range(0, all.Length).Where(i => all[i].Storage == Storage.Bits).OrderBy(i => all[i].Shape == GeneShape.BitSet)) // stable
         {
@@ -45,8 +55,16 @@ internal static class Layout
         }
         words = Words(bit);
         long offset = 8L * words;
-        foreach (int i in Enumerable.Range(0, all.Length).Where(i => all[i].Storage != Storage.Bits).OrderByDescending(i => all[i].Storage.Size())) // stable
+        var blocks = Enumerable.Range(0, all.Length).Where(i => all[i].Storage != Storage.Bits)
+            .SelectMany(i => all[i].Variable is null ? new[] { (Gene: i, IsLength: false) } : new[] { (Gene: i, IsLength: true), (Gene: i, IsLength: false) });
+        foreach (var (i, isLength) in blocks.OrderByDescending(b => b.IsLength ? 4 : all[b.Gene].Storage.Size())) // stable
         {
+            if (isLength)
+            {
+                lengthOffsets[i] = (int)offset;
+                offset += 4;
+                continue;
+            }
             offsets[i] = (int)offset;
             offset += (long)all[i].Count * all[i].Storage.Size();
         }
@@ -54,8 +72,13 @@ internal static class Layout
         return offsets;
     }
 
+    /// <summary>Bytes in front of the items of a variable-length struct block: its <c>int</c> length, padded so the items stay 8-byte aligned.</summary>
+    public const int NestedLengthBytes = 8;
+
     /// <summary>Bytes of one nested member's block: <c>Length</c> child records or structs (the latter padded to 8 bytes as a whole).</summary>
-    public static long BlockSize(NestedModel nested) => ((long)nested.ChildRecordSize * nested.Length + 7) & ~7L;
+    /// <remarks>A variable-length struct gene starts with its length (<see cref="NestedLengthBytes"/>), then room for <c>MaxLength</c> items.</remarks>
+    public static long BlockSize(NestedModel nested) =>
+        (nested.Variable is null ? 0 : NestedLengthBytes) + (((long)nested.ChildRecordSize * nested.Length + 7) & ~7L);
 
     /// <summary>Byte offset of each nested block: they follow the own genes, in declaration order.</summary>
     public static int[] NestedOffsets(int ownSize, IEnumerable<NestedModel> nested)

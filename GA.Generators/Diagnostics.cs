@@ -203,6 +203,14 @@ internal static class Diagnostics
         "GA055", "Invalid random method",
         "Random method '{0}' {1}");
 
+    public static readonly DiagnosticDescriptor InvalidVariableLengthGene = Error(
+        "GA059", "Invalid variable-length gene",
+        "Variable-length gene '{0}': {1}");
+
+    public static readonly DiagnosticDescriptor OperatorNotForVariableLength = Error(
+        "GA060", "Operator not supported on a variable-length gene",
+        "Operator '{0}' cannot be applied to variable-length gene '{1}': {2}");
+
     public static readonly DiagnosticDescriptor InvalidBoolGene = Error(
         "GA048", "Invalid bool gene",
         "Bool gene '{0}': {1}");

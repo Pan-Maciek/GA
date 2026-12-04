@@ -31,6 +31,7 @@ internal static class Parser
     private const string EvaluateAttribute = "GA.EvaluateAttribute";
     private const string RandomAttribute = "GA.RandomAttribute";
     private const string RandomResetAttribute = "GA.RandomResetMutationAttribute";
+    private const string LengthMutationAttribute = "GA.LengthMutationAttribute";
     private const string WorkspaceAttribute = "GA.WorkspaceAttribute";
     private const string RngType = "GA.Rng";
     private const string GaOptionsType = "GA.GaOptions";
@@ -179,12 +180,21 @@ internal static class Parser
         bool hasToString = false;
         bool anyGene = false;
 
+        // A variable-length gene adds Set{Name}Length and {Name}MaxLength to the genome.
+        var reserved = new HashSet<string>(ReservedNames);
+        foreach (var property in symbol.GetMembers().OfType<IPropertySymbol>())
+            if (GetAttribute(property, GeneAttribute) is { } variableGene && VariableArguments(variableGene).Given)
+            {
+                reserved.Add(SetLengthName(property.Name));
+                reserved.Add(MaxLengthName(property.Name));
+            }
+
         foreach (var member in symbol.GetMembers())
         {
             ct.ThrowIfCancellationRequested();
             if (member.IsImplicitlyDeclared) continue;
 
-            if (ReservedNames.Contains(member.Name))
+            if (reserved.Contains(member.Name))
                 Report(diagnostics, Diagnostics.ReservedMemberName, LocationInfo.Of(member), symbol.Name, member.Name);
 
             switch (member)
@@ -712,6 +722,59 @@ internal static class Parser
         return containing;
     }
 
+    /// <summary>The generated method that sets the length of a variable-length gene.</summary>
+    public static string SetLengthName(string gene) => "Set" + gene + "Length";
+
+    /// <summary>The generated constant with the capacity of a variable-length gene.</summary>
+    public static string MaxLengthName(string gene) => gene + "MaxLength";
+
+    /// <summary>The MinLength and MaxLength arguments of a [Gene]; Given when either is set.</summary>
+    private static (bool Given, int Min, int? Max) VariableArguments(AttributeData? gene)
+    {
+        bool given = false;
+        int min = 0;
+        int? max = null;
+        foreach (var named in gene?.NamedArguments ?? [])
+        {
+            switch (named.Key)
+            {
+                case "MinLength": given = true; if (TryGet(named.Value, out int lo)) min = lo; break;
+                case "MaxLength": given = true; if (TryGet(named.Value, out int hi)) max = hi; break;
+            }
+        }
+        return (given, min, max);
+    }
+
+    private const double DefaultInsert = 0.05, DefaultDelete = 0.05; // the [LengthMutation] defaults
+
+    /// <summary>
+    /// Validates the length range and [LengthMutation] of a Span gene with MaxLength; null when invalid (reported as GA059).
+    /// </summary>
+    private static VariableLength? ParseVariable(
+        IPropertySymbol property, (bool Given, int Min, int? Max) arguments, bool lengthGiven, LocationInfo? location, List<DiagnosticInfo> diagnostics)
+    {
+        int errorsBefore = CountErrors(diagnostics);
+        void Invalid(string reason) => Report(diagnostics, Diagnostics.InvalidVariableLengthGene, location, property.Name, reason);
+
+        var (_, min, max) = arguments;
+        if (lengthGiven) Invalid("Length and MaxLength cannot be combined; MaxLength makes the length variable");
+        if (max is null) Invalid("MinLength needs MaxLength");
+        else if (max < 1 || max > int.MaxValue / 2) Invalid("MaxLength must be at least 1 (and at most 1073741823)");
+        else if (min < 0 || min > max) Invalid($"MinLength must be between 0 and MaxLength ({max})");
+
+        double insert = DefaultInsert, delete = DefaultDelete;
+        if (GetAttribute(property, LengthMutationAttribute) is { } attribute)
+            foreach (var named in attribute.NamedArguments)
+            {
+                if (named.Key == "Insert" && TryGetDouble(named.Value) is { } i) insert = i;
+                if (named.Key == "Delete" && TryGetDouble(named.Value) is { } d) delete = d;
+            }
+        if (!(insert >= 0 && insert <= 1) || !(delete >= 0 && delete <= 1))
+            Invalid($"[LengthMutation] Insert ({Format(insert)}) and Delete ({Format(delete)}) must be probabilities in [0, 1]");
+
+        return CountErrors(diagnostics) > errorsBefore ? null : new VariableLength(min, max!.Value, insert, delete);
+    }
+
     private static GeneModel? TryParseGene(
         IPropertySymbol property, INamedTypeSymbol declaring, ParseContext context, List<DiagnosticInfo> diagnostics, CancellationToken ct,
         out NestedModel? nestedGene)
@@ -738,12 +801,29 @@ internal static class Parser
             Report(diagnostics, Diagnostics.GeneMustBePartialProperty, location, name);
             return null;
         }
+
+        // MinLength and MaxLength make a Span gene variable-length; the shapes that don't support it are reported here.
+        var variableArguments = VariableArguments(geneAttr);
+        bool lengthMutation = HasAttribute(property, LengthMutationAttribute);
+        if (lengthMutation && !variableArguments.Given)
+            Report(diagnostics, Diagnostics.InvalidVariableLengthGene, location, name, "[LengthMutation] only applies to genes with MaxLength");
+        // True when reported: the gene then gets a stub without the cascade of "Length is missing" errors.
+        bool NotVariable(string what)
+        {
+            if (variableArguments.Given)
+                Report(diagnostics, Diagnostics.InvalidVariableLengthGene, location, name,
+                    $"MinLength and MaxLength don't apply to {what}; only to Span genes of real, integer, struct or enum items");
+            return variableArguments.Given;
+        }
+
         // A property whose type is a genome (or a GenomeSpan of them) nests that genome; it takes no other kind of gene.
         if (NestedShape(property, out var nestedElement) != NestedKind.None)
         {
+            if (NotVariable("nested genomes")) return null;
             nestedGene = ParseNestedGene(property, nestedElement, declaring, context, location, diagnostics, errorsBefore, ct);
             return null;
         }
+        if (isPermutation && NotVariable("permutation genes")) return null;
         if (isPermutation)
             return ParsePermutationGene(property, geneAttr, binaryAttr is not null, domainAttr is not null,
                 compilation, location, diagnostics, errorsBefore, ct);
@@ -757,6 +837,7 @@ internal static class Parser
 
         // Erroneous arguments (Kind == Error) are reported by the compiler; they are ignored here.
         int length = 0;
+        bool lengthGiven = false;
         int? bits = null;
         bool gray = true;
         double factor = 1;
@@ -764,13 +845,14 @@ internal static class Parser
         {
             switch (named.Key)
             {
-                case "Length": if (TryGet(named.Value, out int l)) length = l; break;
+                case "Length": lengthGiven = true; if (TryGet(named.Value, out int l)) length = l; break;
                 case "Bits": if (TryGet(named.Value, out int b)) bits = b; break;
                 case "Gray": if (TryGet(named.Value, out bool g)) gray = g; break;
                 case "MutationRateFactor": if (TryGetDouble(named.Value) is { } f) factor = f; break;
             }
         }
 
+        if (IsBoolGene(property) && NotVariable("bool and BitSet genes")) return null;
         if (IsBoolGene(property))
             return ParseBoolGene(property, isBinary, domainAttr is not null, length, factor, location, compilation, diagnostics, errorsBefore, ct);
 
@@ -782,11 +864,20 @@ internal static class Parser
         else if (SpanElement(property.Type) is { } item) { shape = GeneShape.Span; element = item; }
         else { shape = GeneShape.Value; element = property.Type; }
 
+        VariableLength? variable = null;
+        if (isBinary) NotVariable("binary genes");
+        else if (shape != GeneShape.Span) NotVariable("single-value and ref genes");
+        else if (variableArguments.Given)
+        {
+            variable = ParseVariable(property, variableArguments, lengthGiven, location, diagnostics);
+            length = variable?.Max ?? 1;
+        }
+
         if (shape == GeneShape.Span)
         {
             if (property.SetMethod is not null)
                 Report(diagnostics, Diagnostics.InvalidGeneShape, location, name, "Span<T> genes must be get-only");
-            if (length < 1)
+            if (length < 1 && !variableArguments.Given)
                 Report(diagnostics, Diagnostics.InvalidGeneShape, location, name, "Span<T> genes require Length >= 1");
         }
         else
@@ -800,12 +891,12 @@ internal static class Parser
             Report(diagnostics, Diagnostics.InvalidMutationRateFactor, location, name, Format(factor));
 
         if (element.TypeKind == TypeKind.Enum)
-            return ParseEnumGene(property, (INamedTypeSymbol)element, shape, isBinary, domainAttr is not null, length, factor, location, compilation, diagnostics, errorsBefore, ct);
+            return ParseEnumGene(property, (INamedTypeSymbol)element, shape, isBinary, domainAttr is not null, length, factor, location, compilation, diagnostics, errorsBefore, ct, variable);
 
         if (!isBinary && HasOwnFields(element))
         {
             nestedGene = ParseStructGene(property, (INamedTypeSymbol)element, shape, length, factor, domainAttr is not null,
-                compilation, location, diagnostics, errorsBefore, ct);
+                compilation, location, diagnostics, errorsBefore, ct, variable);
             return null;
         }
 
@@ -863,8 +954,8 @@ internal static class Parser
 
         // ---- operators ------------------------------------------------------------------
         var kind = isBinary ? GeneKind.Binary : isInteger ? GeneKind.Integer : GeneKind.Real;
-        var mutation = ParseOperator(property, true, kind, shape, storage, compilation, location, diagnostics);
-        var crossover = ParseOperator(property, false, kind, shape, storage, compilation, location, diagnostics);
+        var mutation = ParseOperator(property, true, kind, shape, storage, compilation, location, diagnostics, variable is not null);
+        var crossover = VariableCrossover(ParseOperator(property, false, kind, shape, storage, compilation, location, diagnostics, variable is not null), variable);
         string? randomMethod = isBinary ? null : RandomMethodOf(element, declaring, compilation, diagnostics);
 
         if (CountErrors(diagnostics) > errorsBefore) return null;
@@ -895,8 +986,13 @@ internal static class Parser
             mutation,
             crossover,
             MutationRateFactor: factor,
-            RandomMethod: randomMethod);
+            RandomMethod: randomMethod,
+            Variable: variable);
     }
+
+    /// <summary>Cut-and-splice (a single point that may fall at different places in the parents) is the default of every variable-length gene.</summary>
+    private static OpModel VariableCrossover(OpModel crossover, VariableLength? variable) =>
+        variable is not null && crossover.IsDefault ? new OpModel(OpKind.SinglePoint, 0, null, IsDefault: true) : crossover;
 
     private static bool IsBitSet(ITypeSymbol type) => type is INamedTypeSymbol named && FullName(named) == BitSetType;
 
@@ -1019,7 +1115,8 @@ internal static class Parser
 
     private static NestedModel? ParseStructGene(
         IPropertySymbol property, INamedTypeSymbol type, GeneShape shape, int length, double factor, bool hasDomain,
-        Compilation compilation, LocationInfo? location, List<DiagnosticInfo> diagnostics, int errorsBefore, CancellationToken ct)
+        Compilation compilation, LocationInfo? location, List<DiagnosticInfo> diagnostics, int errorsBefore, CancellationToken ct,
+        VariableLength? variable = null)
     {
         string name = property.Name;
         void Invalid(string reason) => Report(diagnostics, Diagnostics.InvalidStructGene, location, name, reason);
@@ -1051,7 +1148,8 @@ internal static class Parser
             property.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
             "__Item_" + name, IsSpan: shape == GeneShape.Span, length, factor, size,
             OptionsHeuristic.Compute(fields),
-            new StructItemModel(type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), shape, fields, offsets, randomMethod, resetsItems));
+            new StructItemModel(type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), shape, fields, offsets, randomMethod, resetsItems),
+            variable);
 
         // Adds the fields of a struct at their offsets (relative to the struct, then moved by the caller) and returns its size
         // and alignment: sequential layout, every field aligned to its own size.
@@ -1385,7 +1483,8 @@ internal static class Parser
     /// </summary>
     private static GeneModel? ParseEnumGene(
         IPropertySymbol property, INamedTypeSymbol enumType, GeneShape shape, bool isBinary, bool hasDomain, int length, double factor,
-        LocationInfo? location, Compilation compilation, List<DiagnosticInfo> diagnostics, int errorsBefore, CancellationToken ct)
+        LocationInfo? location, Compilation compilation, List<DiagnosticInfo> diagnostics, int errorsBefore, CancellationToken ct,
+        VariableLength? variable = null)
     {
         string name = property.Name;
         if (isBinary)
@@ -1405,8 +1504,8 @@ internal static class Parser
         var kind = isSpan ? GeneKind.EnumSpan : GeneKind.Enum;
         var storage = Storage.Bits;
         if (isSpan) TryScalarStorage(enumType.EnumUnderlyingType!, out storage);
-        var mutation = ParseOperator(property, true, kind, shape, storage, compilation, location, diagnostics);
-        var crossover = ParseOperator(property, false, kind, shape, storage, compilation, location, diagnostics);
+        var mutation = ParseOperator(property, true, kind, shape, storage, compilation, location, diagnostics, variable is not null);
+        var crossover = VariableCrossover(ParseOperator(property, false, kind, shape, storage, compilation, location, diagnostics, variable is not null), variable);
 
         if (CountErrors(diagnostics) > errorsBefore) return null;
 
@@ -1427,7 +1526,8 @@ internal static class Parser
             mutation,
             crossover,
             members,
-            factor);
+            factor,
+            Variable: variable);
     }
 
     /// <summary>Fully qualified distinct values in declaration order; aliases (members sharing a value) are one value.</summary>
@@ -1577,12 +1677,12 @@ internal static class Parser
 
     private static OpModel ParseOperator(
         IPropertySymbol property, bool mutation, GeneKind kind, GeneShape shape, Storage storage,
-        Compilation compilation, LocationInfo? location, List<DiagnosticInfo> diagnostics) =>
-        ParseOperator(property.Name, property.GetAttributes(), mutation, kind, shape, storage, compilation, location, diagnostics);
+        Compilation compilation, LocationInfo? location, List<DiagnosticInfo> diagnostics, bool variable = false) =>
+        ParseOperator(property.Name, property.GetAttributes(), mutation, kind, shape, storage, compilation, location, diagnostics, variable);
 
     private static OpModel ParseOperator(
         string name, IEnumerable<AttributeData> attributes, bool mutation, GeneKind kind, GeneShape shape, Storage storage,
-        Compilation compilation, LocationInfo? location, List<DiagnosticInfo> diagnostics)
+        Compilation compilation, LocationInfo? location, List<DiagnosticInfo> diagnostics, bool variable = false)
     {
         var rules = KindOperators[kind];
         OpModel? result = null;
@@ -1594,6 +1694,17 @@ internal static class Parser
             if (result is not null && !(result.IsSequenceMutation && OpModel.IsSequence(op.Kind)))
             {
                 Report(diagnostics, Diagnostics.MultipleOperators, location, name, mutation ? "mutation" : "crossover");
+                continue;
+            }
+
+            // Custom operators get spans of one length for the parents and the child; permutation crossovers need permutations.
+            if (variable && op.Kind is OpKind.CustomMutation or OpKind.CustomCrossover or OpKind.OrderX or OpKind.Pmx or OpKind.CycleX
+                    or OpKind.PositionX or OpKind.AlternatingX or OpKind.EdgeX)
+            {
+                Report(diagnostics, Diagnostics.OperatorNotForVariableLength, location, attr.AttributeClass!.Name, name,
+                    op.Kind is OpKind.CustomMutation or OpKind.CustomCrossover
+                        ? "custom operators are not supported on variable-length genes yet"
+                        : "permutation crossovers only apply to permutation genes, which have a fixed length");
                 continue;
             }
 
