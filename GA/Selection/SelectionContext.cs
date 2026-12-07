@@ -4,14 +4,18 @@ namespace GA;
 public readonly ref struct SelectionContext
 {
     private readonly PopulationRanking _ranking;
+    private readonly bool _constrained;
 
-    internal SelectionContext(ReadOnlySpan<double> scores, ReadOnlySpan<double> violations, PopulationRanking ranking, int generation)
+    internal SelectionContext(ReadOnlySpan<double> scores, ReadOnlySpan<double> violations, bool constrained, PopulationRanking ranking, int generation)
     {
         Scores = scores;
         Violations = violations;
+        _constrained = constrained;
         _ranking = ranking;
         Generation = generation;
     }
+
+    internal bool HasConstraints => _constrained;
 
     /// <summary>Number of individuals.</summary>
     public int Count => Scores.Length;
@@ -34,5 +38,5 @@ public readonly ref struct SelectionContext
 
     /// <summary>Whether individual <paramref name="a"/> beats <paramref name="b"/>: lower violation first, then higher score.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool IsBetter(int a, int b) => SelectionMath.Better(Scores, Violations, a, b);
+    public bool IsBetter(int a, int b) => _constrained ? SelectionMath.Better(Scores, Violations, a, b) : Scores[a] > Scores[b];
 }

@@ -56,12 +56,71 @@ public struct Rng
         return min + (long)Math.BigMul(NextUInt64(), range, out _);
     }
 
-    /// <summary>Standard normal sample (Box-Muller).</summary>
+    /// <summary>Standard normal sample (128-layer Marsaglia &amp; Tsang Ziggurat).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public double NextGaussian()
     {
-        double u1 = 1.0 - NextDouble(); // (0, 1]
-        double u2 = NextDouble();
-        return Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
+        ulong raw = NextUInt64();
+        int idx = (int)(raw & 127);
+        // Odd multiples of 2^-51 in (-1, 1), disjoint from the low 7 bits used for idx.
+        double u = (((long)raw >> 12) | 1L) * (1.0 / (1UL << 51));
+        double val = u * Ziggurat.W[idx];
+        return Math.Abs(val) < Ziggurat.X[idx + 1] ? val : NextGaussianSlow(idx, u, val);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private double NextGaussianSlow(int idx, double u, double val)
+    {
+        while (true)
+        {
+            if (idx == 0)
+            {
+                double tx, ty;
+                do
+                {
+                    tx = -Math.Log(1.0 - NextDouble()) * (1.0 / Ziggurat.R);
+                    ty = -Math.Log(1.0 - NextDouble());
+                } while (ty + ty < tx * tx);
+                return u >= 0 ? Ziggurat.R + tx : -(Ziggurat.R + tx);
+            }
+            if (Ziggurat.Y[idx] + NextDouble() * (Ziggurat.Y[idx + 1] - Ziggurat.Y[idx]) < Math.Exp(-0.5 * val * val))
+                return val;
+
+            ulong raw = NextUInt64();
+            idx = (int)(raw & 127);
+            u = (((long)raw >> 12) | 1L) * (1.0 / (1UL << 51));
+            val = u * Ziggurat.W[idx];
+            if (Math.Abs(val) < Ziggurat.X[idx + 1]) return val;
+        }
+    }
+
+    private static class Ziggurat
+    {
+        public const double R = 3.442619855899;
+        private const double V = 9.91256303526217e-3;
+        public static readonly double[] W = new double[128];
+        public static readonly double[] X = new double[129];
+        public static readonly double[] Y = new double[129];
+
+        static Ziggurat()
+        {
+            double dn = R;
+            double f = Math.Exp(-0.5 * dn * dn);
+            X[1] = dn;
+            Y[1] = f;
+            W[0] = V / f;
+            for (int i = 2; i <= 127; i++)
+            {
+                f += V / dn;
+                dn = Math.Sqrt(-2.0 * Math.Log(f));
+                X[i] = dn;
+                Y[i] = f;
+                W[i - 1] = X[i - 1];
+            }
+            W[127] = X[127];
+            X[128] = 0.0;
+            Y[128] = 1.0;
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

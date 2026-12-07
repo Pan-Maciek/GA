@@ -14,13 +14,13 @@ namespace GA.Generators;
 /// The genetic operators do not use the property, so they are not affected by its type.
 /// </summary>
 /// <remarks>
-/// Every use is either known to only read, or counts as a write. Local variables that hold the span are followed: a write
-/// through the local is a write to the gene. Genes without any use are not reported.
+/// Every use is either known to only read, or counts as a write. Local variables that hold the span are followed within
+/// their operation block: a write through the local is a write to the gene. Genes without any use are not reported.
 /// </remarks>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class ReadOnlySpanAnalyzer : DiagnosticAnalyzer
 {
-    private enum Use { None, Read, Write }
+    private enum Use : byte { None = 0, Read = 1, Write = 2 }
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => [Diagnostics.GeneCanBeReadOnlySpan];
 
@@ -32,30 +32,37 @@ public sealed class ReadOnlySpanAnalyzer : DiagnosticAnalyzer
         {
             if (start.Compilation.GetTypeByMetadataName(Parser.GenomeAttribute) is not { } genome) return;
 
-            // Genes and locals holding spans, with what is done through them directly.
-            var uses = new ConcurrentDictionary<ISymbol, ConcurrentBag<Use>>(SymbolEqualityComparer.Default);
-            var holders = new ConcurrentBag<(ISymbol Source, ISymbol Local)>();
+            // Bitmask per gene property across the compilation: 1 = read, 2 = written.
+            var geneMask = new ConcurrentDictionary<IPropertySymbol, int>(SymbolEqualityComparer.Default);
 
-            start.RegisterOperationAction(c =>
+            start.RegisterOperationBlockAction(block =>
             {
-                ISymbol? symbol = c.Operation switch
+                List<(IPropertySymbol Gene, ISymbol Local)>? flowedToLocals = null;
+                foreach (var root in block.OperationBlocks)
+                    ScanGeneUses(root, genome, geneMask, ref flowedToLocals);
+
+                if (flowedToLocals is null) return;
+
+                // At least one gene span was stored into a local in this method: trace Span<T> locals within this block only.
+                var localUses = new Dictionary<ISymbol, Use>(SymbolEqualityComparer.Default);
+                List<(ISymbol Source, ISymbol Target)>? edges = null;
+                foreach (var root in block.OperationBlocks)
+                    ScanLocalUses(root, localUses, ref edges);
+
+                foreach (var (gene, firstLocal) in flowedToLocals)
                 {
-                    IPropertyReferenceOperation p when IsGene(p.Property, genome) => Definition(p.Property),
-                    ILocalReferenceOperation l when IsSpan(l.Local.Type) => l.Local,
-                    _ => null,
-                };
-                if (symbol is null) return;
-                var use = SpanUse(c.Operation, out var local);
-                uses.GetOrAdd(symbol, static _ => new()).Add(use);
-                if (local is not null) holders.Add((symbol, local));
-            }, OperationKind.PropertyReference, OperationKind.LocalReference);
+                    if (geneMask.TryGetValue(gene, out int current) && (current & (int)Use.Write) != 0) continue;
+                    var use = TraceLocals(firstLocal, localUses, edges);
+                    if (use != Use.None) Record(geneMask, gene, use);
+                }
+            });
 
             start.RegisterCompilationEndAction(end =>
             {
-                var locals = holders.ToLookup<(ISymbol Source, ISymbol Local), ISymbol?, ISymbol>(h => h.Source, h => h.Local, SymbolEqualityComparer.Default);
-                foreach (var property in uses.Keys.OfType<IPropertySymbol>())
+                foreach (var kvp in geneMask)
                 {
-                    if (Total(property, uses, locals) != Use.Read) continue;
+                    if (kvp.Value != (int)Use.Read) continue;
+                    var property = kvp.Key;
                     if (property.Locations.FirstOrDefault(l => l.IsInSource) is { } location)
                         end.ReportDiagnostic(Diagnostic.Create(Diagnostics.GeneCanBeReadOnlySpan, location, property.Name,
                             property.Type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)));
@@ -64,31 +71,98 @@ public sealed class ReadOnlySpanAnalyzer : DiagnosticAnalyzer
         });
     }
 
-    /// <summary>The strongest use of a gene, including the uses of every local it flows into.</summary>
-    private static Use Total(ISymbol gene, ConcurrentDictionary<ISymbol, ConcurrentBag<Use>> uses, ILookup<ISymbol?, ISymbol> locals)
+    private static void Record(ConcurrentDictionary<IPropertySymbol, int> geneMask, IPropertySymbol gene, Use use)
+    {
+        int bit = (int)use;
+        if (bit == 0) return;
+        geneMask.AddOrUpdate(gene, bit, (_, prev) => prev | bit);
+    }
+
+    private static void ScanGeneUses(
+        IOperation op,
+        INamedTypeSymbol genome,
+        ConcurrentDictionary<IPropertySymbol, int> geneMask,
+        ref List<(IPropertySymbol Gene, ISymbol Local)>? flowedToLocals)
+    {
+        if (op is IPropertyReferenceOperation p && IsGene(p.Property, genome))
+        {
+            var gene = Definition(p.Property);
+            if (!geneMask.TryGetValue(gene, out int state) || (state & (int)Use.Write) == 0)
+            {
+                var use = SpanUse(p, out var local);
+                if (use != Use.None) Record(geneMask, gene, use);
+                if (local is not null) (flowedToLocals ??= new()).Add((gene, local));
+            }
+        }
+        foreach (var child in op.ChildOperations)
+            ScanGeneUses(child, genome, geneMask, ref flowedToLocals);
+    }
+
+    private static void ScanLocalUses(
+        IOperation op,
+        Dictionary<ISymbol, Use> localUses,
+        ref List<(ISymbol Source, ISymbol Target)>? edges)
+    {
+        if (op is ILocalReferenceOperation l && IsSpan(l.Local.Type))
+        {
+            var use = SpanUse(l, out var nextLocal);
+            if (!localUses.TryGetValue(l.Local, out var prev) || use > prev)
+                localUses[l.Local] = use;
+            if (nextLocal is not null)
+                (edges ??= new()).Add((l.Local, nextLocal));
+        }
+        foreach (var child in op.ChildOperations)
+            ScanLocalUses(child, localUses, ref edges);
+    }
+
+    private static Use TraceLocals(
+        ISymbol startLocal,
+        Dictionary<ISymbol, Use> localUses,
+        List<(ISymbol Source, ISymbol Target)>? edges)
     {
         var total = Use.None;
+        if (edges is null)
+            return localUses.TryGetValue(startLocal, out var direct) ? direct : Use.None;
+
         var seen = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
         var pending = new Stack<ISymbol>();
-        pending.Push(gene);
+        pending.Push(startLocal);
         while (pending.Count > 0)
         {
             var symbol = pending.Pop();
             if (!seen.Add(symbol)) continue;
-            if (uses.TryGetValue(symbol, out var direct))
-                foreach (var use in direct)
-                    if (use > total) total = use;
-            foreach (var local in locals[symbol]) pending.Push(local);
+            if (localUses.TryGetValue(symbol, out var direct) && direct > total)
+            {
+                total = direct;
+                if (total == Use.Write) return Use.Write;
+            }
+            for (int i = 0; i < edges.Count; i++)
+                if (SymbolEqualityComparer.Default.Equals(edges[i].Source, symbol))
+                    pending.Push(edges[i].Target);
         }
         return total;
     }
 
-    private static ISymbol Definition(IPropertySymbol property) => property.PartialDefinitionPart ?? property;
+    private static IPropertySymbol Definition(IPropertySymbol property) => property.PartialDefinitionPart ?? property;
 
     private static bool IsGene(IPropertySymbol property, INamedTypeSymbol genome) =>
         IsSpan(property.Type) && property.DeclaringSyntaxReferences.Length > 0 &&
-        property.ContainingType.GetAttributes().Any(a => SymbolEqualityComparer.Default.Equals(a.AttributeClass, genome)) &&
-        Definition(property).GetAttributes().Any(a => a.AttributeClass is { Name: "GeneAttribute" });
+        HasAttributeType(property.ContainingType, genome) &&
+        HasGeneAttribute(Definition(property));
+
+    private static bool HasAttributeType(INamedTypeSymbol type, INamedTypeSymbol attributeType)
+    {
+        foreach (var a in type.GetAttributes())
+            if (SymbolEqualityComparer.Default.Equals(a.AttributeClass, attributeType)) return true;
+        return false;
+    }
+
+    private static bool HasGeneAttribute(IPropertySymbol property)
+    {
+        foreach (var a in property.GetAttributes())
+            if (a.AttributeClass is { Name: "GeneAttribute" }) return true;
+        return false;
+    }
 
     private static bool IsSpan(ITypeSymbol? type) => Is(type, "Span");
 

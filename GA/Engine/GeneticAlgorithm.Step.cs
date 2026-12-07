@@ -11,9 +11,10 @@ public partial class GeneticAlgorithm<TGenome>
         SelectElite();
         for (int k = 0; k < elite; k++)
         {
-            _current.CopyTo(_elite[k], _next, k);
-            _nextScores[k] = _scores[_elite[k]];
-            _nextViolations[k] = _violations[_elite[k]];
+            int e = _elite[k];
+            _current.CopyTo<TGenome>(e, _next, k);
+            _nextScores[k] = _scores[e];
+            if (_constrained) _nextViolations[k] = _violations[e];
         }
 
         // Children use indices below PopulationSize of this stream, so the last index is free.
@@ -33,7 +34,7 @@ public partial class GeneticAlgorithm<TGenome>
 
         (_current, _next) = (_next, _current);
         (_scores, _nextScores) = (_nextScores, _scores);
-        (_violations, _nextViolations) = (_nextViolations, _violations);
+        if (_constrained) (_violations, _nextViolations) = (_nextViolations, _violations);
         Generation++;
         UpdateBest();
         _elapsedTicks += Stopwatch.GetElapsedTime(start).Ticks;
@@ -86,7 +87,7 @@ public partial class GeneticAlgorithm<TGenome>
             else
             {
                 pb = pa;
-                _current.CopyTo(pa, _next, i);
+                _current.CopyTo<TGenome>(pa, _next, i);
             }
 
             TGenome.Mutate(child, _mutationSkip, ref rng);
@@ -117,7 +118,7 @@ public partial class GeneticAlgorithm<TGenome>
             int same = UnchangedFrom(i);
             if (same < 0) continue;
             _nextScores[i] = _scores[same];
-            _nextViolations[i] = _violations[same];
+            if (_constrained) _nextViolations[i] = _violations[same];
             EvaluateNext(from, i);
             from = i + 1;
         }

@@ -47,9 +47,9 @@ public partial class GeneticAlgorithm<TGenome>
         EvaluateNext(scratch, scratch + 1);
         foreach (int index in indices)
         {
-            _next.CopyTo(scratch, _current, index);
+            _next.CopyTo<TGenome>(scratch, _current, index);
             _scores[index] = _nextScores[scratch];
-            _violations[index] = _constrained ? _nextViolations[scratch] : 0;
+            if (_constrained) _violations[index] = _nextViolations[scratch];
         }
         UpdateBest();
         _elapsedTicks += Stopwatch.GetElapsedTime(start).Ticks;
@@ -59,11 +59,25 @@ public partial class GeneticAlgorithm<TGenome>
     private void SelectWorst(Span<int> worst)
     {
         int filled = 0;
-        for (int i = _scores.Length - 1; i >= 0; i--)
+        var scores = _scores;
+        if (!_constrained)
         {
-            if (filled == worst.Length && !SelectionMath.Better(_scores, _violations, worst[^1], i)) continue;
+            for (int i = scores.Length - 1; i >= 0; i--)
+            {
+                double s = scores[i];
+                if (filled == worst.Length && !(scores[worst[^1]] > s)) continue;
+                int pos = filled < worst.Length ? filled++ : filled - 1;
+                for (; pos > 0 && scores[worst[pos - 1]] > s; pos--) worst[pos] = worst[pos - 1];
+                worst[pos] = i;
+            }
+            return;
+        }
+        var violations = _violations;
+        for (int i = scores.Length - 1; i >= 0; i--)
+        {
+            if (filled == worst.Length && !SelectionMath.Better(scores, violations, worst[^1], i)) continue;
             int pos = filled < worst.Length ? filled++ : filled - 1;
-            for (; pos > 0 && SelectionMath.Better(_scores, _violations, worst[pos - 1], i); pos--) worst[pos] = worst[pos - 1];
+            for (; pos > 0 && SelectionMath.Better(scores, violations, worst[pos - 1], i); pos--) worst[pos] = worst[pos - 1];
             worst[pos] = i;
         }
     }

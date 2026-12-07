@@ -55,9 +55,18 @@ public readonly ref struct BitSet
     /// <summary>Number of flags that are set.</summary>
     public int CountSet()
     {
-        int count = 0;
-        foreach (ulong word in Storage) count += BitOperations.PopCount(word);
-        return count;
+        ReadOnlySpan<ulong> words = Storage;
+        int c0 = 0, c1 = 0, c2 = 0, c3 = 0, i = 0;
+        for (; i <= words.Length - 4; i += 4)
+        {
+            c0 += BitOperations.PopCount(words[i]);
+            c1 += BitOperations.PopCount(words[i + 1]);
+            c2 += BitOperations.PopCount(words[i + 2]);
+            c3 += BitOperations.PopCount(words[i + 3]);
+        }
+        int total = (c0 + c1) + (c2 + c3);
+        for (; i < words.Length; i++) total += BitOperations.PopCount(words[i]);
+        return total;
     }
 
     /// <summary>Clears every flag.</summary>

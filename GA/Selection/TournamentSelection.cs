@@ -20,35 +20,48 @@ internal sealed record TournamentSelection : Selection
     /// <summary>Winner of a tournament among random individuals other than <paramref name="excluded"/> (-1: none).</summary>
     private static int Compete(in SelectionContext population, bool constrained, int size, double extra, int excluded, ref Rng rng)
     {
+        Rng r = rng;
         var scores = population.Scores;
-        if (extra > 0 && rng.NextDouble() < extra) size++;
+        if (extra > 0 && r.NextDouble() < extra) size++;
         // Drawing from one fewer and stepping over the excluded index keeps the draw uniform without retries.
         int n = scores.Length, skipFrom = n;
         if (excluded >= 0)
         {
-            if (n == 1) return excluded;
+            if (n == 1)
+            {
+                rng = r;
+                return excluded;
+            }
             n--;
             skipFrom = excluded;
         }
-        int best = rng.NextInt(n);
+        int best = r.NextInt(n);
         if (best >= skipFrom) best++;
         if (!constrained)
         {
             // Every violation is 0: skip that array, random reads into it would double the cache footprint.
+            double bestScore = scores[best];
             for (int k = 1; k < size; k++)
             {
-                int c = rng.NextInt(n);
+                int c = r.NextInt(n);
                 if (c >= skipFrom) c++;
-                if (scores[c] > scores[best]) best = c;
+                double s = scores[c];
+                if (s > bestScore)
+                {
+                    best = c;
+                    bestScore = s;
+                }
             }
+            rng = r;
             return best;
         }
         for (int k = 1; k < size; k++)
         {
-            int c = rng.NextInt(n);
+            int c = r.NextInt(n);
             if (c >= skipFrom) c++;
             if (population.IsBetter(c, best)) best = c;
         }
+        rng = r;
         return best;
     }
 
@@ -108,6 +121,21 @@ internal sealed record TournamentSelection : Selection
             var cards = _cards.AsSpan(tournament * _seats, _seats);
             if (_extra > 0 && rng.NextDouble() >= _extra) cards = cards[..^1];
             int best = cards[0];
+            if (!_constrained)
+            {
+                var scores = population.Scores;
+                double bestScore = scores[best];
+                foreach (int c in cards[1..])
+                {
+                    double s = scores[c];
+                    if (s > bestScore)
+                    {
+                        best = c;
+                        bestScore = s;
+                    }
+                }
+                return best;
+            }
             foreach (int c in cards[1..])
                 if (population.IsBetter(c, best)) best = c;
             return best;

@@ -10,14 +10,22 @@ internal sealed class ParallelChunkRunner
     private readonly Worker[] _workers;
     private readonly SemaphoreSlim _done = new(0, 1);
     private Action<int, int>? _body;
+    private Exception? _exception;
     private int _start;
     private int _end;
     private int _chunkSize;
     private int _chunks;
-    private int _nextChunk;
-    private int _remainingParticipants;
-    private Exception? _exception;
-    private long _busyTicks;
+
+    // Separate cache line from the read-only dispatch parameters above to avoid false sharing while workers start up.
+    private MutableState _state;
+
+    [StructLayout(LayoutKind.Explicit, Size = 128)]
+    private struct MutableState
+    {
+        [FieldOffset(64)] public int NextChunk;
+        [FieldOffset(68)] public int RemainingParticipants;
+        [FieldOffset(72)] public long BusyTicks;
+    }
 
     public ParallelChunkRunner(int maxWorkers)
     {
@@ -50,10 +58,10 @@ internal sealed class ParallelChunkRunner
         _end = end;
         _chunkSize = chunkSize;
         _chunks = chunks;
-        _nextChunk = 0;
+        _state.NextChunk = 0;
         _exception = null;
-        _busyTicks = 0;
-        Volatile.Write(ref _remainingParticipants, workerCount + 1);
+        _state.BusyTicks = 0;
+        Volatile.Write(ref _state.RemainingParticipants, workerCount + 1);
 
         for (int i = 0; i < workerCount; i++)
             ThreadPool.UnsafeQueueUserWorkItem(_workers[i], preferLocal: false);
@@ -66,7 +74,7 @@ internal sealed class ParallelChunkRunner
             _body = null;
             ExceptionDispatchInfo.Capture(ex).Throw();
         }
-        return _busyTicks;
+        return _state.BusyTicks;
     }
 
     private void DrainChunks(bool isCaller)
@@ -78,7 +86,7 @@ internal sealed class ParallelChunkRunner
         {
             while (true)
             {
-                int c = Interlocked.Increment(ref _nextChunk) - 1;
+                int c = Interlocked.Increment(ref _state.NextChunk) - 1;
                 if ((uint)c >= (uint)chunks) break;
                 int s = start + c * chunkSize;
                 body(s, Math.Min(s + chunkSize, end));
@@ -86,22 +94,39 @@ internal sealed class ParallelChunkRunner
         }
         catch (Exception ex)
         {
-            Volatile.Write(ref _nextChunk, chunks);
+            Volatile.Write(ref _state.NextChunk, chunks);
             Interlocked.CompareExchange(ref _exception, ex, null);
         }
         finally
         {
-            Interlocked.Add(ref _busyTicks, Stopwatch.GetTimestamp() - started);
-            int left = Interlocked.Decrement(ref _remainingParticipants);
+            Interlocked.Add(ref _state.BusyTicks, Stopwatch.GetTimestamp() - started);
+            int left = Interlocked.Decrement(ref _state.RemainingParticipants);
             if (isCaller)
             {
-                if (left != 0) _done.Wait();
+                if (left != 0) WaitForWorkers();
             }
             else if (left == 0)
             {
                 _done.Release();
             }
         }
+    }
+
+    private void WaitForWorkers()
+    {
+        // Spin briefly in user mode before blocking on the semaphore: workers finishing right alongside the caller avoid a futex syscall.
+        var spin = new SpinWait();
+        while (!spin.NextSpinWillYield)
+        {
+            if (Volatile.Read(ref _state.RemainingParticipants) == 0)
+            {
+                // Drain the release token that the last worker posted (or is about to post).
+                _done.Wait();
+                return;
+            }
+            spin.SpinOnce();
+        }
+        _done.Wait();
     }
 
     private sealed class Worker(ParallelChunkRunner owner) : IThreadPoolWorkItem

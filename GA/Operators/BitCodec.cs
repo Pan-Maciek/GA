@@ -25,6 +25,28 @@ public static class BitCodec
         }
     }
 
+    /// <summary>Reads a bit-packed enum index, mapping out-of-range bit patterns to 0.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static ulong ReadBounded(ReadOnlySpan<ulong> bits, int offset, int count, ulong memberCount)
+    {
+        ulong raw = Read(bits, offset, count);
+        return raw < memberCount ? raw : 0;
+    }
+
+    /// <summary>Writes a contiguous 0..memberCount-1 enum value, rejecting undeclared values.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void WriteBounded<TEnum>(Span<ulong> bits, int offset, int count, ulong raw, ulong memberCount, TEnum value, string typeName, string geneName)
+    {
+        if (raw >= memberCount) ThrowUndeclaredEnum(value, typeName, geneName);
+        Write(bits, offset, count, raw);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowUndeclaredEnum<TEnum>(TEnum value, string typeName, string geneName) =>
+        throw new ArgumentOutOfRangeException("value", value, $"{typeName} gene '{geneName}' only accepts declared values.");
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ulong ToGray(ulong v) => v ^ (v >> 1);
 

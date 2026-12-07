@@ -34,6 +34,7 @@ public partial class GeneticAlgorithm<TGenome>
             RecordSize = TGenome.RecordSize,
             PopulationSize = PopulationSize,
             Goal = _problem.Goal,
+            HasConstraints = _constrained,
             Seed = _seed,
             Generation = Generation,
             BestGeneration = _bestGeneration,
@@ -53,7 +54,7 @@ public partial class GeneticAlgorithm<TGenome>
         ulong checksum = RecordHash.Compute(header);
         Write(_bestStore.AllBytes);
         Write(MemoryMarshal.AsBytes(_scores.AsSpan()));
-        Write(MemoryMarshal.AsBytes(_violations.AsSpan()));
+        if (_constrained) Write(MemoryMarshal.AsBytes(_violations.AsSpan()));
         Write(_current.AllBytes);
         stream.Write(MemoryMarshal.AsBytes(new ReadOnlySpan<ulong>(in checksum)));
 
@@ -70,6 +71,8 @@ public partial class GeneticAlgorithm<TGenome>
             throw new InvalidDataException($"The checkpoint was saved for {info.GenomeType} with other genes than {typeof(TGenome).FullName} has now (names, types, order or domains differ).");
         if (info.Goal != _problem.Goal)
             throw new InvalidDataException($"The checkpoint was saved with Goal.{info.Goal}, but the problem has Goal.{_problem.Goal}.");
+        if (info.HasConstraints != _constrained)
+            throw new InvalidDataException($"The checkpoint was saved {(info.HasConstraints ? "with" : "without")} constraints, which does not match the problem.");
         if (info.PopulationSize != Options.PopulationSize)
             throw new InvalidDataException($"The checkpoint has {info.PopulationSize} individuals, but PopulationSize is {Options.PopulationSize}.");
         if (info.Generation < 0 || info.BestGeneration < 0 || info.BestGeneration > info.Generation || !(info.MutationRate >= 0 && info.MutationRate <= 1))
@@ -80,7 +83,7 @@ public partial class GeneticAlgorithm<TGenome>
     {
         checkpoint.Read(_bestStore.AllBytes);
         checkpoint.Read(MemoryMarshal.AsBytes(_scores.AsSpan()));
-        checkpoint.Read(MemoryMarshal.AsBytes(_violations.AsSpan()));
+        if (_constrained) checkpoint.Read(MemoryMarshal.AsBytes(_violations.AsSpan()));
         checkpoint.Read(_current.AllBytes);
         checkpoint.VerifyChecksum();
 

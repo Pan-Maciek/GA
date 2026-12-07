@@ -106,8 +106,9 @@ public partial class GeneticAlgorithm<TGenome>
         _next = PopulationStorage.For<TGenome>(n);
         _scores = new double[n];
         _nextScores = new double[n];
-        _violations = new double[n];
-        _nextViolations = new double[n];
+        _violations = _constrained ? new double[n] : [];
+        _nextViolations = _constrained ? new double[n] : [];
+        if (!_constrained) ZeroViolations.Ensure(n);
         _parentA = Options.SkipUnchangedChildren ? new int[n] : [];
         _parentB = Options.SkipUnchangedChildren ? new int[n] : [];
         _bestStore = PopulationStorage.For<TGenome>(1);
@@ -208,9 +209,9 @@ public partial class GeneticAlgorithm<TGenome>
     /// <summary>Copies <see cref="Best"/> into a <see cref="Solution{TGenome}"/> that never changes afterwards. Allocates.</summary>
     public Solution<TGenome> SnapshotBest()
     {
-        var storage = PopulationStorage.For<TGenome>(1);
-        _bestStore.CopyTo(0, storage, 0);
-        return new Solution<TGenome>(storage, BestFitness, _bestViolation);
+        var record = new byte[TGenome.RecordSize];
+        _bestStore.RecordBytes(0).CopyTo(record);
+        return new Solution<TGenome>(record, BestFitness, _bestViolation);
     }
 
     /// <summary>
@@ -225,11 +226,40 @@ public partial class GeneticAlgorithm<TGenome>
     public double GetFitness(int index) => _minimize ? -_scores[index] : _scores[index];
 
     /// <summary>Total constraint violation of individual <paramref name="index"/>; 0 when feasible.</summary>
-    public double GetViolation(int index) => _violations[index];
+    public double GetViolation(int index)
+    {
+        if (!_constrained)
+        {
+            _ = _scores[index];
+            return 0;
+        }
+        return _violations[index];
+    }
 
     /// <summary>Canonical scores (higher is better) of the current population.</summary>
     public ReadOnlySpan<double> Scores => _scores;
 
     /// <summary>Total constraint violations (0 = feasible) of the current population.</summary>
-    public ReadOnlySpan<double> Violations => _violations;
+    public ReadOnlySpan<double> Violations => _constrained ? _violations : ZeroViolations.Get(_scores.Length);
+}
+
+internal static class ZeroViolations
+{
+    private static double[] _zeros = [];
+
+    public static void Ensure(int length)
+    {
+        if (Volatile.Read(ref _zeros).Length >= length) return;
+        int target = (int)Math.Min(Array.MaxLength, (long)BitOperations.RoundUpToPowerOf2((uint)Math.Max(length, 64)));
+        if (target < length) target = length;
+        while (true)
+        {
+            var current = Volatile.Read(ref _zeros);
+            if (current.Length >= length) return;
+            if (Interlocked.CompareExchange(ref _zeros, new double[target], current) == current) return;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static ReadOnlySpan<double> Get(int length) => Volatile.Read(ref _zeros).AsSpan(0, length);
 }

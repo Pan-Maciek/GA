@@ -6,7 +6,7 @@ namespace GA;
 /// </summary>
 /// <remarks>
 /// The file: 8 bytes magic, format version (int), header length (int), the header (this metadata), the payload (the best record,
-/// all scores, all violations, all records, as they are in memory) and a 64-bit checksum of header and payload.
+/// all scores, all violations (only when the problem has constraints), all records, as they are in memory) and a 64-bit checksum of header and payload.
 /// </remarks>
 public sealed record CheckpointInfo
 {
@@ -25,6 +25,7 @@ public sealed record CheckpointInfo
     public required int RecordSize { get; init; }
     public required int PopulationSize { get; init; }
     public required Goal Goal { get; init; }
+    public bool HasConstraints { get; init; }
     public required ulong Seed { get; init; }
 
     /// <summary>Generations completed.</summary>
@@ -87,6 +88,7 @@ public sealed record CheckpointInfo
                 RecordSize = r.ReadInt32(),
                 PopulationSize = r.ReadInt32(),
                 Goal = (Goal)r.ReadInt32(),
+                HasConstraints = r.ReadBoolean(),
                 Seed = r.ReadUInt64(),
                 Generation = r.ReadInt32(),
                 BestGeneration = r.ReadInt32(),
@@ -112,6 +114,7 @@ public sealed record CheckpointInfo
         w.Write(RecordSize);
         w.Write(PopulationSize);
         w.Write((int)Goal);
+        w.Write(HasConstraints);
         w.Write(Seed);
         w.Write(Generation);
         w.Write(BestGeneration);

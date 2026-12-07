@@ -47,13 +47,15 @@ public static class SequenceOperators
     public static void Scramble<T>(Span<T> items, float rate, ref Rng rng) where T : unmanaged
     {
         if (items.Length < 2 || rng.NextDouble() >= rate) return;
-        (int i, int j) = DistinctPair(items.Length, ref rng);
+        Rng r = rng;
+        (int i, int j) = DistinctPair(items.Length, ref r);
         var segment = items.Slice(i, j - i + 1);
         for (int k = segment.Length - 1; k > 0; k--)
         {
-            int r = rng.NextInt(k + 1);
-            (segment[k], segment[r]) = (segment[r], segment[k]);
+            int pick = r.NextInt(k + 1);
+            (segment[k], segment[pick]) = (segment[pick], segment[k]);
         }
+        rng = r;
     }
 
     /// <summary>

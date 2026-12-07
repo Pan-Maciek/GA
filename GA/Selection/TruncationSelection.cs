@@ -33,13 +33,19 @@ internal sealed record TruncationSelection : Selection
         private readonly int _count = count;
 
         public override void Prepare(in SelectionContext population, ref Rng rng)
-            => SelectionMath.PartitionBest(population.Scores, population.Violations, _indices, _count, ref rng);
+            => SelectionMath.PartitionBest(population.Scores, population.Violations, population.HasConstraints, _indices, _count, ref rng);
 
         public override Parents Select(in SelectionContext population, int child, ref Rng rng)
         {
-            int first = rng.NextInt(_count);
-            if (_count == 1) return new Parents(_indices[0], _indices[0]);
-            int second = rng.NextInt(_count - 1);
+            Rng r = rng;
+            int first = r.NextInt(_count);
+            if (_count == 1)
+            {
+                rng = r;
+                return new Parents(_indices[0], _indices[0]);
+            }
+            int second = r.NextInt(_count - 1);
+            rng = r;
             if (second >= first) second++;
             return new Parents(_indices[first], _indices[second]);
         }

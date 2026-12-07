@@ -25,14 +25,18 @@ public static class EnumOperators
     /// <summary>The child takes the whole value of a random parent (never a mix of their bits).</summary>
     public static void Uniform(ReadOnlySpan<ulong> a, ReadOnlySpan<ulong> b, Span<ulong> child, int offset, int bitCount, ref Rng rng)
     {
-        ulong value = BitCodec.Read((rng.NextUInt64() & 1) == 0 ? a : b, offset, bitCount);
+        // Both parents are read and blended with a mask: the pick is random, so a branch on it mispredicts half the time.
+        ulong fromB = 0UL - (rng.NextUInt64() & 1);
+        ulong value = (BitCodec.Read(a, offset, bitCount) & ~fromB) | (BitCodec.Read(b, offset, bitCount) & fromB);
         BitCodec.Write(child, offset, bitCount, value);
     }
 
     /// <summary>Fills a <c>Span&lt;TEnum&gt;</c> gene with declared values chosen uniformly.</summary>
     public static void Randomize<T>(Span<T> genes, ReadOnlySpan<T> values, ref Rng rng) where T : unmanaged
     {
-        for (int i = 0; i < genes.Length; i++) genes[i] = values[rng.NextInt(values.Length)];
+        Rng r = rng;
+        for (int i = 0; i < genes.Length; i++) genes[i] = values[r.NextInt(values.Length)];
+        rng = r;
     }
 
     /// <summary>Replaces each item, with probability <paramref name="rate"/>, by a different declared value chosen uniformly.</summary>
@@ -44,8 +48,10 @@ public static class EnumOperators
             return;
         }
         if (values.Length < 2) return;
+        Rng r = rng;
         for (int i = 0; i < genes.Length; i++)
-            if (rng.NextDouble() < rate) genes[i] = Other(genes[i], values, ref rng);
+            if (r.NextDouble() < rate) genes[i] = Other(genes[i], values, ref r);
+        rng = r;
     }
 
     /// <summary>Like the overload with a rate, using a precomputed <see cref="GeometricSkip"/>.</summary>
@@ -57,8 +63,10 @@ public static class EnumOperators
             return;
         }
         if (values.Length < 2) return;
-        for (int i = skip.Next(ref rng); i < genes.Length; i += 1 + skip.Next(ref rng))
-            genes[i] = Other(genes[i], values, ref rng);
+        Rng r = rng;
+        for (int i = skip.Next(ref r); i < genes.Length; i += 1 + skip.Next(ref r))
+            genes[i] = Other(genes[i], values, ref r);
+        rng = r;
     }
 
     /// <summary>A uniform choice among the values other than <paramref name="current"/>: the last one stands in for it.</summary>

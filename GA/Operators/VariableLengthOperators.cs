@@ -10,8 +10,8 @@ public static class VariableLengthOperators
     /// <summary>
     /// Cut-and-splice: the child is <c>a[..i]</c> followed by <c>b[j..]</c>, with <c>i</c> uniform in [0, a.Length] and
     /// <c>j</c> uniform among the cuts that keep the length in [<paramref name="minLength"/>, child.Length]. Returns the child's length.
+    /// Everything in <paramref name="child"/> past the returned length is cleared.
     /// </summary>
-    /// <param name="child">The child's whole capacity; its tail is cleared.</param>
     /// <remarks>Alias-safe: <paramref name="child"/> may be the same memory as <paramref name="a"/> or <paramref name="b"/>.</remarks>
     public static int CutAndSplice<T>(ReadOnlySpan<T> a, ReadOnlySpan<T> b, Span<T> child, int minLength, ref Rng rng)
         where T : unmanaged
@@ -30,11 +30,10 @@ public static class VariableLengthOperators
     }
 
     /// <summary>
-    /// The part of an aligned crossover that is not bred: the child gets the length of a random parent P, and the items of P
-    /// past the common prefix. Returns the length of the common prefix, which the caller breeds as on a fixed gene.
+    /// The part of an aligned crossover that is not bred: the child gets the length of a random parent P (<paramref name="childLength"/>),
+    /// and the items of P past the common prefix; its tail past that length is cleared. Returns the length of the common prefix,
+    /// which the caller breeds as on a fixed gene.
     /// </summary>
-    /// <param name="child">The child's whole capacity; its tail is cleared.</param>
-    /// <param name="childLength">Set to the child's new length.</param>
     public static int Align<T>(ReadOnlySpan<T> a, ReadOnlySpan<T> b, Span<T> child, ref int childLength, ref Rng rng)
         where T : unmanaged
     {

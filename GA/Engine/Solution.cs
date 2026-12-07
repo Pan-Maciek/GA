@@ -7,17 +7,17 @@ namespace GA;
 public sealed class Solution<TGenome>
     where TGenome : IGenome<TGenome>, allows ref struct
 {
-    private readonly PopulationStorage _storage; // one record
+    private readonly byte[] _record; // one record on the regular GC heap (avoids POH fragmentation)
 
-    internal Solution(PopulationStorage storage, double fitness, double violation)
+    internal Solution(byte[] record, double fitness, double violation)
     {
-        _storage = storage;
+        _record = record;
         Fitness = fitness;
         Violation = violation;
     }
 
     /// <summary>View of the genes. Writing through it changes this solution only.</summary>
-    public TGenome Genome => _storage.View<TGenome>(0);
+    public TGenome Genome => TGenome.Create(ref MemoryMarshal.GetArrayDataReference(_record));
 
     /// <summary>Fitness as returned by the [Fitness] method.</summary>
     public double Fitness { get; }

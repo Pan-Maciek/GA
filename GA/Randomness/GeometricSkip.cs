@@ -37,6 +37,15 @@ public readonly struct GeometricSkip
     /// <summary>Per-element mutation probability this skip sampler was built for.</summary>
     public float Rate => _rate;
 
+    /// <summary>Returns <paramref name="cache"/> when it was already built for <paramref name="rate"/>; rebuilds and updates it otherwise.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static GeometricSkip Cached(ref GeometricSkip cache, float rate)
+    {
+        if (cache._rate == rate && (cache._mode != 0 || cache._invLog != 0)) return cache;
+        return cache = new GeometricSkip(rate);
+    }
+
     /// <summary>Number of elements to skip before the next selected one, at most <see cref="Never"/>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int Next(ref Rng rng)

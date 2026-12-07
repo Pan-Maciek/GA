@@ -22,11 +22,13 @@ public static class PermutationOperators
     public static void Randomize(Span<int> genes, ref Rng rng)
     {
         for (int i = 0; i < genes.Length; i++) genes[i] = i;
+        Rng r = rng;
         for (int i = genes.Length - 1; i > 0; i--)
         {
-            int j = rng.NextInt(i + 1);
+            int j = r.NextInt(i + 1);
             (genes[i], genes[j]) = (genes[j], genes[i]);
         }
+        rng = r;
     }
 
     /// <summary>
@@ -74,13 +76,14 @@ public static class PermutationOperators
     public static void PositionBasedCrossover(ReadOnlySpan<int> a, ReadOnlySpan<int> b, Span<int> child, ref Rng rng)
     {
         int n = Check(a, b, child);
-        using var scratch = new Scratch(n <= StackLimit ? stackalloc int[2 * StackLimit] : default, 2 * n);
+        using var scratch = new Scratch(n <= StackLimit ? stackalloc int[2 * n] : default, 2 * n);
         Span<int> result = scratch.Span[..n], used = scratch.Span[n..]; // used[v] != 0: v is placed already
 
+        Rng r = rng;
         ulong bits = 0;
         for (int i = 0; i < n; i++, bits >>= 1)
         {
-            if ((i & 63) == 0) bits = rng.NextUInt64();
+            if ((i & 63) == 0) bits = r.NextUInt64();
             if ((bits & 1) == 0)
             {
                 result[i] = -1;
@@ -90,6 +93,7 @@ public static class PermutationOperators
             result[i] = v;
             used[v] = 1; // an out-of-range value throws here, before anything was written to child
         }
+        rng = r;
 
         int read = 0;
         for (int i = 0; i < n; i++)
@@ -124,7 +128,7 @@ public static class PermutationOperators
     {
         int n = Check(a, b, child);
         if (n == 0) return;
-        using var scratch = new Scratch(n <= StackLimit ? stackalloc int[7 * StackLimit] : default, 7 * n);
+        using var scratch = new Scratch(n <= StackLimit ? stackalloc int[7 * n] : default, 7 * n);
         Span<int> result = scratch.Span[..n];
         Span<int> open = scratch.Span.Slice(n, n);      // open[..remaining]: the unvisited values
         Span<int> place = scratch.Span.Slice(2 * n, n); // place[v]: index of v in open, -1 once visited
@@ -133,6 +137,7 @@ public static class PermutationOperators
         AddEdges(b, edges, 2);
         for (int v = 0; v < n; v++) open[v] = place[v] = v;
 
+        Rng r = rng;
         int current = a[0], remaining = n;
         for (int i = 0; ; i++)
         {
@@ -156,10 +161,11 @@ public static class PermutationOperators
                 }
                 int count = OpenNeighbours(edges.Slice(4 * candidate, 4), place);
                 if (count < fewest) (next, fewest, ties) = (candidate, count, 1);
-                else if (count == fewest && rng.NextInt(++ties) == 0) next = candidate;
+                else if (count == fewest && r.NextInt(++ties) == 0) next = candidate;
             }
-            current = next >= 0 ? next : open[rng.NextInt(remaining)];
+            current = next >= 0 ? next : open[r.NextInt(remaining)];
         }
+        rng = r;
         result.CopyTo(child);
     }
 
@@ -170,7 +176,7 @@ public static class PermutationOperators
     internal static void OrderCrossover(ReadOnlySpan<int> a, ReadOnlySpan<int> b, Span<int> child, int p, int q)
     {
         int n = CheckCuts(a, b, child, p, q);
-        using var scratch = new Scratch(n <= StackLimit ? stackalloc int[2 * StackLimit] : default, 2 * n);
+        using var scratch = new Scratch(n <= StackLimit ? stackalloc int[2 * n] : default, 2 * n);
         Span<int> result = scratch.Span[..n], used = scratch.Span[n..]; // used[v] != 0: v is placed already
 
         for (int i = p; i < q; i++)
@@ -202,7 +208,7 @@ public static class PermutationOperators
     internal static void PartiallyMappedCrossover(ReadOnlySpan<int> a, ReadOnlySpan<int> b, Span<int> child, int p, int q)
     {
         int n = CheckCuts(a, b, child, p, q);
-        using var scratch = new Scratch(n <= StackLimit ? stackalloc int[2 * StackLimit] : default, 2 * n);
+        using var scratch = new Scratch(n <= StackLimit ? stackalloc int[2 * n] : default, 2 * n);
         Span<int> result = scratch.Span[..n], section = scratch.Span[n..]; // section[v] = i + 1 when a[i] = v lies in [p, q), else 0
 
         for (int i = p; i < q; i++)
@@ -263,7 +269,7 @@ public static class PermutationOperators
     internal static void AlternatingPositionCrossover(ReadOnlySpan<int> a, ReadOnlySpan<int> b, Span<int> child)
     {
         int n = Check(a, b, child);
-        using var scratch = new Scratch(n <= StackLimit ? stackalloc int[2 * StackLimit] : default, 2 * n);
+        using var scratch = new Scratch(n <= StackLimit ? stackalloc int[2 * n] : default, 2 * n);
         Span<int> result = scratch.Span[..n], used = scratch.Span[n..]; // used[v] != 0: v is placed already
         int filled = 0;
         for (int i = 0; i < n && filled < n; i++)
@@ -279,11 +285,7 @@ public static class PermutationOperators
 
     // ---- helpers -----------------------------------------------------------------------------------------
 
-    private static (int P, int Q) Cuts(int n, ref Rng rng)
-    {
-        int p = rng.NextInt(n + 1), q = rng.NextInt(n + 1);
-        return p <= q ? (p, q) : (q, p);
-    }
+    private static (int P, int Q) Cuts(int n, ref Rng rng) => CrossoverOperators.OrderedCuts(n, ref rng);
 
     /// <summary>Stores both neighbours of every value (+ 1) at <paramref name="offset"/> of its four slots; rejects anything but a permutation.</summary>
     private static void AddEdges(ReadOnlySpan<int> tour, Span<int> edges, int offset)

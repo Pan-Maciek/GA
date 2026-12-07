@@ -52,6 +52,17 @@ public sealed unsafe class PopulationStorage
         return ref *(_base + (nint)i * _recordSize);
     }
 
+    /// <summary>Validates [<paramref name="start"/>, <paramref name="end"/>) once for <typeparamref name="TGenome"/> and returns the start byte.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ref byte RecordRange<TGenome>(int start, int end)
+        where TGenome : IGenome<TGenome>, allows ref struct
+    {
+        if (TGenome.RecordSize != _recordSize) ThrowRecordSizeMismatch();
+        if ((uint)start > (uint)end || (uint)end > (uint)Size) ThrowRange(start, end);
+        return ref *(_base + (nint)start * TGenome.RecordSize);
+    }
+
     /// <summary>All bytes of individual <paramref name="i"/>'s record.</summary>
     public Span<byte> RecordBytes(int i) => new(Unsafe.AsPointer(ref Record(i)), _recordSize);
 
@@ -72,10 +83,21 @@ public sealed unsafe class PopulationStorage
     public void CopyTo(int from, PopulationStorage target, int to)
     {
         if (target._recordSize != _recordSize) ThrowRecordSizeMismatch();
-        Unsafe.CopyBlockUnaligned(ref target.Record(to), ref Record(from), (uint)_recordSize);
+        Unsafe.CopyBlock(ref target.Record(to), ref Record(from), (uint)_recordSize);
+    }
+
+    /// <summary>Like <see cref="CopyTo(int, PopulationStorage, int)"/>, specialised with a JIT-constant record size.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void CopyTo<TGenome>(int from, PopulationStorage target, int to)
+        where TGenome : IGenome<TGenome>, allows ref struct
+    {
+        if (TGenome.RecordSize != _recordSize || TGenome.RecordSize != target._recordSize) ThrowRecordSizeMismatch();
+        Unsafe.CopyBlock(ref target.Record(to), ref Record(from), (uint)TGenome.RecordSize);
     }
 
     private void ThrowIndex(int i) => throw new ArgumentOutOfRangeException(nameof(i), i, $"Must be in [0, {Size}).");
+
+    private void ThrowRange(int start, int end) => throw new ArgumentOutOfRangeException(nameof(start), $"Range [{start}, {end}) must lie within [0, {Size}].");
 
     private static void ThrowRecordSizeMismatch()
         => throw new ArgumentException("The record size does not match: the storage was created for a different genome.");

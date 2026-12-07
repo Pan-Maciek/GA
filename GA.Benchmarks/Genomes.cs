@@ -99,3 +99,14 @@ public readonly ref partial struct Mutations
     [Fitness(Goal.Maximize)]
     public double F() => Gaussian[0] + GaussianShort[1] + Reset[2] + ResetShort[3] + Creep[4] + CreepShort[5] + IntReset[6] + IntResetShort[0] + Bits;
 }
+
+/// <summary>64 ints bred by arithmetic crossover and creep mutation.</summary>
+[Genome]
+public readonly ref partial struct IntArith
+{
+    [Gene(Length = 64), Domain(-1000, 1000), ArithmeticCrossover, CreepMutation(5)]
+    public partial Span<int> X { get; }
+
+    [Fitness(Goal.Maximize)]
+    public double F() => X[0];
+}

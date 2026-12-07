@@ -15,9 +15,23 @@ internal sealed record RankWeighting : IWeighting
     public void Fill(in SelectionContext population, Span<double> weights)
     {
         var order = population.WorstToBest;
-        ReadOnlySpan<double> scores = population.Scores, violations = population.Violations;
+        ReadOnlySpan<double> scores = population.Scores;
         int n = order.Length;
         double low = 2 - Pressure, step = n > 1 ? (2 * Pressure - 2) / (n - 1) : 0;
+        if (!population.HasConstraints)
+        {
+            for (int p = 0; p < n;)
+            {
+                int first = order[p], q = p + 1;
+                double firstScore = scores[first];
+                while (q < n && scores[order[q]] == firstScore) q++;
+                double weight = n > 1 ? low + step * (p + q - 1) * 0.5 : 1;
+                for (int k = p; k < q; k++) weights[order[k]] = weight;
+                p = q;
+            }
+            return;
+        }
+        ReadOnlySpan<double> violations = population.Violations;
         for (int p = 0; p < n;)
         {
             int first = order[p], q = p + 1;
@@ -33,7 +47,7 @@ internal sealed record RankWeighting : IWeighting
 internal sealed record ProportionalWeighting : IWeighting
 {
     public void Fill(in SelectionContext population, Span<double> weights)
-        => SelectionMath.FillByScore(population.Scores, population.Violations, weights, deviations: null);
+        => SelectionMath.FillByScore(population.Scores, population.Violations, population.HasConstraints, weights, deviations: null);
 }
 
 /// <summary>See <see cref="Selection.SigmaScaled"/>.</summary>
@@ -49,5 +63,5 @@ internal sealed record SigmaWeighting : IWeighting
     public double Deviations { get; }
 
     public void Fill(in SelectionContext population, Span<double> weights)
-        => SelectionMath.FillByScore(population.Scores, population.Violations, weights, Deviations);
+        => SelectionMath.FillByScore(population.Scores, population.Violations, population.HasConstraints, weights, Deviations);
 }

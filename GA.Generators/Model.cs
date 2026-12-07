@@ -80,7 +80,8 @@ internal sealed record GeneModel(
     EquatableArray<string> EnumMembers = default, // enum genes: the declared values (fully qualified, distinct), in index order
     double MutationRateFactor = 1, // effective mutation rate = min(1, rate * factor); 0 = never mutated
     string? RandomMethod = null,   // the [Random] method of the item struct, fully qualified
-    VariableLength? Variable = null) // a Span gene whose length changes: Length is then its capacity (MaxLength)
+    VariableLength? Variable = null, // a Span gene whose length changes: Length is then its capacity (MaxLength)
+    bool ContiguousEnum = false)     // enum gene whose declared values are 0, 1, ..., count - 1
 {
     /// <summary>Values are whole numbers: integer genes, binary-encoded ints and enum indices.</summary>
     public bool IsInteger => ValueStorage.IsInteger();
@@ -126,7 +127,8 @@ internal sealed record NestedModel(
     int ChildRecordSize,
     OptionsHeuristic Child,
     StructItemModel? Struct = null,
-    VariableLength? Variable = null); // struct items only: Length is then the capacity (MaxLength)
+    VariableLength? Variable = null, // struct items only: Length is then the capacity (MaxLength)
+    bool ChildUsesSkip = true);      // whether the child's Mutate benefits from a precomputed GeometricSkip
 
 /// <summary>
 /// The items of a gene whose struct type has its own operators per field. It is handled like a nested genome: the generator
@@ -227,8 +229,12 @@ internal sealed record LocationInfo(string FilePath, TextSpan Span, LinePosition
 
 internal sealed record DiagnosticInfo(DiagnosticDescriptor Descriptor, LocationInfo? Location, EquatableArray<string> Arguments)
 {
-    public Diagnostic ToDiagnostic() =>
-        Diagnostic.Create(Descriptor, Location?.ToLocation(), Arguments.AsArray().Cast<object>().ToArray());
+    public Diagnostic ToDiagnostic()
+    {
+        string[] args = Arguments.AsArray();
+        object[]? boxed = args.Length == 0 ? null : Array.ConvertAll(args, static x => (object)x);
+        return Diagnostic.Create(Descriptor, Location?.ToLocation(), boxed);
+    }
 }
 
 /// <summary>Text helpers shared by the parser (diagnostics) and the emitter (generated code and docs).</summary>
@@ -314,18 +320,45 @@ internal readonly struct EquatableArray<T> : IEquatable<EquatableArray<T>>, IEnu
 
     public T[] AsArray() => _items ?? Array.Empty<T>();
 
-    public bool Equals(EquatableArray<T> other) => AsArray().SequenceEqual(other.AsArray());
+    public bool Equals(EquatableArray<T> other)
+    {
+        T[] a = AsArray(), b = other.AsArray();
+        if (ReferenceEquals(a, b)) return true;
+        if (a.Length != b.Length) return false;
+        for (int i = 0; i < a.Length; i++)
+            if (!a[i].Equals(b[i])) return false;
+        return true;
+    }
 
     public override bool Equals(object? obj) => obj is EquatableArray<T> other && Equals(other);
 
     public override int GetHashCode()
     {
+        T[] a = AsArray();
         int hash = 17;
-        foreach (var item in AsArray()) hash = hash * 31 + (item?.GetHashCode() ?? 0);
+        for (int i = 0; i < a.Length; i++) hash = hash * 31 + a[i].GetHashCode();
         return hash;
     }
 
-    public IEnumerator<T> GetEnumerator() => ((IEnumerable<T>)AsArray()).GetEnumerator();
+    public Enumerator GetEnumerator() => new(AsArray());
 
-    IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    IEnumerator<T> IEnumerable<T>.GetEnumerator() => ((IEnumerable<T>)AsArray()).GetEnumerator();
+
+    IEnumerator IEnumerable.GetEnumerator() => AsArray().GetEnumerator();
+
+    public struct Enumerator
+    {
+        private readonly T[] _items;
+        private int _index;
+
+        internal Enumerator(T[] items)
+        {
+            _items = items;
+            _index = -1;
+        }
+
+        public readonly T Current => _items[_index];
+
+        public bool MoveNext() => ++_index < _items.Length;
+    }
 }
