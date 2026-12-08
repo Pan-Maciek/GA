@@ -87,9 +87,13 @@ internal static partial class Emitter
         return ShortName(method.Substring(0, dot)) + method.Substring(dot);
     }
 
-    /// <summary>Replaces each item with probability rate × units, so as many units are mutated on average as one by one.</summary>
-    private static string ResetItems(string items, string type, string method, string rate, int units) =>
-        $"foreach (ref {type} item in {items}) if (rng.NextDouble() < {rate} * {units}) item = {method}(ref rng);";
+    /// <summary>
+    /// Replaces each item with probability <paramref name="rateOrSkip"/>, which the caller scales by the units of an item so
+    /// that as many units are mutated on average as one by one. With a skip, only the replaced items cost random numbers.
+    /// </summary>
+    private static string ResetItems(string items, string type, string method, string rateOrSkip, bool usesSkip) => usesSkip
+        ? $"{{ var items = {items}; for (int i = {rateOrSkip}.Next(ref rng); i < items.Length; i += 1 + {rateOrSkip}.Next(ref rng)) items[i] = {method}(ref rng); }}"
+        : $"foreach (ref {type} item in {items}) if (rng.NextDouble() < {rateOrSkip}) item = {method}(ref rng);";
 
     private static void EmitCrossover(CodeWriter w, string name, List<Placed> placed, List<PlacedNested> nested)
     {
@@ -153,8 +157,8 @@ internal static partial class Emitter
         foreach (var f in fields.Where(f => f.Gene.Kind == GeneKind.EnumSpan)) EmitMembers(w, f);
         EmitRandomize(w, name, fields, none);
         EmitMutate(w, name, fields, none);
-        if (UsesStructMutateSpan(n.Nested))
-            EmitStructMutateSpan(w, fields, n.Nested.ChildRecordSize);
+        if (UsesMutateSpan(n.Nested))
+            EmitMutateSpan(w, fields, n.Nested.ChildRecordSize, hidden: false);
         EmitCrossover(w, name, fields, none);
         EmitOperatorTrampolines(w, fields);
         w.Close();
@@ -163,20 +167,51 @@ internal static partial class Emitter
     internal static bool CanMutateStructSpan(IEnumerable<GeneModel> fields) =>
         !fields.Any(f => f.Mutation.Kind == OpKind.CustomMutation || f.IsSequenceMutated);
 
-    private static bool UsesStructMutateSpan(NestedModel nested) =>
-        nested.IsSpan && nested.Struct is { ResetsItems: false } item &&
-        CanMutateStructSpan(item.Fields) &&
-        (long)nested.Length * item.Fields.Sum(f => f.Count) >= BernoulliThreshold;
+    /// <summary>
+    /// Whether every mutable unit of the genome (a scalar, a bit, an enum gene, an enum item) is mutated on its own with the
+    /// plain rate, so that a span of such genomes can be mutated with one skip over the units of all of them (MutateSpan).
+    /// </summary>
+    internal static bool CanMutateUnits(EquatableArray<GeneModel> genes, EquatableArray<NestedModel> nested) =>
+        nested.Length == 0 && genes.Length > 0 && genes.All(g =>
+            g.MutationRateFactor == 1 && g.Variable is null && !g.Runtime && !g.ResetsItems && g.Mutation.Mix.Length == 0 &&
+            g.Kind is GeneKind.Real or GeneKind.Integer or GeneKind.Binary or GeneKind.Bool or GeneKind.Enum or GeneKind.EnumSpan &&
+            g.Mutation.Kind is OpKind.Gaussian or OpKind.Polynomial or OpKind.RandomReset or OpKind.Creep or OpKind.BitFlip);
 
-    private static void EmitStructMutateSpan(CodeWriter w, List<Placed> fields, int itemSize)
+    /// <summary>The mutable units of a gene that is mutated unit by unit: one per enum gene, else one per scalar, bit or item.</summary>
+    private static int UnitsOf(GeneModel g) => g.Kind == GeneKind.Enum ? 1 : g.Count;
+
+    /// <summary>A span of children or struct items that the parent mutates with MutateSpan: one skip over all their units.</summary>
+    private static bool UsesMutateSpan(NestedModel nested)
     {
-        int unitsPerItem = fields.Sum(f => f.Gene.Count);
-        bool needsUnitIndex = fields.Count > 1 || fields[0].Gene.Count > 1;
-        w.Block($$"""
+        if (!nested.IsSpan) return false;
+        int units;
+        if (nested.Struct is { } item)
+        {
+            if (item.ResetsItems || !CanMutateStructSpan(item.Fields)) return false;
+            units = item.Fields.Sum(UnitsOf);
+        }
+        else
+        {
+            if (!nested.ChildMutatesUnits) return false;
+            units = nested.Child.Units;
+        }
+        return (long)nested.Length * units >= BernoulliThreshold;
+    }
 
-            /// <summary>Mutates a span of items with <see cref="global::GA.GeometricSkip"/> across all items and fields.</summary>
-            public static void MutateSpan(ref byte data, int length, global::GA.GeometricSkip skip, ref global::GA.Rng rng)
-            """);
+    /// <summary>
+    /// MutateSpan of a struct item view or of a genome whose units are all mutated one by one: mutates <c>length</c> records
+    /// in a row with one <see cref="global::GA.GeometricSkip"/> over the units of all of them.
+    /// </summary>
+    private static void EmitMutateSpan(CodeWriter w, List<Placed> fields, int itemSize, bool hidden)
+    {
+        int unitsPerItem = fields.Sum(f => UnitsOf(f.Gene));
+        bool needsUnitIndex = fields.Count > 1 || UnitsOf(fields[0].Gene) > 1;
+        w.Line();
+        w.Line(hidden
+            ? "/// <summary>Mutates <paramref name=\"length\"/> records in a row, with one <see cref=\"global::GA.GeometricSkip\"/> across all their units (each with probability skip.Rate).</summary>"
+            : "/// <summary>Mutates a span of items with <see cref=\"global::GA.GeometricSkip\"/> across all items and fields.</summary>");
+        if (hidden) w.Line(Never);
+        w.Line("public static void MutateSpan(ref byte data, int length, global::GA.GeometricSkip skip, ref global::GA.Rng rng)");
         w.Open();
         w.Line($"int total = length * {unitsPerItem};");
         w.Line($"if (total < {BernoulliThreshold})");
@@ -193,9 +228,9 @@ internal static partial class Emitter
         for (int i = 0; i < fields.Count; i++)
         {
             var f = fields[i];
-            int count = f.Gene.Count;
+            int count = UnitsOf(f.Gene);
             bool isLast = i == fields.Count - 1;
-            string call = StructFieldUnitCall(f, start);
+            string call = UnitCall(f, start);
             if (isLast)
             {
                 w.Line(call);
@@ -210,10 +245,17 @@ internal static partial class Emitter
         w.Close();
     }
 
-    private static string StructFieldUnitCall(Placed f, int unitStart)
+    /// <summary>Mutates unit <c>u</c> of a record (counted from <paramref name="unitStart"/>, the gene's first unit) for sure.</summary>
+    private static string UnitCall(Placed f, int unitStart)
     {
         var g = f.Gene;
-        string idx = g.Count == 1 ? "" : (unitStart == 0 ? "u" : $"u - {unitStart}");
+        string idx = UnitsOf(g) == 1 ? "" : (unitStart == 0 ? "u" : $"u - {unitStart}");
+        if (g.Kind == GeneKind.Enum)
+            return $"global::GA.EnumOperators.Reset(genome.__bits, {f.Offset}, {g.Count}, {g.EnumMembers.Length}, 1f, ref rng);";
+        if (g.Kind is GeneKind.Binary or GeneKind.Bool)
+            return g.Count == 1
+                ? $"genome.__bits[{f.Offset >> 6}] ^= 1UL << {f.Offset & 63};"
+                : $"{{ int bit = {f.Offset} + {idx}; genome.__bits[bit >> 6] ^= 1UL << (bit & 63); }}";
         if (g.Kind == GeneKind.EnumSpan)
         {
             string span = g.Count == 1 ? f.ItemsOf("genome") : $"{f.ItemsOf("genome")}.Slice({idx}, 1)";
@@ -392,7 +434,8 @@ internal static partial class Emitter
         foreach (double f in factors)
         {
             string rate = RateName(factors, f);
-            w.Line($"float {rate} = (float)global::System.Math.Min(1d, rate * {Literal(f, "double")}); // MutationRateFactor = {Number(f)}");
+            // A MutationRateFactor, or the units of an item that whole-item reset replaces at once.
+            w.Line($"float {rate} = (float)global::System.Math.Min(1d, rate * {Literal(f, "double")}); // rate × {Number(f)}");
             if (steps.Any(s => s.Factor == f && s.UsesSkip))
                 w.Line($"var {SkipName(factors, f)} = global::GA.GeometricSkip.Cached(ref {SkipCacheName(factors, f)}, {rate});");
         }
@@ -504,9 +547,10 @@ internal static partial class Emitter
         }
     }
 
-    internal static bool ModelUsesGeometricSkip(GenomeModel model)
+    /// <summary>Whether the Mutate of a genome with these genes does its work with a skip (its rate overload forwards to it).</summary>
+    internal static bool MutateUsesSkip(EquatableArray<GeneModel> genes, EquatableArray<NestedModel> nestedGenes)
     {
-        var (placed, nested) = PlaceModel(model, out _, out _, out _);
+        var (placed, nested) = PlaceModel(genes, nestedGenes, out _, out _, out _);
         return BuildMutationSteps(placed, nested, new List<double>()).Any(s => s.UsesSkip);
     }
 
@@ -552,13 +596,17 @@ internal static partial class Emitter
                 steps.Add(new MutationStep($"// {p.Gene.Name}: {p.Where}, {MutationText(p, brief: true)}{FactorSuffix(0)}.", null, false, 0));
                 continue;
             }
-            Register(factor);
-
             bool skipGene = UsesGeometricSkip(p.Gene);
+            // Whole-item reset draws once per item, with the probability of all the item's units.
+            double stepFactor = p.Gene.ResetsItems ? factor * p.PerItem : factor;
+            Register(stepFactor);
+            string rateOrSkip = skipGene ? SkipName(factors, stepFactor) : RateName(factors, stepFactor);
             steps.Add(new MutationStep(
                 $"// {p.Gene.Name}: {p.Where}, {MutationText(p, brief: true)}{(p.IsVariable ? " on the live items" : "")}{FactorSuffix(factor)}.",
-                MutationCall(p, skipGene ? SkipName(factors, factor) : RateName(factors, factor)),
-                skipGene, factor));
+                p.Gene.ResetsItems
+                    ? ResetItems(p.ItemsOf("genome"), p.Gene.ElementType, p.Gene.RandomMethod!, rateOrSkip, skipGene)
+                    : MutationCall(p, rateOrSkip),
+                skipGene, stepFactor));
             if (p.Gene.Variable is { MutatesLength: true } v)
                 steps.Add(LengthStep(p.Gene.Name, v, factor, p.Gene.ElementType, p.CapacityOf("genome"), p.LengthOf("genome"), NewItem(p), p.RuntimeMaxOf("genome")));
         }
@@ -574,14 +622,18 @@ internal static partial class Emitter
                 steps.Add(new MutationStep(comment, null, false, 0));
                 continue;
             }
-            Register(factor);
             if (n.Nested.Struct is { ResetsItems: true } item)
             {
+                double perItem = factor * n.Nested.Child.Units;
+                Register(perItem);
+                bool usesSkip = n.Nested.Length >= BernoulliThreshold;
                 steps.Add(new MutationStep($"// {n.Nested.Name}: {NestedWhere(n)}, {n.Nested.Label()}: random reset of whole items{FactorSuffix(factor)}.",
-                    ResetItems(ItemsOf(n, item), item.Type, item.RandomMethod!, RateName(factors, factor), n.Nested.Child.Units), false, factor));
+                    ResetItems(ItemsOf(n, item), item.Type, item.RandomMethod!, usesSkip ? SkipName(factors, perItem) : RateName(factors, perItem), usesSkip),
+                    usesSkip, perItem));
             }
-            else if (UsesStructMutateSpan(n.Nested))
+            else if (UsesMutateSpan(n.Nested))
             {
+                Register(factor);
                 string skip = SkipName(factors, factor);
                 steps.Add(new MutationStep(comment,
                     $"{n.Nested.ChildType}.MutateSpan(ref {Unsafe}.Add(ref genome.__data, {n.ItemsOffset}), {n.ItemCount("genome")}, {skip}, ref rng);",
@@ -589,6 +641,7 @@ internal static partial class Emitter
             }
             else
             {
+                Register(factor);
                 bool usesSkip = n.Nested.ChildUsesSkip;
                 string arg = usesSkip ? SkipName(factors, factor) : RateName(factors, factor);
                 steps.Add(new MutationStep(comment, NestedCall(n, i => $"{n.Nested.ChildType}.Mutate({n.View("genome", i)}, {arg}, ref rng);"), usesSkip, factor));
@@ -634,9 +687,10 @@ internal static partial class Emitter
     internal static bool UsesGeometricSkip(GeneModel g)
     {
         // Sequence mutations happen once per gene with the rate itself: nothing to skip over.
-        if (g.Kind == GeneKind.Enum || g.Mutation.Kind == OpKind.CustomMutation || g.IsSequenceMutated || g.ResetsItems) return false;
+        if (g.Kind == GeneKind.Enum || g.Mutation.Kind == OpKind.CustomMutation || g.IsSequenceMutated) return false;
         // A gene sized at run time may be long; the skip overloads of the operators handle short spans as well.
-        return g.Runtime || g.Count >= BernoulliThreshold;
+        // Whole-item reset draws once per item, so it is the number of items that counts.
+        return g.Runtime || (g.ResetsItems ? g.Length : g.Count) >= BernoulliThreshold;
     }
 
     private static string MutationCall(Placed p, string rateOrSkip)
@@ -648,8 +702,6 @@ internal static partial class Emitter
             return $"global::GA.EnumOperators.Reset(genome.__bits, {p.Offset}, {g.Count}, {g.EnumMembers.Length}, {rateOrSkip}, ref rng);";
         if (g.Kind == GeneKind.EnumSpan)
             return $"global::GA.EnumOperators.Reset<{g.ElementType}>({p.ItemsOf("genome")}, {MembersField(p)}, {rateOrSkip}, ref rng);";
-        if (g.ResetsItems)
-            return ResetItems(p.ItemsOf("genome"), g.ElementType, g.RandomMethod!, rateOrSkip, p.PerItem);
         return op.Kind switch
         {
             _ when op.Mix.Length > 0 => MixedSequenceCall(p, rateOrSkip),

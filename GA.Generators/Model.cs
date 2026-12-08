@@ -132,7 +132,8 @@ internal sealed record NestedModel(
     OptionsHeuristic Child,
     StructItemModel? Struct = null,
     VariableLength? Variable = null, // struct items only: Length is then the capacity (MaxLength)
-    bool ChildUsesSkip = true);      // whether the child's Mutate benefits from a precomputed GeometricSkip
+    bool ChildUsesSkip = true,       // whether the child's Mutate benefits from a precomputed GeometricSkip
+    bool ChildMutatesUnits = false); // a child genome with a MutateSpan: one skip stream over the units of all children
 
 /// <summary>
 /// The items of a gene whose struct type has its own operators per field. It is handled like a nested genome: the generator

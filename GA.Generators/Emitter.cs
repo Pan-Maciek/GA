@@ -112,15 +112,16 @@ internal static partial class Emitter
     /// <summary>The genome's genes and nested genomes at their places in the record; see Layout.cs.</summary>
     /// <param name="ownSize">The size of the own genes; the nested genomes follow them, one contiguous block each, in declaration order.</param>
     /// <param name="recordSize">Of a genome with genes sized at run time: the size of everything else, where the runtime genes begin.</param>
-    private static (List<Placed> Placed, List<PlacedNested> Nested) PlaceModel(GenomeModel model, out int words, out int ownSize, out int recordSize)
+    private static (List<Placed> Placed, List<PlacedNested> Nested) PlaceModel(
+        EquatableArray<GeneModel> genes, EquatableArray<NestedModel> nestedGenes, out int words, out int ownSize, out int recordSize)
     {
-        var offsets = Place(model.Genes, out words, out long ownBytes, out var lengthOffsets);
+        var offsets = Place(genes, out words, out long ownBytes, out var lengthOffsets);
         int own = ownSize = (int)ownBytes;
-        var nestedOffsets = NestedOffsets(own, model.Nested);
-        var nested = model.Nested.Select((n, i) => new PlacedNested(n, nestedOffsets[i])).ToList();
-        int size = recordSize = own + (int)model.Nested.Sum(BlockSize);
-        var tail = RuntimeTail(model.Genes);
-        var placed = model.Genes.Select((gene, i) => new Placed(gene, offsets[i], lengthOffsets[i], tail.Length > 0 && tail[0] == i ? size : null)).ToList();
+        var nestedOffsets = NestedOffsets(own, nestedGenes);
+        var nested = nestedGenes.Select((n, i) => new PlacedNested(n, nestedOffsets[i])).ToList();
+        int size = recordSize = own + (int)nestedGenes.Sum(BlockSize);
+        var tail = RuntimeTail(genes);
+        var placed = genes.Select((gene, i) => new Placed(gene, offsets[i], lengthOffsets[i], tail.Length > 0 && tail[0] == i ? size : null)).ToList();
         return (placed, nested);
     }
 
@@ -131,7 +132,7 @@ internal static partial class Emitter
     public static string Emit(GenomeModel model)
     {
         // ---- layout: one block per gene, see Layout.cs -------------------------------------
-        var (placed, nested) = PlaceModel(model, out int words, out int ownSize, out int recordSize);
+        var (placed, nested) = PlaceModel(model.Genes, model.Nested, out int words, out int ownSize, out int recordSize);
         bool sized = model.IsSized;
         int bitCount = placed.Where(p => p.InBits).Sum(p => p.Gene.Count);
         var heuristic = OptionsHeuristic.Compute(model.Genes, model.Nested);
@@ -286,6 +287,8 @@ internal static partial class Emitter
 
             EmitRandomize(w, model.Name, placed, nested, model.RandomMethod);
             EmitMutate(w, model.Name, placed, nested);
+            if (!model.IsSized && CanMutateUnits(model.Genes, model.Nested))
+                EmitMutateSpan(w, placed, recordSize, hidden: true);
             EmitCrossover(w, model.Name, placed, nested);
 
             if (model.Fitness is { } fitness && sized)

@@ -124,14 +124,13 @@ internal static partial class Emitter
             w.Line($"offset += (long){p.ShapeLength} * {p.PerItem * p.Gene.Storage.Size()}; // {p.Gene.Name}: {p.PerItem * p.Gene.Storage.Size()} bytes per item");
         }
 
-        // The counts are linear in the lengths: a constant part (every other gene) plus so much per item of each runtime gene.
-        var withoutRuntime = model.Genes.Select(g => g.Runtime ? g with { Count = 0, Length = 0 } : g).ToList();
-        var constant = OptionsHeuristic.Compute(withoutRuntime, model.Nested);
+        // The counts are linear in the lengths: a constant part (the heuristic leaves out the items of runtime genes) plus so
+        // much per item of each runtime gene.
+        var constant = heuristic;
         var perItem = runtime.Select(p =>
         {
-            var one = OptionsHeuristic.Compute([p.Gene with { Count = p.PerItem, Length = 1 }]);
-            var none = OptionsHeuristic.Compute([p.Gene with { Count = 0, Length = 0 }]);
-            return (p.ShapeLength, Variables: one.Variables - none.Variables, Units: one.Units - none.Units, Blend: one.BlendScalars - none.BlendScalars);
+            var (variables, units, blend) = OptionsHeuristic.PerItem(p.Gene);
+            return (p.ShapeLength, Variables: variables, Units: units, Blend: blend);
         }).ToList();
         string Sum(int c, IEnumerable<(string Length, int K)> terms) =>
             string.Join(" + ", new[] { c.ToString(CultureInfo.InvariantCulture) + "L" }

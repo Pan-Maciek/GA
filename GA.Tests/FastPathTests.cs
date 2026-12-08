@@ -20,8 +20,109 @@ public readonly ref partial struct LargeStructSpanGenome
     }
 }
 
+/// <summary>One gene of every kind that is mutated unit by unit: a span of these is mutated with one skip (MutateSpan).</summary>
+[Genome]
+public readonly ref partial struct UnitChild
+{
+    [Gene, Domain(-1000, 1000)] public partial ref float X { get; }
+    [Gene(Length = 2), Domain(0, 1_000_000)] public partial Span<int> N { get; }
+    [Gene] public partial bool B { get; set; }
+    [Gene(Length = 3)] public partial BitSet Bits { get; }
+    [Gene] public partial Direction D { get; set; }
+    [Gene(Length = 2)] public partial Span<Direction> Ds { get; }
+}
+
+[Genome]
+public readonly ref partial struct UnitParent
+{
+    [Gene(Length = 60)] public partial GenomeSpan<UnitChild> Kids { get; }
+    [Gene, Domain(0, 1)] public partial ref float Own { get; }
+}
+
 public class FastPathTests
 {
+    [Fact]
+    public void Genome_span_children_are_mutated_with_one_skip_over_all_their_units()
+    {
+        var storage = PopulationStorage.For<UnitParent>(1);
+        var g = storage.View<UnitParent>(0);
+        var rng = new Rng(6);
+        UnitParent.Randomize(g, ref rng);
+        // Per unit kind: changed units, and units looked at.
+        var changed = new int[6];
+        int rounds = 2000, kids = g.Kids.Length;
+        for (int r = 0; r < rounds; r++)
+        {
+            var before = new (float X, int N0, int N1, bool B, bool[] Bits, Direction D, Direction[] Ds)[kids];
+            for (int k = 0; k < kids; k++)
+            {
+                var c = g.Kids[k];
+                before[k] = (c.X, c.N[0], c.N[1], c.B, [c.Bits[0], c.Bits[1], c.Bits[2]], c.D, c.Ds.ToArray());
+            }
+            UnitParent.Mutate(g, 0.05f, ref rng);
+            for (int k = 0; k < kids; k++)
+            {
+                var c = g.Kids[k];
+                var b = before[k];
+                if (c.X != b.X) changed[0]++;
+                if (c.N[0] != b.N0) changed[1]++;
+                if (c.N[1] != b.N1) changed[1]++;
+                if (c.B != b.B) changed[2]++;
+                for (int i = 0; i < 3; i++) if (c.Bits[i] != b.Bits[i]) changed[3]++;
+                if (c.D != b.D) changed[4]++;
+                for (int i = 0; i < 2; i++) if (c.Ds[i] != b.Ds[i]) changed[5]++;
+            }
+        }
+        int[] units = [1, 2, 1, 3, 1, 2];
+        for (int kind = 0; kind < 6; kind++)
+            Assert.InRange(changed[kind] / (double)(units[kind] * kids * rounds), 0.046, 0.054);
+    }
+
+    [Fact]
+    public void Genome_span_mutation_agrees_between_the_rate_and_skip_overloads()
+    {
+        var store = PopulationStorage.For<UnitParent>(2);
+        var init = new Rng(9);
+        UnitParent.Randomize(store.View<UnitParent>(0), ref init);
+        store.CopyTo(0, store, 1);
+        foreach (float rate in new[] { 0f, 0.01f, 0.25f, 1f })
+        {
+            var r1 = new Rng(44);
+            var r2 = new Rng(44);
+            UnitParent.Mutate(store.View<UnitParent>(0), rate, ref r1);
+            UnitParent.Mutate(store.View<UnitParent>(1), new GeometricSkip(rate), ref r2);
+            Assert.Equal(store.RecordBytes(0).ToArray(), store.RecordBytes(1).ToArray());
+            Assert.Equal(r1.NextUInt64(), r2.NextUInt64());
+        }
+    }
+
+    [Fact]
+    public void Only_children_mutated_unit_by_unit_get_a_span_mutation()
+    {
+        var result = GeneratorTests.Run("""
+            [Genome] public readonly ref partial struct Plain { [Gene(Length = 4), Domain(0, 1)] public partial Span<float> V { get; } }
+            [Genome] public readonly ref partial struct Scaled { [Gene(Length = 4, MutationRateFactor = 2), Domain(0, 1)] public partial Span<float> V { get; } }
+            [Genome] public readonly ref partial struct Shuffled { [Gene(Length = 4), Domain(0, 1), SwapMutation] public partial Span<float> V { get; } }
+            [Genome]
+            public readonly ref partial struct Parent
+            {
+                [Gene(Length = 5)] public partial GenomeSpan<Plain> A { get; }
+                [Gene(Length = 5)] public partial GenomeSpan<Scaled> B { get; }
+                [Gene(Length = 5)] public partial GenomeSpan<Shuffled> C { get; }
+                [Gene(Length = 1)] public partial GenomeSpan<Plain> D { get; }
+            }
+            """);
+        Assert.Empty(result.GeneratorDiagnostics);
+        Assert.Empty(result.CompilationErrors);
+        string Source(string name) => result.Sources.Single(s => s.Contains($"partial struct {name}"));
+        Assert.Contains("MutateSpan(", Source("Plain"));
+        Assert.DoesNotContain("MutateSpan(", Source("Scaled"));
+        Assert.DoesNotContain("MutateSpan(", Source("Shuffled"));
+        string parent = Source("Parent");
+        Assert.Contains("global::Plain.MutateSpan(ref", parent);
+        Assert.Single(parent.Split('\n'), line => line.Contains("MutateSpan(ref"));
+    }
+
     [Fact]
     public void Ziggurat_gaussian_matches_standard_normal_moments_and_reaches_tails()
     {

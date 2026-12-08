@@ -33,6 +33,16 @@ public readonly ref partial struct RandomItems
     [Fitness] public double F() => Points[0].X;
 }
 
+/// <summary>Enough items that whole-item reset walks them with a geometric skip.</summary>
+[Genome]
+public readonly ref partial struct ManyRandomItems
+{
+    [Gene(Length = 64), Domain(-1, 1), RandomResetMutation] public partial Span<OnCircle> Points { get; }
+    [Gene(Length = 40), RandomResetMutation] public partial Span<Tagged> Tags { get; }
+    [Gene(MinLength = 20, MaxLength = 30), Domain(-1, 1), RandomResetMutation, LengthMutation(Insert = 0, Delete = 0)]
+    public partial Span<OnCircle> Live { get; }
+}
+
 [Genome]
 public readonly ref partial struct RandomChild
 {
@@ -137,6 +147,56 @@ public class RandomTests
                 if (before[i] != g.Points[i]) changed++;
         }
         Assert.InRange(changed / (6.0 * rounds), 0.18, 0.22); // 2 scalars x 0.1
+    }
+
+    [Fact]
+    public void Reset_with_a_skip_replaces_each_item_with_the_probability_of_its_units()
+    {
+        var storage = PopulationStorage.For<ManyRandomItems>(1);
+        var g = storage.View<ManyRandomItems>(0);
+        var rng = new Rng(5);
+        ManyRandomItems.Randomize(g, ref rng);
+        int points = 0, tags = 0, live = 0, liveItems = 0, rounds = 2000;
+        for (int r = 0; r < rounds; r++)
+        {
+            var (p, t, l) = (g.Points.ToArray(), g.Tags.ToArray(), g.Live.ToArray());
+            ManyRandomItems.Mutate(g, 0.1f, ref rng);
+            points += p.Zip(g.Points.ToArray()).Count(x => x.First != x.Second);
+            tags += t.Zip(g.Tags.ToArray()).Count(x => x.First != x.Second);
+            live += l.Zip(g.Live.ToArray()).Count(x => x.First != x.Second);
+            liveItems += l.Length;
+            Assert.InRange(g.Live.Length, 20, 30);
+        }
+        // 2 scalars x 0.1 per item; a replaced Tagged item can equal the old one by chance (1 in 1001).
+        Assert.InRange(points / (64.0 * rounds), 0.19, 0.21);
+        Assert.InRange(tags / (40.0 * rounds), 0.19, 0.21);
+        Assert.InRange(live / (double)liveItems, 0.19, 0.21);
+        Assert.All(g.Points.ToArray(), p => Assert.True(p.IsValid));
+        Assert.All(g.Tags.ToArray(), t => Assert.Equal(t.Number, t.Copy));
+    }
+
+    [Fact]
+    public void Reset_with_a_skip_agrees_between_the_rate_and_skip_overloads()
+    {
+        var store = PopulationStorage.For<ManyRandomItems>(2);
+        var init = new Rng(9);
+        ManyRandomItems.Randomize(store.View<ManyRandomItems>(0), ref init);
+        store.CopyTo(0, store, 1);
+        foreach (float rate in new[] { 0f, 0.01f, 0.25f, 0.6f, 1f })
+        {
+            var r1 = new Rng(44);
+            var r2 = new Rng(44);
+            ManyRandomItems.Mutate(store.View<ManyRandomItems>(0), rate, ref r1);
+            ManyRandomItems.Mutate(store.View<ManyRandomItems>(1), new GeometricSkip(rate), ref r2);
+            Assert.Equal(store.RecordBytes(0).ToArray(), store.RecordBytes(1).ToArray());
+            Assert.Equal(r1.NextUInt64(), r2.NextUInt64());
+        }
+        // A rate of 0.6 gives each item (2 units) a probability above 1: every item is replaced.
+        var g = store.View<ManyRandomItems>(0);
+        var before = g.Points.ToArray();
+        var rng = new Rng(1);
+        ManyRandomItems.Mutate(g, 0.6f, ref rng);
+        Assert.All(before.Zip(g.Points.ToArray()), x => Assert.NotEqual(x.First, x.Second));
     }
 
     [Fact]

@@ -386,4 +386,20 @@ public class RuntimeSizedGeneratorTests
             """).Sources;
         Assert.DoesNotContain(sources, s => s.Contains("class Shape") || s.Contains("__shape") || s.Contains("IsSized"));
     }
+
+    [Fact]
+    public void Layout_totals_leave_out_the_items_of_runtime_genes()
+    {
+        var result = GeneratorTests.Run("""
+            [Genome]
+            public readonly ref partial struct OnlyRuntime
+            {
+                [Gene(Length = Gene.Runtime), Domain(0, 1)] public partial Span<float> Values { get; }
+                [Permutation, Gene(Length = Gene.Runtime)] public partial Span<int> Order { get; }
+            }
+            """);
+        Assert.Empty(result.CompilationErrors);
+        // The permutation is one unit whatever its length; the floats are counted by the Shape.
+        Assert.Contains("Totals: 0 float, 0 double, 0 int, 0 bits (0 ulong words) = 1 mutable units.", result.Sources.Single());
+    }
 }

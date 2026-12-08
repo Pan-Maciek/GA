@@ -17,6 +17,8 @@ namespace GA.Generators;
 /// B = real scalars bred by BLX (the default real crossover). BLX moves values itself, so they count twice in the rate.
 /// A variable-length gene counts its <c>MaxLength</c> items like a fixed gene of that length, plus one unit for its length
 /// mutation; its default crossover is cut-and-splice, so its scalars count in B only with an explicit BLX.
+/// A gene sized at run time counts only what it adds whatever its length (one unit for a permutation, for instance); its
+/// items are counted at run time, by the genome's Shape, with <see cref="PerItem"/>.
 /// </remarks>
 internal sealed record OptionsHeuristic(
     int RealScalars, int IntegerScalars, int EnumGenes, int BinaryGenes, int Bits,
@@ -101,28 +103,42 @@ internal sealed record OptionsHeuristic(
         LengthGenes = LengthGenes + other.LengthGenes * times,
     };
 
+    /// <summary>
+    /// What one item of a gene sized at run time adds to the counts: the Shape multiplies it by the gene's length. The counts are
+    /// linear in a gene's scalars, so it is the difference between the gene with one item and with none.
+    /// </summary>
+    public static (int Variables, int Units, int BlendScalars) PerItem(GeneModel gene)
+    {
+        var fixedGene = gene with { Runtime = false };
+        var one = Counts([fixedGene with { Count = gene.PerItem, Length = 1 }]);
+        var none = Counts([fixedGene with { Count = 0, Length = 0 }]);
+        return (one.Variables - none.Variables, one.Units - none.Units, one.BlendScalars - none.BlendScalars);
+    }
+
     private static OptionsHeuristic Counts(IEnumerable<GeneModel> genes)
     {
         int real = 0, integer = 0, enums = 0, binary = 0, bits = 0, permutationItems = 0, permutations = 0, sequences = 0, sequenceScalars = 0, blend = 0, lengths = 0;
         foreach (var g in genes)
         {
+            // The items of a gene sized at run time are counted by its Shape (PerItem); the model holds no length for them.
+            int count = g.Runtime ? 0 : g.Count;
             switch (g.Kind)
             {
                 case GeneKind.Enum: enums++; break; // one decision variable and one mutable unit, whatever its bit count
-                case GeneKind.EnumSpan: enums += g.Count; break; // every item is a variable and a unit
-                case GeneKind.Binary: binary++; bits += g.Count; break;
-                case GeneKind.Bool: binary += g.Count; bits += g.Count; break; // every flag is a variable and a unit
-                case GeneKind.Permutation: permutations++; permutationItems += g.Count; break; // n variables, one unit
-                case GeneKind.Integer: integer += g.Count; break;
-                default: real += g.Count; break;
+                case GeneKind.EnumSpan: enums += count; break; // every item is a variable and a unit
+                case GeneKind.Binary: binary++; bits += count; break;
+                case GeneKind.Bool: binary += count; bits += count; break; // every flag is a variable and a unit
+                case GeneKind.Permutation: permutations++; permutationItems += count; break; // n variables, one unit
+                case GeneKind.Integer: integer += count; break;
+                default: real += count; break;
             }
             if (g.Kind is GeneKind.Real or GeneKind.Integer && g.IsSequenceMutated)
             {
                 sequences++;
-                sequenceScalars += g.Count;
+                sequenceScalars += count;
             }
             else if (g.Kind == GeneKind.Real && g.Crossover.Kind == OpKind.Blend && !g.ResetsItems)
-                blend += g.Count;
+                blend += count;
             if (g.Variable is { MutatesLength: true }) lengths++; // insert and delete: one unit
         }
         return new OptionsHeuristic(real, integer, enums, binary, bits, permutationItems, permutations, sequences, sequenceScalars, blend, lengths, 0, 0, 0, 0, 0, 0);

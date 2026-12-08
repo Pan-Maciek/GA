@@ -130,7 +130,7 @@ internal static partial class Parser
     private sealed class ParseContext(Compilation compilation)
     {
         public Compilation Compilation { get; } = compilation;
-        public Dictionary<INamedTypeSymbol, GenomeModel?> Children { get; } = new(SymbolEqualityComparer.Default);
+        public Dictionary<INamedTypeSymbol, ChildGenome?> Children { get; } = new(SymbolEqualityComparer.Default);
         public int Depth;
 
         /// <summary>Set when a genome below was cut short for being nested too deeply, so its model cannot be trusted or cached.</summary>
@@ -140,119 +140,51 @@ internal static partial class Parser
     /// <summary>Nesting deeper than this is reported (GA046) rather than followed, so the generator can never overflow its stack.</summary>
     private const int MaxNestingDepth = 32;
 
-    /// <summary>
-    /// Parses a genome's declaration. Also used for the children of nested genes, whose model supplies the parent's
-    /// layout and complexity; the diagnostics of such a child are discarded (the child reports them itself).
-    /// </summary>
+    /// <summary>Parses a genome's declaration: its genes (<see cref="ParseGenes"/>), then its genome-level methods.</summary>
     private static GenomeModel ParseGenome(INamedTypeSymbol symbol, TypeDeclarationSyntax syntax, ParseContext context, CancellationToken ct)
     {
-        var compilation = context.Compilation;
         var diagnostics = new List<DiagnosticInfo>();
         var genomeLocation = LocationInfo.From(syntax.Identifier.GetLocation());
-
         string? ns = NamespaceOf(symbol);
         string hintName = HintName(symbol, "");
 
-        bool fatal = false;
-        if (symbol.TypeKind != TypeKind.Struct || !symbol.IsRefLikeType || !syntax.Modifiers.Any(SyntaxKind.PartialKeyword))
-        {
-            Report(diagnostics, Diagnostics.GenomeMustBeRefPartialStruct, genomeLocation, symbol.Name);
-            fatal = true;
-        }
-        if (symbol.TypeParameters.Length > 0)
-        {
-            Report(diagnostics, Diagnostics.GenericGenomeNotSupported, genomeLocation, symbol.Name);
-            fatal = true;
-        }
-
-        var containing = ContainingTypes(symbol, genomeLocation, diagnostics, ref fatal, ct);
-
-        if (fatal)
+        if (!CheckDeclaration(symbol, syntax, genomeLocation, diagnostics, out var containing, ct))
             return new GenomeModel(ns, containing, symbol.Name, hintName, Fatal: true, ImplementsInterface: false,
                 SelfEvaluating: false, HasToString: false, Array.Empty<GeneModel>(), Array.Empty<StubModel>(), null, null, diagnostics);
 
-        var genes = new List<GeneModel>();
-        var nested = new List<NestedModel>();
-        var nestedProperties = new List<IPropertySymbol>();
-        var stubs = new List<StubModel>();
+        var parsed = ParseGenes(symbol, genomeLocation, context, diagnostics, ct);
+        // Invalid genes become throwing stubs, so their diagnostic is not buried in cascading errors.
+        var stubs = parsed.Failed.Select(property => Stub(property, ct)).ToList();
+
         var fitnessMethods = new List<IMethodSymbol>();
         var optionsMethods = new List<IMethodSymbol>();
         string? randomMethod = null;
         bool hasToString = false;
-        bool anyGene = false;
-
-        // A variable-length gene adds Set{Name}Length and {Name}MaxLength to the genome.
-        var reserved = new HashSet<string>(ReservedNames);
-        bool isSized = false;
-        foreach (var property in symbol.GetMembers().OfType<IPropertySymbol>())
-        {
-            if (GetAttribute(property, GeneAttribute) is not { } geneAttribute) continue;
-            var arguments = GeneArguments.Of(geneAttribute);
-            isSized |= arguments.HasRuntimeLength;
-            if (arguments.Variable)
-            {
-                reserved.Add(SetLengthName(property.Name));
-                reserved.Add(MaxLengthName(property.Name));
-            }
-        }
-        // A genome with genes sized at run time gets a nested Shape class, a view field holding it, and CreateProblem.
-        if (isSized)
-            reserved.UnionWith(["Shape", "__shape", "CreateProblem"]);
-
         foreach (var member in symbol.GetMembers())
         {
             ct.ThrowIfCancellationRequested();
             if (member.IsImplicitlyDeclared) continue;
-
-            if (reserved.Contains(member.Name))
-                Report(diagnostics, Diagnostics.ReservedMemberName, LocationInfo.Of(member), symbol.Name, member.Name);
-
-            switch (member)
-            {
-                case IPropertySymbol property:
-                    anyGene |= IsGene(property);
-                    var gene = TryParseGene(property, symbol, context, diagnostics, ct, out var nestedGene);
-                    if (gene is not null) genes.Add(gene);
-                    else if (nestedGene is not null) { nested.Add(nestedGene); nestedProperties.Add(property); }
-                    else if (IsStubCandidate(property)) stubs.Add(Stub(property, ct));
-                    break;
-                case IMethodSymbol { Name: "ToString", Parameters.Length: 0, IsStatic: false }:
-                    hasToString = true;
-                    break;
-                case IMethodSymbol method when HasAttribute(method, FitnessAttribute):
-                    fitnessMethods.Add(method);
-                    break;
-                case IMethodSymbol method when HasAttribute(method, OptionsAttribute):
-                    optionsMethods.Add(method);
-                    break;
-            }
             ReportFitnessNotOnMethod(member, diagnostics);
-            if (member is IMethodSymbol m)
-            {
-                if (HasAttribute(m, RandomAttribute))
-                {
-                    void Invalid(string reason) => Report(diagnostics, Diagnostics.InvalidRandom, LocationInfo.Of(m), m.Name, reason);
-                    if (randomMethod is not null) Invalid($"is the second one of genome '{symbol.Name}'; only one is allowed");
-                    else if (m.IsStatic || m.IsGenericMethod || !m.ReturnsVoid || m.Parameters.Length != 1 || !IsRng(m.Parameters[0]))
-                        Invalid("of a genome must be an instance method 'void Name(ref Rng rng)'");
-                    else randomMethod = m.Name;
-                }
-                foreach (var (attribute, label) in NotOnGenomeAttributes)
-                    if (HasAttribute(m, attribute))
-                        Report(diagnostics, Diagnostics.ConstraintOnGenome, LocationInfo.Of(m), label, m.Name, symbol.Name);
-            }
-        }
+            if (member is not IMethodSymbol m) continue;
 
-        // The record must stay addressable with an int, with room to spare for the population.
-        if (nested.Count > 0 && Layout.RecordSize(genes, nested) > int.MaxValue / 2)
-        {
-            Report(diagnostics, Diagnostics.InvalidNestedGene, genomeLocation, symbol.Name, "the nested genomes make the record larger than 1 GiB");
-            foreach (var property in nestedProperties) stubs.Add(Stub(property, ct));
-            nested.Clear();
+            if (m is { Name: "ToString", Parameters.Length: 0, IsStatic: false }) hasToString = true;
+            else if (HasAttribute(m, FitnessAttribute)) fitnessMethods.Add(m);
+            else if (HasAttribute(m, OptionsAttribute)) optionsMethods.Add(m);
+            if (HasAttribute(m, RandomAttribute))
+            {
+                void Invalid(string reason) => Report(diagnostics, Diagnostics.InvalidRandom, LocationInfo.Of(m), m.Name, reason);
+                if (randomMethod is not null) Invalid($"is the second one of genome '{symbol.Name}'; only one is allowed");
+                else if (m.IsStatic || m.IsGenericMethod || !m.ReturnsVoid || m.Parameters.Length != 1 || !IsRng(m.Parameters[0]))
+                    Invalid("of a genome must be an instance method 'void Name(ref Rng rng)'");
+                else randomMethod = m.Name;
+            }
+            foreach (var (attribute, label) in NotOnGenomeAttributes)
+                if (HasAttribute(m, attribute))
+                    Report(diagnostics, Diagnostics.ConstraintOnGenome, LocationInfo.Of(m), label, m.Name, symbol.Name);
         }
 
         // A gene that failed to parse has its own diagnostic; "no genes" would only add noise.
-        if (!anyGene)
+        if (!parsed.AnyGene)
             Report(diagnostics, Diagnostics.EmptyGenome, genomeLocation, symbol.Name);
 
         // [Fitness] on the genome is optional: the shortcut for problems that need no data.
@@ -272,13 +204,101 @@ internal static partial class Parser
                 Report(diagnostics, Diagnostics.UnusedGenomeOptions, LocationInfo.Of(optionsMethods[0]), optionsMethods[0].Name, symbol.Name);
         }
 
-        // Invalid genes become throwing stubs and an invalid [Fitness] a throwing DefaultProblem, so the genome
-        // keeps implementing IGenome<T> and use sites don't drown in cascading CS0311 errors. Only a user member
-        // clashing with a generated one (GA018) makes the generated members, and so the interface, unusable.
-        bool implementsInterface = !diagnostics.Any(d => d.Descriptor.Id == Diagnostics.ReservedMemberName.Id);
-        return new GenomeModel(ns, containing, symbol.Name, hintName, Fatal: false, implementsInterface,
-            SelfEvaluating: fitnessMethods.Count > 0, hasToString, genes, stubs, fitness, options, diagnostics, nested, randomMethod,
-            IsSized: isSized);
+        // An invalid [Fitness] becomes a throwing DefaultProblem, so the genome keeps implementing IGenome<T> and use sites
+        // don't drown in cascading CS0311 errors. Only a user member clashing with a generated one (GA018) makes the
+        // generated members, and so the interface, unusable.
+        return new GenomeModel(ns, containing, symbol.Name, hintName, Fatal: false, ImplementsInterface: !parsed.ReservedClash,
+            SelfEvaluating: fitnessMethods.Count > 0, hasToString, parsed.Genes, stubs, fitness, options, diagnostics, parsed.Nested, randomMethod,
+            IsSized: parsed.IsSized);
+    }
+
+    /// <summary>
+    /// The checks on the declaration itself: a ref partial struct, not generic, in partial containing types. False when the
+    /// genome is unusable (Fatal): nothing is generated for it.
+    /// </summary>
+    private static bool CheckDeclaration(
+        INamedTypeSymbol symbol, TypeDeclarationSyntax syntax, LocationInfo? location, List<DiagnosticInfo> diagnostics,
+        out List<ContainingTypeModel> containing, CancellationToken ct)
+    {
+        bool fatal = false;
+        if (symbol.TypeKind != TypeKind.Struct || !symbol.IsRefLikeType || !syntax.Modifiers.Any(SyntaxKind.PartialKeyword))
+        {
+            Report(diagnostics, Diagnostics.GenomeMustBeRefPartialStruct, location, symbol.Name);
+            fatal = true;
+        }
+        if (symbol.TypeParameters.Length > 0)
+        {
+            Report(diagnostics, Diagnostics.GenericGenomeNotSupported, location, symbol.Name);
+            fatal = true;
+        }
+        containing = ContainingTypes(symbol, location, diagnostics, ref fatal, ct);
+        return !fatal;
+    }
+
+    /// <param name="Failed">Gene properties that did not parse; the genome implements them as throwing stubs.</param>
+    /// <param name="AnyGene">Some property is declared as a gene, valid or not.</param>
+    /// <param name="IsSized">Some gene is sized at run time (valid or not).</param>
+    /// <param name="ReservedClash">A user member has the name of a generated one (GA018).</param>
+    private sealed record ParsedGenes(
+        List<GeneModel> Genes, List<NestedModel> Nested, List<IPropertySymbol> Failed, bool AnyGene, bool IsSized, bool ReservedClash);
+
+    /// <summary>
+    /// The genes and nested genomes of a genome, and whether its members leave room for the generated ones: everything a
+    /// parent needs from a child, and the part of <see cref="ParseGenome"/> that child genomes go through.
+    /// </summary>
+    private static ParsedGenes ParseGenes(
+        INamedTypeSymbol symbol, LocationInfo? location, ParseContext context, List<DiagnosticInfo> diagnostics, CancellationToken ct)
+    {
+        // A variable-length gene adds Set{Name}Length and {Name}MaxLength to the genome.
+        var reserved = new HashSet<string>(ReservedNames);
+        bool isSized = false;
+        foreach (var property in symbol.GetMembers().OfType<IPropertySymbol>())
+        {
+            if (GetAttribute(property, GeneAttribute) is not { } geneAttribute) continue;
+            var arguments = GeneArguments.Of(geneAttribute);
+            isSized |= arguments.HasRuntimeLength;
+            if (arguments.Variable)
+            {
+                reserved.Add(SetLengthName(property.Name));
+                reserved.Add(MaxLengthName(property.Name));
+            }
+        }
+        // A genome with genes sized at run time gets a nested Shape class, a view field holding it, and CreateProblem.
+        if (isSized)
+            reserved.UnionWith(["Shape", "__shape", "CreateProblem"]);
+
+        var genes = new List<GeneModel>();
+        var nested = new List<NestedModel>();
+        var nestedProperties = new List<IPropertySymbol>();
+        var failed = new List<IPropertySymbol>();
+        bool anyGene = false, reservedClash = false;
+        foreach (var member in symbol.GetMembers())
+        {
+            ct.ThrowIfCancellationRequested();
+            if (member.IsImplicitlyDeclared) continue;
+
+            if (reserved.Contains(member.Name))
+            {
+                Report(diagnostics, Diagnostics.ReservedMemberName, LocationInfo.Of(member), symbol.Name, member.Name);
+                reservedClash = true;
+            }
+            if (member is not IPropertySymbol property) continue;
+
+            anyGene |= IsGene(property);
+            var gene = TryParseGene(property, symbol, context, diagnostics, ct, out var nestedGene);
+            if (gene is not null) genes.Add(gene);
+            else if (nestedGene is not null) { nested.Add(nestedGene); nestedProperties.Add(property); }
+            else if (IsStubCandidate(property)) failed.Add(property);
+        }
+
+        // The record must stay addressable with an int, with room to spare for the population.
+        if (nested.Count > 0 && Layout.RecordSize(genes, nested) > int.MaxValue / 2)
+        {
+            Report(diagnostics, Diagnostics.InvalidNestedGene, location, symbol.Name, "the nested genomes make the record larger than 1 GiB");
+            failed.AddRange(nestedProperties);
+            nested.Clear();
+        }
+        return new ParsedGenes(genes, nested, failed, anyGene, isSized, reservedClash);
     }
 
     /// <summary>
@@ -422,7 +442,7 @@ internal static partial class Parser
         if (element is not INamedTypeSymbol child || child.TypeKind == TypeKind.Error)
             return null; // the compiler reports the missing type
 
-        GenomeModel? childModel = null;
+        ChildGenome? childModel = null;
         if (!HasAttribute(child, GenomeAttribute))
             Invalid($"'{child.ToDisplayString()}' is not a [Genome]");
         else if (!SymbolEqualityComparer.Default.Equals(child.ContainingAssembly, context.Compilation.Assembly))
@@ -444,7 +464,7 @@ internal static partial class Parser
                 childModel = null;
             }
             // The child's own diagnostics say why it is unusable; repeating them here would only be noise.
-            else if (childModel is null || childModel.Fatal || !childModel.ImplementsInterface)
+            else if (childModel is null)
             {
                 Invalid($"'{child.ToDisplayString()}' is not a usable genome (see the diagnostics on it)");
                 childModel = null;
@@ -474,18 +494,34 @@ internal static partial class Parser
             factor,
             (int)childSize,
             OptionsHeuristic.Compute(childModel.Genes, childModel.Nested),
-            ChildUsesSkip: Emitter.ModelUsesGeometricSkip(childModel));
+            ChildUsesSkip: Emitter.MutateUsesSkip(childModel.Genes, childModel.Nested),
+            ChildMutatesUnits: Emitter.CanMutateUnits(childModel.Genes, childModel.Nested));
+    }
+
+    /// <summary>What a parent needs from a usable child genome: its genes and nested genomes, from which it works out the layout and complexity.</summary>
+    private sealed record ChildGenome(EquatableArray<GeneModel> Genes, EquatableArray<NestedModel> Nested, bool IsSized);
+
+    /// <summary>
+    /// The genes of a child genome, parsed as for its own generated half; null when the child is unusable (a fatal declaration,
+    /// or members clashing with generated ones). Its diagnostics are discarded: the child reports them itself.
+    /// </summary>
+    private static ChildGenome? ParseChild(INamedTypeSymbol child, TypeDeclarationSyntax declaration, ParseContext context, CancellationToken ct)
+    {
+        var diagnostics = new List<DiagnosticInfo>();
+        if (!CheckDeclaration(child, declaration, null, diagnostics, out _, ct)) return null;
+        var parsed = ParseGenes(child, null, context, diagnostics, ct);
+        return parsed.ReservedClash ? null : new ChildGenome(parsed.Genes.ToArray(), parsed.Nested.ToArray(), parsed.IsSized);
     }
 
     /// <summary>
     /// The model of a child genome (cached per parse): the same parser as for its own generated half. A model cut short by
     /// the nesting limit is neither cached nor trusted (<paramref name="tooDeep"/>): its size would depend on where it is nested.
     /// </summary>
-    private static GenomeModel? ChildModel(INamedTypeSymbol child, ParseContext context, out bool tooDeep, CancellationToken ct)
+    private static ChildGenome? ChildModel(INamedTypeSymbol child, ParseContext context, out bool tooDeep, CancellationToken ct)
     {
         tooDeep = false;
         if (context.Children.TryGetValue(child, out var cached)) return cached;
-        GenomeModel? model = null;
+        ChildGenome? model = null;
         bool outer = context.Truncated;
         context.Truncated = false;
         foreach (var reference in child.DeclaringSyntaxReferences)
@@ -493,7 +529,7 @@ internal static partial class Parser
             if (reference.GetSyntax(ct) is TypeDeclarationSyntax declaration && IsPrimaryDeclaration(child, declaration, GenomeAttribute, ct))
             {
                 context.Depth++;
-                try { model = ParseGenome(child, declaration, context, ct); }
+                try { model = ParseChild(child, declaration, context, ct); }
                 finally { context.Depth--; }
                 break;
             }
