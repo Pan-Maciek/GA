@@ -121,7 +121,10 @@ One implementing agent at a time: every item touches the parser, layout and emit
 
 ## Later
 
-- [ ] **8. Runtime-sized problems.** Lengths and domains only known at run time.
+- [ ] **8. Runtime-sized problems.** Lengths and domains only known at run time. Lengths are in: `Gene.Runtime` for `Length` and
+  `MaxLength` of `Span` genes, a generated `Shape` per genome, `[Shape]` on the problem; runtime genes sit at the end of the
+  record, so the other genes keep constant offsets. Ids GA061-GA063. Still to discuss: runtime domains (`[RuntimeDomain]`),
+  `BitSet`, `GenomeSpan<T>` and struct-with-own-fields genes, runtime `MinLength`, nesting a sized genome.
 - [ ] **14. Observability:** population statistics. The callbacks are implemented: `GenerationCompleted` and `BestImproved`.
 - [ ] **15. Fitness errors** that name the individual, generation and seed.
 - [ ] **18. Multi-parent crossover.**

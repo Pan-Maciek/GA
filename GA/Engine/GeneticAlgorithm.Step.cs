@@ -46,7 +46,7 @@ public partial class GeneticAlgorithm<TGenome>
     /// <summary>Asks for the rate of the generation about to be bred; the skip sampler is only rebuilt when it changes.</summary>
     private void UpdateMutationRate()
     {
-        float rate = _rate.Get(new RateContext(Generation, Options.MaxGenerations, StagnantGenerations, TGenome.GeneCount));
+        float rate = _rate.Get(new RateContext(Generation, Options.MaxGenerations, StagnantGenerations, _geneCount));
         ThrowIfNotProbability(rate, nameof(GaOptions.MutationRate));
         if (rate == _mutationRate) return;
         _mutationRate = rate;

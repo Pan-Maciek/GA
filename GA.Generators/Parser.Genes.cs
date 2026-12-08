@@ -18,20 +18,99 @@ internal static partial class Parser
     public static string MaxLengthName(string gene) => gene + "MaxLength";
 
     /// <summary>The MinLength and MaxLength arguments of a [Gene]; Given when either is set.</summary>
+    /// <remarks>A MaxLength of <c>Gene.Runtime</c> is read as the smallest valid one; the caller marks the gene as sized at run time.</remarks>
     private static (bool Given, int Min, int? Max) VariableArguments(AttributeData? gene)
     {
-        bool given = false;
+        bool given = false, runtimeMax = false;
         int min = 0;
         int? max = null;
         foreach (var named in gene?.NamedArguments ?? [])
         {
             switch (named.Key)
             {
-                case "MinLength": given = true; if (TryGet(named.Value, out int lo)) min = lo; break;
-                case "MaxLength": given = true; if (TryGet(named.Value, out int hi)) max = hi; break;
+                case "MinLength": given = true; if (TryGet(named.Value, out int lo)) min = Nominal(lo, 0); break;
+                case "MaxLength": given = true; if (TryGet(named.Value, out int hi)) { max = hi; runtimeMax = hi == RuntimeLength; } break;
             }
         }
+        if (runtimeMax) max = Math.Max(1, min);
         return (given, min, max);
+    }
+
+    /// <summary>The value of <c>GA.Gene.Runtime</c>: a Length, MinLength or MaxLength known only at run time.</summary>
+    internal const int RuntimeLength = int.MinValue;
+
+    /// <summary>A length argument, with <c>Gene.Runtime</c> replaced by <paramref name="nominal"/> so that parsing goes on as for a valid length.</summary>
+    private static int Nominal(int value, int nominal = 1) => value == RuntimeLength ? nominal : value;
+
+    /// <summary>Which of Length, MinLength and MaxLength of a [Gene] are <c>Gene.Runtime</c>.</summary>
+    private static (bool Length, bool Min, bool Max) RuntimeArguments(AttributeData? gene)
+    {
+        bool length = false, min = false, max = false;
+        foreach (var named in gene?.NamedArguments ?? [])
+        {
+            if (!TryGet(named.Value, out int value) || value != RuntimeLength) continue;
+            switch (named.Key)
+            {
+                case "Length": length = true; break;
+                case "MinLength": min = true; break;
+                case "MaxLength": max = true; break;
+            }
+        }
+        return (length, min, max);
+    }
+
+    /// <summary>Whether a property's [Gene] has a Length or MaxLength of <c>Gene.Runtime</c>; for problems, which only see the genome's symbol.</summary>
+    internal static bool HasRuntimeLength(IPropertySymbol property)
+    {
+        var (length, _, max) = RuntimeArguments(GetAttribute(property, GeneAttribute));
+        return length || max;
+    }
+
+    /// <summary>A genome with genes sized at run time, judged from its declaration.</summary>
+    internal static bool IsSizedGenome(INamedTypeSymbol genome) =>
+        genome.GetMembers().OfType<IPropertySymbol>().Any(HasRuntimeLength);
+
+    /// <summary>
+    /// Parses a gene and, when its Length or MaxLength is <c>Gene.Runtime</c>, checks that its shape supports it and marks it.
+    /// A gene that doesn't is reported (GA061) and becomes a stub.
+    /// </summary>
+    private static GeneModel? TryParseGene(
+        IPropertySymbol property, INamedTypeSymbol declaring, ParseContext context, List<DiagnosticInfo> diagnostics, CancellationToken ct,
+        out NestedModel? nestedGene)
+    {
+        var runtime = RuntimeArguments(GetAttribute(property, GeneAttribute));
+        var gene = TryParseGeneCore(property, declaring, context, diagnostics, ct, out nestedGene);
+        if (!runtime.Length && !runtime.Min && !runtime.Max) return gene;
+
+        void Invalid(string reason) => Report(diagnostics, Diagnostics.InvalidRuntimeGene, LocationInfo.Of(property), property.Name, reason);
+        if (runtime.Min)
+        {
+            Invalid("MinLength cannot be Gene.Runtime; only Length and MaxLength can");
+        }
+        else if (nestedGene is not null)
+        {
+            Invalid(nestedGene.Struct is null
+                ? "nested genomes cannot be sized at run time yet"
+                : "Span genes of structs whose fields have their own domains or operators cannot be sized at run time yet");
+        }
+        else if (gene is null)
+        {
+            return null; // already reported
+        }
+        else if (gene.Shape == GeneShape.BitSet)
+        {
+            Invalid("BitSet genes cannot be sized at run time yet");
+        }
+        else if (gene.Shape != GeneShape.Span || gene.Kind is not (GeneKind.Real or GeneKind.Integer or GeneKind.EnumSpan or GeneKind.Permutation))
+        {
+            Invalid("only Span genes have a length");
+        }
+        else
+        {
+            return gene with { Runtime = true };
+        }
+        nestedGene = null;
+        return null;
     }
 
     private const double DefaultInsert = 0.05, DefaultDelete = 0.05; // the [LengthMutation] defaults
@@ -64,7 +143,7 @@ internal static partial class Parser
         return CountErrors(diagnostics) > errorsBefore ? null : new VariableLength(min, max!.Value, insert, delete);
     }
 
-    private static GeneModel? TryParseGene(
+    private static GeneModel? TryParseGeneCore(
         IPropertySymbol property, INamedTypeSymbol declaring, ParseContext context, List<DiagnosticInfo> diagnostics, CancellationToken ct,
         out NestedModel? nestedGene)
     {
@@ -134,7 +213,7 @@ internal static partial class Parser
         {
             switch (named.Key)
             {
-                case "Length": lengthGiven = true; if (TryGet(named.Value, out int l)) length = l; break;
+                case "Length": lengthGiven = true; if (TryGet(named.Value, out int l)) length = Nominal(l); break;
                 case "Bits": if (TryGet(named.Value, out int b)) bits = b; break;
                 case "Gray": if (TryGet(named.Value, out bool g)) gray = g; break;
                 case "MutationRateFactor": if (TryGetDouble(named.Value) is { } f) factor = f; break;
@@ -448,7 +527,7 @@ internal static partial class Parser
         {
             switch (named.Key)
             {
-                case "Length": if (TryGet(named.Value, out int l)) length = l; break;
+                case "Length": if (TryGet(named.Value, out int l)) length = Nominal(l); break;
                 case "MutationRateFactor": if (TryGetDouble(named.Value) is { } f) factor = f; break;
             }
         }

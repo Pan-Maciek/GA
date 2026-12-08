@@ -14,6 +14,8 @@ public partial class GeneticAlgorithm<TGenome>
 {
 
     private readonly IProblem<TGenome> _problem;
+    private readonly GenomeShape? _shape;          // the layout of genomes with genes sized at run time; null for the others
+    private readonly int _geneCount;
     private readonly bool _minimize;
     private readonly bool _constrained;
     private readonly ulong _seed;
@@ -78,6 +80,8 @@ public partial class GeneticAlgorithm<TGenome>
     internal GeneticAlgorithm(IProblem<TGenome> problem, GaOptions? options, CheckpointReader? checkpoint)
     {
         ArgumentNullException.ThrowIfNull(problem);
+        _shape = TGenome.IsSized ? problem.CreateShape() : null;
+        PopulationStorage.CheckShape<TGenome>(_shape);
         Options = options ?? problem.CreateOptions();
         ArgumentOutOfRangeException.ThrowIfNegative(Options.MaxGenerations, nameof(GaOptions.MaxGenerations));
         ArgumentOutOfRangeException.ThrowIfLessThan(Options.PopulationSize, 1, nameof(GaOptions.PopulationSize));
@@ -96,14 +100,15 @@ public partial class GeneticAlgorithm<TGenome>
         _constrained = problem.HasConstraints;
         if (checkpoint is not null) CheckCompatible(checkpoint.Info);
         _seed = Options.Seed ?? checkpoint?.Info.Seed ?? (ulong)Random.Shared.NextInt64();
-        _rate = Options.MutationRate ?? TGenome.RecommendedOptions.MutationRate ?? Rate.Fixed(1f / Math.Max(1, TGenome.GeneCount));
+        _geneCount = _shape?.GeneCount ?? TGenome.GeneCount;
+        _rate = Options.MutationRate ?? (_shape?.RecommendedOptions ?? TGenome.RecommendedOptions).MutationRate ?? Rate.Fixed(1f / Math.Max(1, _geneCount));
         _mutationRate = float.NaN; // differs from every valid rate
         UpdateMutationRate();
         _elite = new int[Options.EliteCount];
 
         int n = Options.PopulationSize;
-        _current = PopulationStorage.For<TGenome>(n);
-        _next = PopulationStorage.For<TGenome>(n);
+        _current = PopulationStorage.For<TGenome>(n, _shape);
+        _next = PopulationStorage.For<TGenome>(n, _shape);
         _scores = new double[n];
         _nextScores = new double[n];
         _violations = _constrained ? new double[n] : [];
@@ -111,7 +116,7 @@ public partial class GeneticAlgorithm<TGenome>
         if (!_constrained) ZeroViolations.Ensure(n);
         _parentA = Options.SkipUnchangedChildren ? new int[n] : [];
         _parentB = Options.SkipUnchangedChildren ? new int[n] : [];
-        _bestStore = PopulationStorage.For<TGenome>(1);
+        _bestStore = PopulationStorage.For<TGenome>(1, _shape);
         _ranking = new PopulationRanking(_constrained);
         _selector = Options.Selection.CreateSelector(new SelectionSetup(n, n - _elite.Length, _constrained, Options.MaxGenerations))
             ?? throw new ArgumentException("CreateSelector returned null.", nameof(GaOptions.Selection));
@@ -141,6 +146,9 @@ public partial class GeneticAlgorithm<TGenome>
 
     public GaOptions Options { get; }
     public IProblem<TGenome> Problem => _problem;
+
+    /// <summary>The sizes of a genome with genes sized at run time, from the problem's [Shape] method; null for the others.</summary>
+    public GenomeShape? Shape => _shape;
     public int PopulationSize => _scores.Length;
     public int Generation { get; private set; }
 
@@ -209,9 +217,9 @@ public partial class GeneticAlgorithm<TGenome>
     /// <summary>Copies <see cref="Best"/> into a <see cref="Solution{TGenome}"/> that never changes afterwards. Allocates.</summary>
     public Solution<TGenome> SnapshotBest()
     {
-        var record = new byte[TGenome.RecordSize];
+        var record = new byte[_bestStore.RecordSize];
         _bestStore.RecordBytes(0).CopyTo(record);
-        return new Solution<TGenome>(record, BestFitness, _bestViolation);
+        return new Solution<TGenome>(record, _shape, BestFitness, _bestViolation);
     }
 
     /// <summary>

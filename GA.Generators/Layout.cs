@@ -55,8 +55,11 @@ internal static class Layout
         }
         words = Words(bit);
         long offset = 8L * words;
+        // The items of genes sized at run time go to the tail of the record (see RuntimeTail); a variable length stays here.
         var blocks = Enumerable.Range(0, all.Length).Where(i => all[i].Storage != Storage.Bits)
-            .SelectMany(i => all[i].Variable is null ? new[] { (Gene: i, IsLength: false) } : new[] { (Gene: i, IsLength: true), (Gene: i, IsLength: false) });
+            .SelectMany(i => (all[i].Variable is null ? new (int Gene, bool IsLength)[0] : [(i, true)])
+                .Concat(all[i].Runtime ? new (int Gene, bool IsLength)[0] : [(i, false)]));
+        for (int i = 0; i < all.Length; i++) if (all[i].Runtime) offsets[i] = -1;
         foreach (var (i, isLength) in blocks.OrderByDescending(b => b.IsLength ? 4 : all[b.Gene].Storage.Size())) // stable
         {
             if (isLength)
@@ -70,6 +73,17 @@ internal static class Layout
         }
         ownSize = (offset + 7) & ~7L;
         return offsets;
+    }
+
+    /// <summary>
+    /// The genes sized at run time, in the order their items follow each other at the end of the record, after the own genes
+    /// and the nested blocks: largest scalar first, otherwise in declaration order, so no block needs padding in front of it.
+    /// Every other gene keeps a constant offset; only these are placed by the generated Shape when the lengths are known.
+    /// </summary>
+    public static int[] RuntimeTail(IEnumerable<GeneModel> genes)
+    {
+        var all = genes.ToArray();
+        return Enumerable.Range(0, all.Length).Where(i => all[i].Runtime).OrderByDescending(i => all[i].Storage.Size()).ToArray(); // stable
     }
 
     /// <summary>Bytes in front of the items of a variable-length struct block: its <c>int</c> length, padded so the items stay 8-byte aligned.</summary>

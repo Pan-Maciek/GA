@@ -81,7 +81,8 @@ internal sealed record GeneModel(
     double MutationRateFactor = 1, // effective mutation rate = min(1, rate * factor); 0 = never mutated
     string? RandomMethod = null,   // the [Random] method of the item struct, fully qualified
     VariableLength? Variable = null, // a Span gene whose length changes: Length is then its capacity (MaxLength)
-    bool ContiguousEnum = false)     // enum gene whose declared values are 0, 1, ..., count - 1
+    bool ContiguousEnum = false,     // enum gene whose declared values are 0, 1, ..., count - 1
+    bool Runtime = false)            // Length (or MaxLength) = Gene.Runtime: Length is then 1 and Count the scalars per item
 {
     /// <summary>Values are whole numbers: integer genes, binary-encoded ints and enum indices.</summary>
     public bool IsInteger => ValueStorage.IsInteger();
@@ -91,6 +92,9 @@ internal sealed record GeneModel(
 
     /// <summary>The gene is mutated by rearranging its items, once per gene: a permutation gene or a Span gene with a sequence mutation.</summary>
     public bool IsSequenceMutated => Mutation.IsSequenceMutation;
+
+    /// <summary>Scalars per item: Count / Length (Length is 1 for genes sized at run time).</summary>
+    public int PerItem => Count / Math.Max(1, Length);
 }
 
 /// <summary>
@@ -181,6 +185,12 @@ internal sealed record InitializeModel(string MethodName, string GenomeType, str
 /// <summary>An [Options] method. <see cref="GenomeType"/> is the targeted genome, or null for all genomes.</summary>
 internal sealed record OptionsModel(string MethodName, string? GenomeType, bool TakesDefaults);
 
+/// <summary>
+/// A genome with genes sized at run time that a problem evaluates, and the problem's [Shape] method for it (null when it has
+/// none, which is reported; the generated CreateShape then throws).
+/// </summary>
+internal sealed record ShapeModel(string GenomeType, string? MethodName);
+
 internal sealed record ProblemModel(
     string? Namespace,
     EquatableArray<ContainingTypeModel> ContainingTypes,
@@ -193,7 +203,8 @@ internal sealed record ProblemModel(
     EquatableArray<InitializeModel> Initializers,
     EquatableArray<RepairModel> Randomizers, // [Random] methods; they look like repair methods
     EquatableArray<WorkspaceModel> Workspaces, // the ones that are used
-    EquatableArray<DiagnosticInfo> Diagnostics);
+    EquatableArray<DiagnosticInfo> Diagnostics,
+    EquatableArray<ShapeModel> Shapes = default); // genomes sized at run time
 
 internal sealed record ContainingTypeModel(string Keyword, string Name);
 
@@ -212,7 +223,8 @@ internal sealed record GenomeModel(
     OptionsModel? Options,
     EquatableArray<DiagnosticInfo> Diagnostics,
     EquatableArray<NestedModel> Nested = default, // nested genomes: their blocks follow the own genes in a record
-    string? RandomMethod = null);                 // the genome's own [Random] method
+    string? RandomMethod = null,                  // the genome's own [Random] method
+    bool IsSized = false);                        // declares genes sized at run time (valid or not): it gets a Shape, and its views carry one
 
 internal sealed record LocationInfo(string FilePath, TextSpan Span, LinePositionSpan LineSpan)
 {

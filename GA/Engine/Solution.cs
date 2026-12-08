@@ -8,16 +8,20 @@ public sealed class Solution<TGenome>
     where TGenome : IGenome<TGenome>, allows ref struct
 {
     private readonly byte[] _record; // one record on the regular GC heap (avoids POH fragmentation)
+    private readonly GenomeShape? _shape;
 
-    internal Solution(byte[] record, double fitness, double violation)
+    internal Solution(byte[] record, GenomeShape? shape, double fitness, double violation)
     {
         _record = record;
+        _shape = shape;
         Fitness = fitness;
         Violation = violation;
     }
 
     /// <summary>View of the genes. Writing through it changes this solution only.</summary>
-    public TGenome Genome => TGenome.Create(ref MemoryMarshal.GetArrayDataReference(_record));
+    public TGenome Genome => TGenome.IsSized
+        ? TGenome.Create(ref MemoryMarshal.GetArrayDataReference(_record), _shape)
+        : TGenome.Create(ref MemoryMarshal.GetArrayDataReference(_record));
 
     /// <summary>Fitness as returned by the [Fitness] method.</summary>
     public double Fitness { get; }

@@ -46,7 +46,7 @@ For problems with no data, put `[Fitness]` directly on the genome and use
 |---|---|
 | `GA` | Runtime: attributes, `IGenome<T>` / `IProblem<T>`, operators, `Rng`, `GeneticAlgorithm<T>` |
 | `GA.Generators` | Incremental source generator (netstandard2.0), shipped inside the GA package |
-| `GA.Samples` | Point spreading, Rastrigin, curve fitting, plus constraint and repair samples: backpack (all three; a greedy starting pack via `[Initialize]`), tin can (`[Constraint]` only), team split (`[Repair]` with an `Rng`), a travelling salesman problem on a circle with a known optimum (`[Permutation]`), and a car made of an engine and four wheels with known targets (nested genomes). Generated code lands in `obj/.../generated` |
+| `GA.Samples` | Point spreading, Rastrigin, curve fitting, plus constraint and repair samples: backpack (all three; a greedy starting pack via `[Initialize]`), tin can (`[Constraint]` only), team split (`[Repair]` with an `Rng`), a travelling salesman problem on a circle with a known optimum (`[Permutation]`), a car made of an engine and four wheels with known targets (nested genomes), and genes sized at run time (`Gene.Runtime`): one tour genome solving 20 and 50 cities, Rastrigin with the dimension picked at run time, and making change with a list of coins whose longest length depends on the amount. Generated code lands in `obj/.../generated` |
 | `GA.Playground` | Interactive desktop samples (Avalonia): evolving images, travelling salesman, walking creatures and box cars (nested genomes), a truss bridge (constraints), smart rockets, function landscape, and a race between selection methods |
 | `GA.Tests` | Generator diagnostics, bit operators, engine determinism and correctness |
 | `GA.Benchmarks` | BenchmarkDotNet: a whole generation (`EngineBenchmarks`), and each operator, record copies and evaluation on their own (`OperatorBenchmarks`). Also solution quality at fixed evaluation budgets (`QualityHarness`) |
@@ -95,6 +95,7 @@ because tournament selection reads them at random indices.
 |---|---|
 | `Span<T>` with `Length` | `[Gene(Length = 32), Domain(-10, 10)] public partial Span<Point> Points { get; }` |
 | `Span<T>` of variable length | `[Gene(MinLength = 1, MaxLength = 50), Domain(0, 999)] public partial Span<int> Stops { get; }` |
+| `Span<T>` sized at run time | `[Gene(Length = Gene.Runtime), Domain(0, 1)] public partial Span<float> Weights { get; }` |
 | `ReadOnlySpan<T>`, when your code never writes the gene | `[Gene(Length = 32), Domain(-1, 1)] public partial ReadOnlySpan<float> Weights { get; }` |
 | `ref T` | `[Gene, Domain(0, 100)] public partial ref int Count { get; }` |
 | `T { get; set; }` | `[Gene, Domain(-1, 1)] public partial double Bias { get; set; }` |
@@ -203,6 +204,59 @@ Items can be reals, integers, structs (also with fields bred on their own) and e
 
 Custom `[Mutation<T>]` and `[Crossover<T>]` operators and the permutation crossovers are not supported on variable-length
 genes (GA060).
+
+### Genes sized at run time
+
+When a length is only known at run time, for example the number of cities in the file a TSP reads, use
+`Gene.Runtime` for `Length` or `MaxLength`:
+
+```csharp
+[Genome]
+public readonly ref partial struct Delivery
+{
+    [Gene, Domain(0, 1)] public partial ref float Slack { get; }                         // constant size: unchanged
+    [Permutation, Gene(Length = Gene.Runtime)] public partial Span<int> Order { get; }
+    [Gene(Length = Gene.Runtime), Domain(5, 30)] public partial Span<float> Speeds { get; }
+    [Gene(MinLength = 1, MaxLength = Gene.Runtime), Domain(0, 99)] public partial Span<short> Stops { get; }
+}
+
+[Problem]
+public sealed partial class DeliveryProblem
+{
+    public required Point[] Cities;
+
+    [Shape]                                                    // called once, when the engine is created
+    public Delivery.Shape Shape() => new(orderLength: Cities.Length, speedsLength: Cities.Length, stopsMaxLength: 50);
+
+    [Fitness(Goal.Minimize)] public double Time(Delivery d) { /* ... */ }
+}
+```
+
+The generator adds a nested `Shape` class to the genome. Its constructor takes one length per runtime gene, named after the
+gene (`{name}Length`, or `{name}MaxLength` for a variable-length gene), checks it (at least 1, and the record at most 1 GiB),
+and works out the layout once. The engine lays out the population by the shape and every view carries it, so engines with
+different shapes can run side by side. `Shape` has the lengths as properties, plus `RecordSize`, `GeneCount` and
+`RecommendedOptions` (the same rules as for constant lengths, so a shape gives exactly the options of the genome with those
+lengths written as constants). The genome's own static `RecordSize`, `GeneCount` and `RecommendedOptions` throw.
+
+The generated code stays as fast as possible:
+
+- **Other genes are untouched.** The runtime genes follow everything else in the record (own genes, then nested genomes),
+  largest scalar first, so every other gene keeps its constant offset. The first runtime gene has a constant offset too. A
+  variable-length gene's `int` length stays among the constant-size genes. A genome without runtime genes gets exactly the
+  same code as before.
+- **One load, not one per scalar.** A runtime gene's operators read its offset and length from the shape, once per call,
+  and then run the same loops over spans as for constant lengths. The domains are still constants. The view is 16 bytes
+  instead of 8 (the record and the shape).
+- **Read a gene once** in your fitness code (`var order = d.Order;`), as with any span, so the length is read once too.
+
+Runtime lengths work on `Span` genes of reals, integers, enums, permutations and structs whose fields share one type, fixed
+or variable-length. `BitSet` genes, `GenomeSpan<T>` genes, structs with fields bred on their own, and `MinLength` cannot be
+sized at run time yet, and a genome with runtime genes cannot be nested (GA061, GA045).
+
+A genome with runtime genes and its own `[Fitness]` takes the shape when the engine is created:
+`GeneticAlgorithm.Create<Ones>(new Ones.Shape(valuesLength: 25))`. To resume such a run, pass `Ones.CreateProblem(shape)` to
+`GeneticAlgorithm.Resume`. Checkpoints include the lengths: a run is only resumed with the same shape.
 
 Every genome has a generated `CopyTo(destination)`, which copies all genes, nested ones included, as one block:
 `solution.Genome.CopyTo(g)`. Like other writes through a view, it doesn't update a stored fitness.
@@ -714,7 +768,7 @@ interruption. Both methods also take a `Stream`, and genomes with their own `[Fi
 | GA011 / GA012 / GA013 | Second crossover or mutation on a gene (only sequence mutations can be combined), operator not applicable to the gene (e.g. Gaussian mutation or uniform crossover on a permutation gene; a permutation crossover on anything else; a sequence mutation on a `ref`, value, binary or enum gene; any operator on a nested genome), bad custom operator type |
 | GA014 / GA015 / GA016 | Problem without fitness, two `[Fitness]` / `[Evaluate]` methods for one genome, bad fitness signature (or `[Fitness]` on a property or field of a genome or problem) |
 | GA017 (warning) | Genome fitness method should be `readonly` |
-| GA018 / GA019 | Member name reserved for generated code (also `Set{Name}Length` and `{Name}MaxLength` of a variable-length gene); genome without genes |
+| GA018 / GA019 | Member name reserved for generated code (also `Set{Name}Length` and `{Name}MaxLength` of a variable-length gene, and `Shape`, `__shape` and `CreateProblem` in a genome with genes sized at run time); genome without genes |
 | GA020 / GA021 (warning) | Problem must be a `partial class`; it should be `sealed` |
 | GA022 / GA023 | Problem fitness must take a `[Genome]`, optionally followed by workspaces; genome fitness can't take parameters |
 | GA024 / GA025 | Invalid `[Options]` signature; more than one `[Options]` method for the same target |
@@ -729,7 +783,7 @@ interruption. Both methods also take a `Stream`, and genomes with their own `[Fi
 | GA035 / GA036 | Invalid `[Constraint]` / `[Repair]` / `[Initialize]` signature; it takes a genome the problem has no `[Fitness]` or `[Evaluate]` method for |
 | GA037 / GA038 | More than one `[Repair]` (or `[Initialize]`) method for a genome; `[Constraint]` / `[Repair]` / `[Initialize]` / `[Evaluate]` / `[Workspace]` declared on a genome instead of a problem |
 | GA042 | `MutationRateFactor` is negative, NaN or infinite |
-| GA045 | Invalid nested genome gene: a setter, `ref` or `Span` shape; `GenomeSpan` without `Length >= 1`; `Length` on a single child; `[Binary]`, `[Permutation]` or `[Domain]` on it; a child that is not a usable `[Genome]` or comes from another assembly; a record beyond 1 GiB |
+| GA045 | Invalid nested genome gene: a setter, `ref` or `Span` shape; `GenomeSpan` without `Length >= 1`; `Length` on a single child; `[Binary]`, `[Permutation]` or `[Domain]` on it; a child that is not a usable `[Genome]`, comes from another assembly or has genes sized at run time; a record beyond 1 GiB |
 | GA046 | A genome contains itself directly or through other genomes, or nests more than 32 levels deep |
 | GA047 (suggestion) | The domain of an integer `Span` gene fits a smaller type, which would save at least 64 bytes per individual |
 | GA048 | Invalid `bool` / `BitSet` gene: `[Binary]`, `[Domain]`, `ref` or `Span<bool>` shape, missing `Length`, or a `BitSet` with a setter |
@@ -739,6 +793,9 @@ interruption. Both methods also take a `Stream`, and genomes with their own `[Fi
 | GA053 | Invalid `[Workspace]`: a method with parameters or a value type as result, a duplicate name, or a parameter that matches no workspace, several, or the same one as another parameter |
 | GA059 | Invalid variable-length gene: `MaxLength` on a permutation, binary, `bool`, `BitSet`, nested genome or single-value gene; `Length` together with `MaxLength`; `MinLength` without `MaxLength`; `MaxLength` below 1 or `MinLength` outside [0, `MaxLength`]; `[LengthMutation]` without `MaxLength` or with a probability outside [0, 1] |
 | GA060 | A custom or permutation operator on a variable-length gene |
+| GA061 | `Gene.Runtime` where it isn't supported: `MinLength`, a `BitSet`, `GenomeSpan<T>`, single-value or binary gene, or a `Span` of structs with fields bred on their own |
+| GA062 | A problem evaluates a genome with genes sized at run time but has no `[Shape]` method for it |
+| GA063 | Invalid `[Shape]` method: static, generic, with parameters, returning anything but a genome's generated `Shape`, a genome without runtime genes, a genome the problem doesn't evaluate, or a second one for a genome |
 | GA055 | Invalid `[Random]` method: a second one, a wrong signature (struct: `static T Name(ref Rng rng)`, genome: `void Name(ref Rng rng)`), or one the genome can't access |
 | GA044 | Invalid permutation gene: not a get-only `partial Span<int>`, `[Permutation]` without `[Gene]`, `Length` below 1, or combined with `[Binary]` or `[Domain]` |
 

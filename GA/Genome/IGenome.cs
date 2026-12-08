@@ -39,6 +39,25 @@ public interface IGenome<TSelf>
     [EditorBrowsable(EditorBrowsableState.Never)]
     static abstract TSelf Create(ref byte record);
 
+    /// <summary>
+    /// True when some genes are sized at run time (<c>[Gene(Length = Gene.Runtime)]</c>): the record size, gene count,
+    /// recommended options and layout hash then come from a <see cref="GenomeShape"/> of type <see cref="ShapeType"/>, and
+    /// views are created with <see cref="Create(ref byte, GenomeShape?)"/>. A constant, so the JIT removes the branches on it.
+    /// </summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    static virtual bool IsSized => false;
+
+    /// <summary>The generated <c>Shape</c> class of a genome with genes sized at run time; null for the others.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    static virtual Type? ShapeType => null;
+
+    /// <summary>
+    /// Like <see cref="Create(ref byte)"/>, for a record laid out by <paramref name="shape"/>: the shape the population was
+    /// created with, which must be of type <see cref="ShapeType"/>. Genomes that are not <see cref="IsSized"/> ignore it.
+    /// </summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    static virtual TSelf Create(ref byte record, GenomeShape? shape) => TSelf.Create(ref record);
+
     /// <summary>Copies every gene of <paramref name="source"/> to <paramref name="destination"/>. Only needed by <see cref="GeneticAlgorithm{TGenome}.Inject"/> and <see cref="GeneticAlgorithm{TGenome}.Replace"/>.</summary>
     [EditorBrowsable(EditorBrowsableState.Never)]
     static virtual void Copy(TSelf source, TSelf destination)

@@ -16,6 +16,25 @@ public static class GeneticAlgorithm
         => new(TGenome.DefaultProblem, configure);
 
     /// <summary>
+    /// Creates an engine for a genome that declares its own [Fitness] method and has genes sized at run time
+    /// (<c>[Gene(Length = Gene.Runtime)]</c>), with the sizes in <paramref name="shape"/>, e.g. <c>new MyGenome.Shape(...)</c>.
+    /// </summary>
+    public static GeneticAlgorithm<TGenome> Create<TGenome>(GenomeShape shape, GaOptions? options = null)
+        where TGenome : ISelfEvaluatingGenome<TGenome>, allows ref struct
+    {
+        ArgumentNullException.ThrowIfNull(shape);
+        return new(TGenome.CreateProblem(shape), options);
+    }
+
+    /// <summary>Like <see cref="Create{TGenome}(GenomeShape, GaOptions?)"/>, adjusting the default options.</summary>
+    public static GeneticAlgorithm<TGenome> Create<TGenome>(GenomeShape shape, Func<GaOptions, GaOptions> configure)
+        where TGenome : ISelfEvaluatingGenome<TGenome>, allows ref struct
+    {
+        ArgumentNullException.ThrowIfNull(shape);
+        return new(TGenome.CreateProblem(shape), configure);
+    }
+
+    /// <summary>
     /// Continues a run saved with <see cref="GeneticAlgorithm{TGenome}.SaveCheckpoint(string)"/>. The options are not part of
     /// a checkpoint: pass the same <paramref name="configure"/> as for the original run to get exactly the run that would
     /// have happened without the interruption. See <see cref="Resume{TGenome}(IProblem{TGenome}, Stream, Func{GaOptions, GaOptions})"/>.

@@ -45,6 +45,7 @@ internal static partial class Parser
         // Every genome with a [Fitness] method, valid or not: GA036 is only reported for genomes with none.
         var evaluated = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
         var workspaces = new List<Workspace>();
+        var shapeMethods = new List<IMethodSymbol>();
         foreach (var member in symbol.GetMembers())
         {
             ct.ThrowIfCancellationRequested();
@@ -58,6 +59,7 @@ internal static partial class Parser
             if (GetAttribute(method, WorkspaceAttribute) is { } workspace && ParseWorkspace(method, workspace, workspaces, diagnostics) is { } parsed)
                 workspaces.Add(parsed);
             if (HasAttribute(method, OptionsAttribute)) optionsMethods.Add(method);
+            if (HasAttribute(method, ShapeAttribute)) shapeMethods.Add(method);
             if (HasAttribute(method, ConstraintAttribute) || HasAttribute(method, RepairAttribute) || HasAttribute(method, InitializeAttribute) || HasAttribute(method, RandomAttribute)) genomeMethods.Add(method);
         }
 
@@ -77,6 +79,8 @@ internal static partial class Parser
         }
         if (fitnessMethods.Count == 0)
             Report(diagnostics, Diagnostics.MissingFitness, location, symbol.Name);
+
+        var shapes = ParseShapes(symbol, fitnessMethods, fitness, shapeMethods, context.SemanticModel, location, diagnostics, ct);
 
         var options = new List<OptionsModel>();
         foreach (var method in optionsMethods)
@@ -149,7 +153,82 @@ internal static partial class Parser
         var used = new HashSet<string>(fitness.SelectMany(f => f.Extra.Workspaces).Concat(constraints.SelectMany(c => c.Extra.Workspaces)).Concat(repairs.Concat(randomizers).SelectMany(x => x.Extra.Workspaces)));
         var workspaceModels = workspaces.Where(x => used.Contains(x.Method.Name))
             .Select(x => new WorkspaceModel(x.Method.Name, x.Method.ReturnType.ToDisplayString(NullableFormat))).ToList();
-        return new ProblemModel(ns, containing, symbol.Name, hintName, fitness, options, constraints, repairs, initializers, randomizers, workspaceModels, diagnostics);
+        return new ProblemModel(ns, containing, symbol.Name, hintName, fitness, options, constraints, repairs, initializers, randomizers, workspaceModels, diagnostics, shapes);
+    }
+
+    // ---- shapes -------------------------------------------------------------------------------
+
+    /// <summary>
+    /// The [Shape] method of every evaluated genome with genes sized at run time. A genome without one is reported (GA062),
+    /// and so is a [Shape] method that is invalid or has no such genome to serve (GA063).
+    /// </summary>
+    private static List<ShapeModel> ParseShapes(
+        INamedTypeSymbol problem, List<IMethodSymbol> fitnessMethods, List<FitnessModel> fitness, List<IMethodSymbol> shapeMethods,
+        SemanticModel semanticModel, LocationInfo? location, List<DiagnosticInfo> diagnostics, CancellationToken ct)
+    {
+        // The genomes this problem evaluates, by the fully qualified name their models use.
+        var evaluated = new Dictionary<string, INamedTypeSymbol>();
+        foreach (var method in fitnessMethods)
+            if (method.Parameters.Length >= 1 && method.Parameters[0].Type is INamedTypeSymbol genome)
+                evaluated[genome.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)] = genome;
+
+        var methods = new Dictionary<string, string>();
+        var attempted = new HashSet<string>(); // genomes with a [Shape] method, valid or not: GA062 only for the others
+        foreach (var method in shapeMethods)
+        {
+            var methodLocation = LocationInfo.Of(method);
+            int errorsBefore = CountErrors(diagnostics);
+            void Invalid(string reason) => Report(diagnostics, Diagnostics.InvalidShapeMethod, methodLocation, method.Name, reason);
+
+            if (method.IsStatic) Invalid("must be an instance method of the problem");
+            if (method.IsGenericMethod) Invalid("cannot be generic");
+            if (method.Parameters.Length > 0) Invalid("must take no parameters");
+            if (method.ReturnsByRef || method.ReturnsByRefReadonly) Invalid("must not return by reference");
+            var owner = ShapeOwner(method, semanticModel, ct);
+            if (owner is null)
+            {
+                Invalid("must return the generated Shape of a genome with genes sized at run time, e.g. 'MyGenome.Shape'");
+                continue;
+            }
+            string genome = owner.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            attempted.Add(genome);
+            if (!IsSizedGenome(owner))
+                Invalid($"genome '{owner.Name}' has no genes sized at run time (Length = Gene.Runtime), so it has no Shape");
+            else if (!evaluated.ContainsKey(genome))
+                Invalid($"problem '{problem.Name}' has no [Fitness] or [Evaluate] method for genome '{owner.Name}'");
+            else if (methods.ContainsKey(genome))
+                Invalid($"is the second one for genome '{owner.Name}'; only one is allowed");
+            if (CountErrors(diagnostics) == errorsBefore) methods[genome] = method.Name;
+        }
+
+        var shapes = new List<ShapeModel>();
+        foreach (var f in fitness)
+        {
+            if (!evaluated.TryGetValue(f.GenomeType!, out var genome) || !IsSizedGenome(genome)) continue;
+            methods.TryGetValue(f.GenomeType!, out string? name);
+            if (name is null && !attempted.Contains(f.GenomeType!))
+                Report(diagnostics, Diagnostics.MissingShape, location, problem.Name, genome.Name);
+            shapes.Add(new ShapeModel(f.GenomeType!, name));
+        }
+        return shapes;
+    }
+
+    /// <summary>The genome whose <c>Shape</c> a [Shape] method returns, or null when it returns something else.</summary>
+    private static INamedTypeSymbol? ShapeOwner(IMethodSymbol method, SemanticModel semanticModel, CancellationToken ct)
+    {
+        // A genome from a referenced assembly has its Shape class compiled already.
+        if (method.ReturnType is INamedTypeSymbol { TypeKind: not TypeKind.Error, Name: "Shape", ContainingType: { } owner })
+            return HasAttribute(owner, GenomeAttribute) ? owner : null;
+        // The Shape classes this generator writes are not visible to it: bind the qualifier of the declared return type instead.
+        foreach (var reference in method.DeclaringSyntaxReferences)
+        {
+            if (reference.GetSyntax(ct) is not MethodDeclarationSyntax { ReturnType: QualifiedNameSyntax { Right.Identifier.ValueText: "Shape" } returnType })
+                continue;
+            var model = semanticModel.SyntaxTree == returnType.SyntaxTree ? semanticModel : semanticModel.Compilation.GetSemanticModel(returnType.SyntaxTree);
+            if (model.GetSymbolInfo(returnType.Left, ct).Symbol is INamedTypeSymbol genome && HasAttribute(genome, GenomeAttribute))
+                return genome;
+        }
+        return null;
     }
 
     private static readonly SymbolDisplayFormat NullableFormat =

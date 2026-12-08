@@ -15,8 +15,9 @@ internal static partial class Emitter
         $"{instance}.__Span<{n.Nested.Struct!.Type}>({n.ItemsOffset}, {n.Nested.Length})";
 
     /// <summary>Picks a uniform length in [MinLength, MaxLength] and clears the items past it.</summary>
-    private static string RandomLength(VariableLength v, string capacity, string length) =>
-        $"{{ int length = {v.Min} + rng.NextInt({v.Max - v.Min + 1}); {capacity}.Slice(length).Clear(); {length} = length; }}";
+    /// <param name="runtimeMax">MaxLength as an expression, for a gene sized at run time; null for a constant one.</param>
+    private static string RandomLength(VariableLength v, string capacity, string length, string? runtimeMax = null) =>
+        $"{{ int length = {v.Min} + rng.NextInt({(runtimeMax is null ? (v.Max - v.Min + 1).ToString(CultureInfo.InvariantCulture) : (v.Min == 1 ? runtimeMax : v.Min == 0 ? $"{runtimeMax} + 1" : $"{runtimeMax} - {v.Min - 1}"))}); {capacity}.Slice(length).Clear(); {length} = length; }}";
 
     private static void EmitRandomize(CodeWriter w, string name, List<Placed> placed, List<PlacedNested> nested, string? randomMethod = null)
     {
@@ -47,12 +48,12 @@ internal static partial class Emitter
             }
             if (p.Gene.Variable is { } v)
             {
-                w.Line($"// {p.Gene.Name}: length at byte {p.LengthOffset}, uniform in [{v.Min}, {v.Max}]; the items past it stay zero.");
-                w.Line(RandomLength(v, p.CapacityOf("genome"), p.LengthOf("genome")));
+                w.Line($"// {p.Gene.Name}: length at byte {p.LengthOffset}, uniform in [{v.Min}, {p.LengthText}]; the items past it stay zero.");
+                w.Line(RandomLength(v, p.CapacityOf("genome"), p.LengthOf("genome"), p.IsRuntime ? p.MaxOf("genome") : null));
             }
             w.Line(p.Gene.RandomMethod is not null ? $"// {p.Gene.Name}: {p.Where}, every item from {ShortCall(p.Gene.RandomMethod)}."
                 : p.Gene.Kind == GeneKind.Permutation
-                ? $"// {p.Gene.Name}: {p.Where}, random permutation of 0..{p.Gene.Length - 1} (Fisher-Yates)."
+                ? $"// {p.Gene.Name}: {p.Where}, random permutation of 0..{p.LastIndexText} (Fisher-Yates)."
                 : $"// {p.Gene.Name}: {p.Where}, {(p.Gene.Kind == GeneKind.Binary ? "uniform random bits, decoded to" : "uniform in")} {Domain(p)}.");
             w.Line(RandomizeCall(p));
         }
@@ -544,7 +545,7 @@ internal static partial class Emitter
                 MutationCall(p, skipGene ? SkipName(factors, factor) : RateName(factors, factor)),
                 skipGene, factor));
             if (p.Gene.Variable is { MutatesLength: true } v)
-                steps.Add(LengthStep(p.Gene.Name, v, factor, p.Gene.ElementType, p.CapacityOf("genome"), p.LengthOf("genome"), NewItem(p)));
+                steps.Add(LengthStep(p.Gene.Name, v, factor, p.Gene.ElementType, p.CapacityOf("genome"), p.LengthOf("genome"), NewItem(p), p.IsRuntime ? p.MaxOf("genome") : null));
         }
 
         // Nested genomes come last. Each child mutates itself with the skip (scaled by the factor, if any); the child's own
@@ -592,12 +593,13 @@ internal static partial class Emitter
     /// Inserts a random item and deletes one, each with its fixed probability per child (times the gene's rate factor).
     /// <paramref name="fill"/> writes the new item <c>items[at]</c>.
     /// </summary>
-    private static MutationStep LengthStep(string name, VariableLength v, double factor, string itemType, string capacity, string length, string fill)
+    private static MutationStep LengthStep(string name, VariableLength v, double factor, string itemType, string capacity, string length, string fill, string? runtimeMax = null)
     {
+        string max = runtimeMax ?? v.Max.ToString(CultureInfo.InvariantCulture);
         double insert = Math.Min(1, v.Insert * factor), delete = Math.Min(1, v.Delete * factor);
         var call = new StringBuilder($"{{ ref int length = ref {length}; var items = {capacity};");
         if (insert > 0)
-            call.Append($" if (length < {v.Max} && rng.NextDouble() < {Literal(insert, "double")}) {{ int at = global::GA.VariableLengthOperators.Insert<{itemType}>(items, ref length, ref rng); {fill} }}");
+            call.Append($" if (length < {max} && rng.NextDouble() < {Literal(insert, "double")}) {{ int at = global::GA.VariableLengthOperators.Insert<{itemType}>(items, ref length, ref rng); {fill} }}");
         if (delete > 0)
             call.Append($" if (length > {v.Min} && rng.NextDouble() < {Literal(delete, "double")}) global::GA.VariableLengthOperators.Delete<{itemType}>(items, ref length, ref rng);");
         call.Append(" }");
@@ -610,7 +612,7 @@ internal static partial class Emitter
         var g = p.Gene;
         if (g.RandomMethod is not null) return $"items[at] = {g.RandomMethod}(ref rng);";
         if (g.Kind == GeneKind.EnumSpan) return $"items[at] = {MembersField(p)}[rng.NextInt({g.EnumMembers.Length})];";
-        string scalars = $"genome.__Span<{p.Scalar}>({p.Offset} + at * {p.PerItem * g.Storage.Size()}, {p.PerItem})";
+        string scalars = $"genome.__Span<{p.Scalar}>({p.OffsetOf("genome")} + at * {p.PerItem * g.Storage.Size()}, {p.PerItem})";
         string family = g.Kind == GeneKind.Integer ? "IntegerOperators" : "RealOperators";
         return $"global::GA.{family}.RandomUniform<{p.Scalar}>({scalars}, {Bounds(g)}, ref rng);";
     }
@@ -619,7 +621,8 @@ internal static partial class Emitter
     {
         // Sequence mutations happen once per gene with the rate itself: nothing to skip over.
         if (g.Kind == GeneKind.Enum || g.Mutation.Kind == OpKind.CustomMutation || g.IsSequenceMutated || g.ResetsItems) return false;
-        return g.Count >= BernoulliThreshold;
+        // A gene sized at run time may be long; the skip overloads of the operators handle short spans as well.
+        return g.Runtime || g.Count >= BernoulliThreshold;
     }
 
     private static bool UsesGeometricSkip(Placed p) => UsesGeometricSkip(p.Gene);
@@ -636,7 +639,7 @@ internal static partial class Emitter
         if (g.Kind == GeneKind.EnumSpan)
             return $"global::GA.EnumOperators.Reset<{g.ElementType}>({p.ItemsOf("genome")}, {MembersField(p)}, {rateOrSkip}, ref rng);";
         if (g.ResetsItems)
-            return ResetItems(p.ItemsOf("genome"), g.ElementType, g.RandomMethod!, rateOrSkip, g.Count / g.Length);
+            return ResetItems(p.ItemsOf("genome"), g.ElementType, g.RandomMethod!, rateOrSkip, p.PerItem);
         return op.Kind switch
         {
             _ when op.Mix.Length > 0 => MixedSequenceCall(p, rateOrSkip),

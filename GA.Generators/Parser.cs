@@ -33,6 +33,7 @@ internal static partial class Parser
     private const string RandomResetAttribute = "GA.RandomResetMutationAttribute";
     private const string LengthMutationAttribute = "GA.LengthMutationAttribute";
     private const string WorkspaceAttribute = "GA.WorkspaceAttribute";
+    private const string ShapeAttribute = "GA.ShapeAttribute";
     private const string RngType = "GA.Rng";
     private const string GaOptionsType = "GA.GaOptions";
     private const string StructLayoutAttribute = "System.Runtime.InteropServices.StructLayoutAttribute";
@@ -53,7 +54,7 @@ internal static partial class Parser
     private static readonly (string Attribute, string Label)[] GenomeMethodAttributes = [.. ProblemOnlyAttributes, (RandomAttribute, "Random")];
 
     private static readonly (string Attribute, string Label)[] NotOnGenomeAttributes =
-        [.. ProblemOnlyAttributes, (EvaluateAttribute, "Evaluate"), (WorkspaceAttribute, "Workspace")];
+        [.. ProblemOnlyAttributes, (EvaluateAttribute, "Evaluate"), (WorkspaceAttribute, "Workspace"), (ShapeAttribute, "Shape")];
 
     // DefaultParameter only applies while an argument is erroneous: Roslyn fills in omitted optional arguments.
     private static readonly Dictionary<string, (OpKind Kind, bool IsMutation, double DefaultParameter)> Operators = new()
@@ -188,6 +189,9 @@ internal static partial class Parser
                 reserved.Add(SetLengthName(property.Name));
                 reserved.Add(MaxLengthName(property.Name));
             }
+        // A genome with genes sized at run time gets a nested Shape class, a view field holding it, and CreateProblem.
+        if (IsSizedGenome(symbol))
+            reserved.UnionWith(["Shape", "__shape", "CreateProblem"]);
 
         foreach (var member in symbol.GetMembers())
         {
@@ -267,7 +271,8 @@ internal static partial class Parser
         // clashing with a generated one (GA018) makes the generated members, and so the interface, unusable.
         bool implementsInterface = !diagnostics.Any(d => d.Descriptor.Id == Diagnostics.ReservedMemberName.Id);
         return new GenomeModel(ns, containing, symbol.Name, hintName, Fatal: false, implementsInterface,
-            SelfEvaluating: fitnessMethods.Count > 0, hasToString, genes, stubs, fitness, options, diagnostics, nested, randomMethod);
+            SelfEvaluating: fitnessMethods.Count > 0, hasToString, genes, stubs, fitness, options, diagnostics, nested, randomMethod,
+            IsSized: IsSizedGenome(symbol));
     }
 
     /// <summary>
@@ -407,7 +412,8 @@ internal static partial class Parser
             Invalid("a Span cannot hold genomes; declare 'partial GenomeSpan<Child> Name { get; }' with Length");
         else if (isSpan)
         {
-            if (length < 1) Invalid("GenomeSpan<T> genes require Length >= 1");
+            if (length == RuntimeLength) length = 1; // reported as GA061 by the caller
+            else if (length < 1) Invalid("GenomeSpan<T> genes require Length >= 1");
         }
         else if (lengthGiven)
             Invalid("Length is only valid for GenomeSpan<T> genes; a single nested genome has none");
@@ -449,6 +455,11 @@ internal static partial class Parser
             else if (childModel is null || childModel.Fatal || !childModel.ImplementsInterface)
             {
                 Invalid($"'{child.ToDisplayString()}' is not a usable genome (see the diagnostics on it)");
+                childModel = null;
+            }
+            else if (childModel.IsSized)
+            {
+                Invalid($"genome '{child.ToDisplayString()}' has genes sized at run time; such genomes cannot be nested yet");
                 childModel = null;
             }
         }

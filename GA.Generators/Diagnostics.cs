@@ -211,6 +211,18 @@ internal static class Diagnostics
         "GA060", "Operator not supported on a variable-length gene",
         "Operator '{0}' cannot be applied to variable-length gene '{1}': {2}");
 
+    public static readonly DiagnosticDescriptor InvalidRuntimeGene = Error(
+        "GA061", "Invalid runtime-sized gene",
+        "Gene '{0}' cannot be sized at run time: {1}");
+
+    public static readonly DiagnosticDescriptor MissingShape = Error(
+        "GA062", "Missing shape method",
+        "Problem '{0}' evaluates genome '{1}', which has genes sized at run time, but has no [Shape] method: add '[Shape] {1}.Shape Shape() => new(...);'");
+
+    public static readonly DiagnosticDescriptor InvalidShapeMethod = Error(
+        "GA063", "Invalid shape method",
+        "[Shape] method '{0}': {1}");
+
     public static readonly DiagnosticDescriptor InvalidBoolGene = Error(
         "GA048", "Invalid bool gene",
         "Bool gene '{0}': {1}");

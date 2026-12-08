@@ -14,10 +14,14 @@ internal static partial class Emitter
     {
         var parts = new List<string>();
         if (bitCount > 0) parts.Add($"{Plural(bitCount, "bit")} in {Plural(words, "ulong")} at byte 0");
-        foreach (var p in placed.Where(p => !p.InBits).OrderBy(p => p.Offset))
+        foreach (var p in placed.Where(p => !p.InBits && !p.IsRuntime).OrderBy(p => p.Offset))
             parts.Add(p.IsVariable ? $"{p.Gene.Name} at byte {p.Offset} (its length at byte {p.LengthOffset})" : $"{p.Gene.Name} at byte {p.Offset}");
         foreach (var n in nested)
             parts.Add(n.IsVariable ? $"nested {n.Nested.Name} at byte {n.Offset} ({n.Size} bytes, its length first)" : $"nested {n.Nested.Name} at byte {n.Offset} ({n.Size} bytes)");
+        var runtime = placed.Where(p => p.IsRuntime).ToList();
+        if (runtime.Count > 0)
+            return $"{string.Join(", ", parts.DefaultIfEmpty("nothing"))} in bytes [0, {recordSize}); then the genes sized at run time ({string.Join(", ", runtime.Select(p => p.Gene.Name))}), " +
+                   "placed by the Shape, whose RecordSize is the size of the whole record.";
         return parts.Count == 0 ? "Empty record." : $"{string.Join(", ", parts)}; {recordSize} bytes in all (padded to a multiple of 8).";
     }
 
@@ -55,7 +59,7 @@ internal static partial class Emitter
             foreach (var r in nestedRows) w.Line(NestedRow(r));
         }
         w.Line("//");
-        int Scalars(Storage storage) => placed.Where(p => p.Gene.Storage == storage).Sum(p => p.Gene.Count);
+        int Scalars(Storage storage) => placed.Where(p => p.Gene.Storage == storage && !p.IsRuntime).Sum(p => p.Gene.Count);
         // The other integer types are listed only when used.
         string others = string.Concat(new[] { Storage.SByte, Storage.Byte, Storage.Int16, Storage.UInt16, Storage.UInt32, Storage.Int64, Storage.UInt64 }
             .Where(s => Scalars(s) > 0).Select(s => $"{Scalars(s)} {s.Keyword()}, "));
@@ -63,7 +67,15 @@ internal static partial class Emitter
                $"{bitCount} bits ({Plural(words, "ulong word")}) = {heuristic.Units} mutable units.");
         if (nested.Count > 0)
             w.Line($"//   The units above and the recommended options include the nested genomes, each counted once per child.");
-        w.Line($"//   Recommended options: {heuristic.Summary}.");
+        if (model.IsSized)
+        {
+            var runtime = placed.Where(p => p.IsRuntime).ToList();
+            w.Line($"//   Sized at run time: {string.Join(", ", runtime.Select(p => $"{p.Gene.Name} ({p.LengthText} items)"))}. They follow");
+            w.Line($"//   everything else, from byte {placed.FirstOrDefault(p => p.TailOffset is not null)?.TailOffset}, and are not in the totals above; Shape works out");
+            w.Line("//   their offsets, the record size, the mutable units and the recommended options from the lengths.");
+        }
+        else
+            w.Line($"//   Recommended options: {heuristic.Summary}.");
         w.Line(model.Fitness is { } f
             ? $"//   Fitness: {f.MethodName}(), {(f.Minimize ? "minimized" : "maximized")}; GeneticAlgorithm.Create<{model.Name}>() uses it."
             : $"//   Fitness: supplied by [Problem] classes with a [Fitness] method taking {model.Name}.");
@@ -86,9 +98,9 @@ internal static partial class Emitter
         }
         else if (g.Kind == GeneKind.Permutation)
         {
-            lines.Add(("Encoding", $"permutation of 0..{g.Length - 1} stored as ints; every operator keeps each value exactly once"));
+            lines.Add(("Encoding", $"permutation of 0..{p.LastIndexText} stored as ints; every operator keeps each value exactly once"));
             lines.Add(("Initial", "uniformly random permutation (Fisher-Yates)"));
-            lines.Add(("Complexity", $"{g.Length} decision variables, 1 mutable unit"));
+            lines.Add(("Complexity", $"{p.LengthText} decision variables, 1 mutable unit"));
         }
         else
         {
@@ -99,17 +111,17 @@ internal static partial class Emitter
                 lines.Add(("Encoding", $"{g.Count}-bit fixed point{(g.Gray ? ", Gray-coded" : "")}; step ≈ {resolution}"));
             }
             if (g.Kind == GeneKind.Bool) lines.Add(("Encoding", "1 bit per flag"));
-            lines.Add(("Domain", g.Kind == GeneKind.Binary || g.Count == 1 ? Domain(p) : $"{Domain(p)} for every scalar"));
+            lines.Add(("Domain", g.Kind == GeneKind.Binary || g.Count == 1 && !g.Runtime ? Domain(p) : $"{Domain(p)} for every scalar"));
             lines.Add(("Initial", g.RandomMethod is not null ? $"every item from {ShortCall(g.RandomMethod)}" : g.Kind == GeneKind.Binary ? "uniform random bits" : "uniform random in the domain"));
             if (g.IsSequenceMutated)
-                lines.Add(("Complexity", $"{g.Count} decision variables, 1 mutable unit (the gene is mutated as a whole)"));
+                lines.Add(("Complexity", $"{p.CountText} decision variables, 1 mutable unit (the gene is mutated as a whole)"));
         }
         if (g.Variable is { } variable)
         {
-            lines.Insert(2, ("Length", $"variable, {variable.Min} to {variable.Max} items; the current length is an int at byte {p.LengthOffset}"));
-            lines.Insert(3, ("", $"room for {variable.Max} items; those past the length are always zero"));
+            lines.Insert(2, ("Length", $"variable, {variable.Min} to {p.LengthText} items; the current length is an int at byte {p.LengthOffset}"));
+            lines.Insert(3, ("", $"room for {p.LengthText} items; those past the length are always zero"));
             int initial = lines.FindIndex(l => l.Item1 == "Initial");
-            lines[initial] = ("Initial", $"length uniform in [{variable.Min}, {variable.Max}], then {lines[initial].Item2}");
+            lines[initial] = ("Initial", $"length uniform in [{variable.Min}, {p.LengthText}], then {lines[initial].Item2}");
         }
         if (randomMethod is not null) // the genome's [Random] method constructs all genes
             lines[lines.FindIndex(l => l.Item1 == "Initial")] = ("Initial", $"written by the genome's [Random] method {randomMethod}");
@@ -117,7 +129,7 @@ internal static partial class Emitter
         lines.Add(("", g.Kind switch
         {
             _ when g.IsSequenceMutated => $"at most once per gene, with probability = mutation rate (default {defaultRate}); moves whole items",
-            _ when g.ResetsItems => $"each item independently, with probability = mutation rate × {g.Count / g.Length} (default {defaultRate} per scalar)",
+            _ when g.ResetsItems => $"each item independently, with probability = mutation rate × {g.PerItem} (default {defaultRate} per scalar)",
             GeneKind.Enum => $"each enum gene with probability = mutation rate (default {defaultRate})",
             GeneKind.Binary or GeneKind.Bool => "each bit independently, with probability = mutation rate",
             _ => $"each scalar independently, with probability = mutation rate (default {defaultRate})",
@@ -137,8 +149,10 @@ internal static partial class Emitter
 
         w.Line("/// <remarks>");
         w.Line("/// <para>Generated view into the genome's flat storage: reads and writes go straight to the population arrays.</para>");
+        if (g.Runtime)
+            w.Line($"/// <para>Sized at run time: {(g.IsVariable() ? "its MaxLength" : "its length")} is <c>Shape.{p.ShapeLength}</c>, given by the problem's <c>[Shape]</c> method. The gene follows all genes of constant size in the record, so their offsets stay constants.</para>");
         if (g.Variable is { } v)
-            w.Line($"/// <para>Variable length: the span holds {v.Min} to {v.Max} items, and its <c>Length</c> is the current length. Change it with <c>{Parser.SetLengthName(g.Name)}</c>, which clears dropped items; new items start as zero bytes, so write them. Items past the length stay zero, so copies and duplicate checks see equal genes as equal.</para>");
+            w.Line($"/// <para>Variable length: the span holds {v.Min} to {p.LengthText} items, and its <c>Length</c> is the current length. Change it with <c>{Parser.SetLengthName(g.Name)}</c>, which clears dropped items; new items start as zero bytes, so write them. Items past the length stay zero, so copies and duplicate checks see equal genes as equal.</para>");
         w.Line("/// <code>");
         foreach (var (key, value) in lines)
             w.Line($"/// {key.PadRight(10)} {Xml(value)}");
@@ -241,15 +255,15 @@ internal static partial class Emitter
     {
         var g = p.Gene;
         string element = TypeName(g.ElementType);
-        int perItem = p.InBits ? 0 : g.Count / Math.Max(1, g.Length);
+        int perItem = p.InBits ? 0 : g.PerItem;
         string span = g.PropertyType.StartsWith("global::System.ReadOnlySpan<", StringComparison.Ordinal) ? "ReadOnlySpan" : "Span";
         string items = g.ElementIsScalar || p.InBits || g.Kind == GeneKind.EnumSpan ? "" : $" ({perItem} {p.Scalar}s each)";
         return g.Shape switch
         {
-            GeneShape.Span when g.Kind == GeneKind.Permutation => $"{span}<int>, permutation of 0..{g.Length - 1} (D = {g.Length}, U = 1)",
-            GeneShape.Span when g.Variable is { } v => $"{span}<{element}>, {v.Min}..{v.Max} × {element}{items} (variable{(g.IsSequenceMutated ? $", U = {(v.MutatesLength ? 2 : 1)}" : "")})",
-            GeneShape.Span when g.IsSequenceMutated => $"{span}<{element}>, {g.Length} × {element}{items} (U = 1)",
-            GeneShape.Span => $"{span}<{element}>, {g.Length} × {element}{items}",
+            GeneShape.Span when g.Kind == GeneKind.Permutation => $"{span}<int>, permutation of 0..{p.LastIndexText} (D = {p.LengthText}, U = 1)",
+            GeneShape.Span when g.Variable is { } v => $"{span}<{element}>, {v.Min}..{p.LengthText} × {element}{items} (variable{(g.IsSequenceMutated ? $", U = {(v.MutatesLength ? 2 : 1)}" : "")})",
+            GeneShape.Span when g.IsSequenceMutated => $"{span}<{element}>, {p.LengthText} × {element}{items} (U = 1)",
+            GeneShape.Span => $"{span}<{element}>, {p.LengthText} × {element}{items}",
             GeneShape.BitSet => $"BitSet, {Plural(g.Count, "flag")}",
             _ when g.Kind == GeneKind.Bool => "bool (1 bit)",
             GeneShape.Ref => $"ref {element}{items}",
@@ -265,7 +279,7 @@ internal static partial class Emitter
     private static string Domain(Placed p) => p.Gene.Kind is GeneKind.Enum or GeneKind.EnumSpan
         ? "{ " + string.Join(", ", p.Gene.EnumMembers.Select(MemberName)) + " }"
         : p.Gene.Kind == GeneKind.Bool ? "{ false, true }"
-        : p.Gene.Kind == GeneKind.Permutation ? $"permutations of 0..{p.Gene.Length - 1}"
+        : p.Gene.Kind == GeneKind.Permutation ? $"permutations of 0..{p.LastIndexText}"
         : p.Gene.IsInteger ? $"[{Text.Integer(p.Gene.Domain.IntegerMin)}, {Text.Integer(p.Gene.Domain.IntegerMax)}]"
         : $"[{Number(p.Gene.Domain.Min)}, {Number(p.Gene.Domain.Max)}]";
 
@@ -324,7 +338,7 @@ internal static partial class Emitter
         {
             if (p.Gene.Crossover.Kind == OpKind.SinglePoint)
                 return brief ? "cut-and-splice"
-                    : $"cut-and-splice: a prefix of parent A, then a suffix of parent B cut at a point that keeps the length in [{v.Min}, {v.Max}]; items move whole";
+                    : $"cut-and-splice: a prefix of parent A, then a suffix of parent B cut at a point that keeps the length in [{v.Min}, {p.LengthText}]; items move whole";
             var fixedGene = p with { Gene = p.Gene with { Variable = null } };
             return brief ? $"{CrossoverText(fixedGene, brief: true)} over the common prefix"
                 : $"length and the items past the shorter parent from a random parent; over the common prefix {CrossoverText(fixedGene, brief: false)}";

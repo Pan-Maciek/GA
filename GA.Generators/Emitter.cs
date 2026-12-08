@@ -24,34 +24,68 @@ internal static partial class Emitter
 
     /// <summary>A gene together with its byte offset in the record (bit-packed genes: its bit offset in the bit block).</summary>
     /// <param name="LengthOffset">Byte offset of the <c>int</c> length of a variable-length gene; -1 for the others.</param>
-    private sealed record Placed(GeneModel Gene, int Offset, int LengthOffset = -1)
+    /// <param name="TailOffset">
+    /// A gene sized at run time: its offset when it is a constant (the first gene of the record's tail), else null and the
+    /// offset is read from the shape. <see cref="Offset"/> is -1 for such genes.
+    /// </param>
+    private sealed record Placed(GeneModel Gene, int Offset, int LengthOffset = -1, int? TailOffset = null)
     {
         /// <summary>The C# keyword of the scalars the gene is stored as.</summary>
         public string Scalar => Gene.Storage.Keyword();
         /// <summary>A variable-length Span gene: its spans hold the current length, read from the record.</summary>
         public bool IsVariable => Gene.Variable is not null;
+        /// <summary>Sized at run time: its offset and length (or capacity) come from the genome's Shape.</summary>
+        public bool IsRuntime => Gene.Runtime;
         /// <summary>Scalars per item.</summary>
-        public int PerItem => Gene.Count / Math.Max(1, Gene.Length);
+        public int PerItem => Gene.PerItem;
         /// <summary>The current length of a variable-length gene, as a variable.</summary>
         public string LengthOf(string instance) => $"{instance}.__Ref<int>({LengthOffset})";
-        private string Items(string instance, string? items) =>
-            items ?? (IsVariable ? LengthOf(instance) : Gene.Length.ToString(CultureInfo.InvariantCulture));
+
+        /// <summary>The Shape property with the runtime length (or MaxLength) of this gene.</summary>
+        public string ShapeLength => Gene.Name + (IsVariable ? "MaxLength" : "Length");
+        /// <summary>The Shape field with the runtime offset of this gene.</summary>
+        public string ShapeOffset => "__" + Gene.Name + "Offset";
+
+        /// <summary>The byte offset of the gene's first item: a constant unless the gene is sized at run time.</summary>
+        public string OffsetOf(string instance) =>
+            !IsRuntime ? Offset.ToString(CultureInfo.InvariantCulture)
+            : TailOffset is int constant ? constant.ToString(CultureInfo.InvariantCulture)
+            : $"{instance}.__shape.{ShapeOffset}";
+
+        /// <summary>The number of items of a fixed gene, or the capacity (MaxLength) of a variable-length one.</summary>
+        public string FullLengthOf(string instance) =>
+            IsRuntime ? $"{instance}.__shape.{ShapeLength}" : Gene.Length.ToString(CultureInfo.InvariantCulture);
+
+        /// <summary>MaxLength of a variable-length gene.</summary>
+        public string MaxOf(string instance) => IsRuntime ? FullLengthOf(instance) : Gene.Variable!.Max.ToString(CultureInfo.InvariantCulture);
+
+        private string Items(string instance, string? items) => items ?? (IsVariable ? LengthOf(instance) : FullLengthOf(instance));
         /// <summary>All scalars of the gene as one span; of the first <paramref name="items"/> items, when given, or of the live items of a variable-length gene.</summary>
         public string ScalarsOf(string instance, string? items = null)
         {
-            if (items is null && !IsVariable) return $"{instance}.__Span<{Scalar}>({Offset}, {Gene.Count})";
+            if (items is null && !IsVariable && !IsRuntime) return $"{instance}.__Span<{Scalar}>({Offset}, {Gene.Count})";
             string n = Items(instance, items);
-            return $"{instance}.__Span<{Scalar}>({Offset}, {(PerItem == 1 ? n : $"{n} * {PerItem}")})";
+            return $"{instance}.__Span<{Scalar}>({OffsetOf(instance)}, {(PerItem == 1 ? n : $"{n} * {PerItem}")})";
         }
         /// <summary>The gene's items as a span of its item type (whole structs for struct items); the live ones of a variable-length gene.</summary>
-        public string ItemsOf(string instance, string? items = null) => $"{instance}.__Span<{Gene.ElementType}>({Offset}, {Items(instance, items)})";
+        public string ItemsOf(string instance, string? items = null) => $"{instance}.__Span<{Gene.ElementType}>({OffsetOf(instance)}, {Items(instance, items)})";
         /// <summary>All the room of a variable-length gene: <c>MaxLength</c> items.</summary>
-        public string CapacityOf(string instance) => $"{instance}.__Span<{Gene.ElementType}>({Offset}, {Gene.Length})";
+        public string CapacityOf(string instance) => $"{instance}.__Span<{Gene.ElementType}>({OffsetOf(instance)}, {FullLengthOf(instance)})";
         /// <summary>Bit-packed (binary and enum genes): shares the bit block.</summary>
         public bool InBits => Gene.Storage == Storage.Bits;
+
+        /// <summary>For docs: the number of items (or MaxLength), as a number or the Shape property that holds it.</summary>
+        public string LengthText => IsRuntime ? ShapeLength : (Gene.Variable?.Max ?? Gene.Length).ToString(CultureInfo.InvariantCulture);
+        /// <summary>For docs: the last value of a permutation.</summary>
+        public string LastIndexText => IsRuntime ? ShapeLength + " - 1" : (Gene.Length - 1).ToString(CultureInfo.InvariantCulture);
+        /// <summary>For docs: the scalars of the gene (of its MaxLength items when variable).</summary>
+        public string CountText => IsRuntime ? (PerItem == 1 ? ShapeLength : $"{PerItem} × {ShapeLength}") : Gene.Count.ToString(CultureInfo.InvariantCulture);
+
         /// <summary>Where the gene is: a bit range of the bit block or a byte range of the record.</summary>
         public string Where => InBits
             ? $"bits [{Offset}, {Offset + Gene.Count})"
+            : IsRuntime
+            ? $"bytes [{(TailOffset is int t ? t.ToString(CultureInfo.InvariantCulture) : "Shape offset")}, + {LengthText} × {PerItem * Gene.Storage.Size()})"
             : $"bytes [{Offset}, {Offset + (long)Gene.Count * Gene.Storage.Size()})";
     }
 
@@ -80,13 +114,16 @@ internal static partial class Emitter
         // ---- layout: one block per gene, see Layout.cs -------------------------------------
         var offsets = Place(model.Genes, out int words, out long ownBytes, out var lengthOffsets);
         int ownSize = (int)ownBytes;
-        var placed = model.Genes.Select((gene, i) => new Placed(gene, offsets[i], lengthOffsets[i])).ToList();
-        int bitCount = placed.Where(p => p.InBits).Sum(p => p.Gene.Count);
-        var heuristic = OptionsHeuristic.Compute(model.Genes, model.Nested);
         // Nested genomes follow the own genes, one contiguous block each, in declaration order.
         var nestedOffsets = NestedOffsets(ownSize, model.Nested);
         var nested = model.Nested.Select((n, i) => new PlacedNested(n, nestedOffsets[i])).ToList();
+        // Of a genome with genes sized at run time: the size of everything else, where the runtime genes begin.
         int recordSize = ownSize + (int)model.Nested.Sum(BlockSize);
+        bool sized = model.IsSized;
+        var tail = RuntimeTail(model.Genes);
+        var placed = model.Genes.Select((gene, i) => new Placed(gene, offsets[i], lengthOffsets[i], tail.Length > 0 && tail[0] == i ? recordSize : null)).ToList();
+        int bitCount = placed.Where(p => p.InBits).Sum(p => p.Gene.Count);
+        var heuristic = OptionsHeuristic.Compute(model.Genes, model.Nested);
         // Mutable units: what the mutation rate applies to (an enum gene is one unit, whatever its bit count).
         int geneCount = heuristic.Units;
 
@@ -106,12 +143,32 @@ internal static partial class Emitter
 
         // ---- storage ----------------------------------------------------------------------
         // The record layout lives only in Layout.cs: the bit block, one block per gene, then the nested genomes.
-        w.Block($$"""
-            // This individual's record in the population buffer: every gene lives at a fixed byte offset from here.
-            private readonly ref byte __data;
+        if (sized)
+        {
+            w.Block($$"""
+                // This individual's record in the population buffer: every gene lives at a fixed byte offset from here,
+                // except the genes sized at run time, which follow all others at offsets the shape works out.
+                private readonly ref byte __data;
 
-            private {{model.Name}}(ref byte data) => this.__data = ref data;
-            """);
+                // The lengths and offsets of the genes sized at run time; one object for the whole population.
+                private readonly Shape __shape;
+
+                private {{model.Name}}(ref byte data, Shape shape)
+                {
+                    this.__data = ref data;
+                    this.__shape = shape;
+                }
+                """);
+        }
+        else
+        {
+            w.Block($$"""
+                // This individual's record in the population buffer: every gene lives at a fixed byte offset from here.
+                private readonly ref byte __data;
+
+                private {{model.Name}}(ref byte data) => this.__data = ref data;
+                """);
+        }
         if (bitCount > 0)
         {
             w.Block($$"""
@@ -127,9 +184,9 @@ internal static partial class Emitter
         foreach (var p in placed)
         {
             w.Line();
-            EmitGeneDocs(w, p, heuristic.RateText, model.RandomMethod);
+            EmitGeneDocs(w, p, sized ? "1 / U" : heuristic.RateText, model.RandomMethod);
             EmitAccessor(w, p);
-            if (p.IsVariable && complete) EmitLengthMembers(w, p.Gene.Name, p.Gene.Variable!, p.Gene.ElementType, p.CapacityOf("this"), p.LengthOf("this"));
+            if (p.IsVariable && complete) EmitLengthMembers(w, p.Gene.Name, p.Gene.Variable!, p.Gene.ElementType, p.CapacityOf("this"), p.LengthOf("this"), p.IsRuntime ? p.MaxOf("this") : null);
         }
         foreach (var n in nested)
         {
@@ -157,7 +214,11 @@ internal static partial class Emitter
             w.Line($"/// <remarks>{RecordSummary(placed, bitCount, words, nested, recordSize)}</remarks>");
             var structGenes = placed.Where(p => !p.Gene.ElementIsScalar && !p.InBits)
                 .GroupBy(p => p.Gene.ElementType).Select(g => g.First()).ToList();
-            if (structGenes.Count == 0 && nested.Count == 0)
+            if (sized)
+            {
+                w.Line($"public static int RecordSize => throw new global::System.InvalidOperationException(\"{model.Name} has genes sized at run time: its record size is {model.Name}.Shape.RecordSize.\");");
+            }
+            else if (structGenes.Count == 0 && nested.Count == 0)
             {
                 w.Line($"public static int RecordSize => {recordSize};");
             }
@@ -170,26 +231,7 @@ internal static partial class Emitter
                 w.Line(AggressiveInlining);
                 w.Line("get");
                 w.Open();
-                if (structGenes.Count > 0)
-                    w.Line("// Gene items are reinterpreted as runs of scalars: their size must be exactly that of their fields.");
-                foreach (var p in structGenes)
-                {
-                    int perItem = p.Gene.Count / Math.Max(1, p.Gene.Length);
-                    w.Line($"if (global::System.Runtime.CompilerServices.Unsafe.SizeOf<{p.Gene.ElementType}>() != {perItem} * sizeof({p.Scalar}))");
-                    w.Line($"    throw new global::System.InvalidOperationException(\"{TypeName(p.Gene.ElementType)} must be {perItem} contiguous {p.Scalar} values to be used as a gene item; it has a non-default struct layout.\");");
-                }
-                foreach (var n in nested.Where(n => n.Nested.Struct is not null))
-                {
-                    w.Line($"if ({Unsafe}.SizeOf<{n.Nested.Struct!.Type}>() != {n.Nested.ChildRecordSize})");
-                    w.Line($"    throw new global::System.InvalidOperationException(\"{TypeName(n.Nested.Struct.Type)} must be {n.Nested.ChildRecordSize} bytes with its fields in declaration order to be used as a gene item.\");");
-                }
-                if (nested.Any(n => n.Nested.Struct is null))
-                    w.Line("// Nested blocks sit at offsets baked in from each child's size; asking the child also runs its own layout checks.");
-                foreach (var childType in nested.Select(n => n.Nested).Where(n => n.Struct is null).GroupBy(n => n.ChildType).Select(g => g.First()))
-                {
-                    w.Line($"if ({childType.ChildType}.RecordSize != {childType.ChildRecordSize})");
-                    w.Line($"    throw new global::System.InvalidOperationException(\"{TypeName(childType.ChildType)} changed size: it must be {childType.ChildRecordSize} bytes.\");");
-                }
+                EmitLayoutChecks(w, structGenes, nested);
                 w.Line($"return {recordSize};");
                 w.Close();
                 w.Close();
@@ -204,31 +246,45 @@ internal static partial class Emitter
             w.Line($"/// <summary>{units}.</summary>");
             if (nested.Count > 0)
                 w.Line("/// <remarks>Includes the units of every nested genome, once per child.</remarks>");
-            w.Line($"public static int GeneCount => {geneCount};");
+            w.Line(sized
+                ? $"public static int GeneCount => throw new global::System.InvalidOperationException(\"{model.Name} has genes sized at run time: its gene count is {model.Name}.Shape.GeneCount.\");"
+                : $"public static int GeneCount => {geneCount};");
             EmitLayoutHash(w, model.Name, placed, nested);
 
-            EmitRecommendedOptions(w, heuristic, nested);
+            if (sized)
+            {
+                EmitSizedMembers(w, model.Name, nested.Count > 0);
+                EmitShape(w, model, placed, nested, recordSize, heuristic);
+            }
+            else
+            {
+                EmitRecommendedOptions(w, heuristic, nested);
 
-            w.Block($$"""
+                w.Block($$"""
 
-                /// <summary>Creates a view over one individual's record in the population buffer. Nothing is copied.</summary>
-                {{Never}}
-                public static {{model.Name}} Create(ref byte record) => new {{model.Name}}(ref record);
+                    /// <summary>Creates a view over one individual's record in the population buffer. Nothing is copied.</summary>
+                    {{Never}}
+                    public static {{model.Name}} Create(ref byte record) => new {{model.Name}}(ref record);
 
-                /// <summary>Copies every gene to <paramref name="destination"/>{{(nested.Count > 0 ? ", including those of nested genomes" : "")}}.</summary>
-                public readonly void CopyTo({{model.Name}} destination)
-                    => {{MemoryMarshal}}.CreateReadOnlySpan(ref this.__data, RecordSize).CopyTo({{MemoryMarshal}}.CreateSpan(ref destination.__data, RecordSize));
+                    /// <summary>Copies every gene to <paramref name="destination"/>{{(nested.Count > 0 ? ", including those of nested genomes" : "")}}.</summary>
+                    public readonly void CopyTo({{model.Name}} destination)
+                        => {{MemoryMarshal}}.CreateReadOnlySpan(ref this.__data, RecordSize).CopyTo({{MemoryMarshal}}.CreateSpan(ref destination.__data, RecordSize));
 
-                static void global::GA.IGenome<{{model.Name}}>.Copy({{model.Name}} source, {{model.Name}} destination) => source.CopyTo(destination);
-                """);
+                    static void global::GA.IGenome<{{model.Name}}>.Copy({{model.Name}} source, {{model.Name}} destination) => source.CopyTo(destination);
+                    """);
+            }
 
             EmitRandomize(w, model.Name, placed, nested, model.RandomMethod);
             EmitMutate(w, model.Name, placed, nested);
             EmitCrossover(w, model.Name, placed, nested);
 
-            if (model.Fitness is { } fitness)
+            if (model.Fitness is { } fitness && sized)
             {
-                string signature = $"{fitness.MethodName}()";
+                EmitSizedDefaultProblem(w, model, fitness);
+            }
+            else if (model.Fitness is { } fitness2)
+            {
+                string signature = $"{fitness2.MethodName}()";
                 w.Block($$"""
 
                     /// <summary>Problem that scores this genome with its own <c>{{signature}}</c> method.</summary>
@@ -242,7 +298,7 @@ internal static partial class Emitter
                 w.Line("public static readonly DefaultProblemImpl Instance = new();");
                 w.Line();
                 var (expr, doc) = OptionsCall(model.Options, model.Name, receiver: model.Name);
-                EmitProblemMembers(w, model.Name, fitness, receiver: null, signature, expr, doc);
+                EmitProblemMembers(w, model.Name, fitness2, receiver: null, signature, expr, doc);
                 w.Close();
             }
             else if (model.SelfEvaluating)
@@ -264,6 +320,33 @@ internal static partial class Emitter
         return w.ToString();
     }
 
+    /// <summary>
+    /// Throws when a struct item or nested genome does not have the size its offsets were baked in with. Source structs with a
+    /// non-default layout are rejected (GA029), but the layout of structs from referenced assemblies is not visible to the generator.
+    /// </summary>
+    private static void EmitLayoutChecks(CodeWriter w, List<Placed> structGenes, List<PlacedNested> nested)
+    {
+        if (structGenes.Count > 0)
+            w.Line("// Gene items are reinterpreted as runs of scalars: their size must be exactly that of their fields.");
+        foreach (var p in structGenes)
+        {
+            w.Line($"if (global::System.Runtime.CompilerServices.Unsafe.SizeOf<{p.Gene.ElementType}>() != {p.PerItem} * sizeof({p.Scalar}))");
+            w.Line($"    throw new global::System.InvalidOperationException(\"{TypeName(p.Gene.ElementType)} must be {p.PerItem} contiguous {p.Scalar} values to be used as a gene item; it has a non-default struct layout.\");");
+        }
+        foreach (var n in nested.Where(n => n.Nested.Struct is not null))
+        {
+            w.Line($"if ({Unsafe}.SizeOf<{n.Nested.Struct!.Type}>() != {n.Nested.ChildRecordSize})");
+            w.Line($"    throw new global::System.InvalidOperationException(\"{TypeName(n.Nested.Struct.Type)} must be {n.Nested.ChildRecordSize} bytes with its fields in declaration order to be used as a gene item.\");");
+        }
+        if (nested.Any(n => n.Nested.Struct is null))
+            w.Line("// Nested blocks sit at offsets baked in from each child's size; asking the child also runs its own layout checks.");
+        foreach (var childType in nested.Select(n => n.Nested).Where(n => n.Struct is null).GroupBy(n => n.ChildType).Select(g => g.First()))
+        {
+            w.Line($"if ({childType.ChildType}.RecordSize != {childType.ChildRecordSize})");
+            w.Line($"    throw new global::System.InvalidOperationException(\"{TypeName(childType.ChildType)} changed size: it must be {childType.ChildRecordSize} bytes.\");");
+        }
+    }
+
     private static void EmitReferenceHelpers(CodeWriter w)
     {
         w.Block($$"""
@@ -280,8 +363,32 @@ internal static partial class Emitter
     }
 
     /// <summary><c>Set{Name}Length</c> and <c>{Name}MaxLength</c> of a variable-length gene.</summary>
-    private static void EmitLengthMembers(CodeWriter w, string name, VariableLength v, string itemType, string capacity, string length)
+    /// <param name="runtimeMax">The MaxLength of a gene sized at run time, as an expression; null for a constant one.</param>
+    private static void EmitLengthMembers(CodeWriter w, string name, VariableLength v, string itemType, string capacity, string length, string? runtimeMax = null)
     {
+        if (runtimeMax is not null)
+        {
+            w.Block($$"""
+
+                /// <summary>Sets the number of items of <see cref="{{name}}"/>, between {{v.Min}} and <see cref="{{Parser.MaxLengthName(name)}}"/>.</summary>
+                /// <remarks>
+                /// Items that a shorter length drops are cleared. A longer length adds items that are all zero bytes, which may lie
+                /// outside the domain: write them.
+                /// </remarks>
+                /// <exception cref="global::System.ArgumentOutOfRangeException"><paramref name="length"/> is outside [{{v.Min}}, {{Parser.MaxLengthName(name)}}].</exception>
+                public readonly void {{Parser.SetLengthName(name)}}(int length)
+                {
+                    int max = {{runtimeMax}};
+                    if (length < {{v.Min}} || length > max)
+                        throw new global::System.ArgumentOutOfRangeException(nameof(length), length, $"{{name}} holds between {{v.Min}} and {max} items.");
+                    global::GA.VariableLengthOperators.SetLength<{{itemType}}>({{capacity}}, ref {{length}}, length);
+                }
+
+                /// <summary>The most items <see cref="{{name}}"/> can hold: its <c>MaxLength</c>, from the shape.</summary>
+                public readonly int {{Parser.MaxLengthName(name)}} => {{runtimeMax}};
+                """);
+            return;
+        }
         w.Block($$"""
 
             /// <summary>Sets the number of items of <see cref="{{name}}"/>, between {{v.Min}} and {{v.Max}}.</summary>
@@ -367,6 +474,7 @@ internal static partial class Emitter
             g.Domain.IntegerMin.ToString(CultureInfo.InvariantCulture), g.Domain.IntegerMax.ToString(CultureInfo.InvariantCulture),
             g.Gray, string.Join(",", g.EnumMembers)))
             .Append(g.Kind == GeneKind.Binary && g.IsInteger ? "|runs" : "") // how BitCodec maps codes to integers; change it with the mapping
+            .Append(g.Runtime ? "|runtime" : "") // the lengths are added by the Shape
             .Append('\n');
     }
 

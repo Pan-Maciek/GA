@@ -51,15 +51,21 @@ internal static partial class Emitter
             string signature = $"{f.MethodName}({ShortName(f.GenomeType!)})";
             var options = model.Options.FirstOrDefault(o => o.GenomeType == f.GenomeType)
                 ?? model.Options.FirstOrDefault(o => o.GenomeType is null);
-            var (expr, doc) = OptionsCall(options, f.GenomeType!, receiver: "this");
-            EmitProblemMembers(w, f.GenomeType!, f, receiver: "this", signature, expr, doc, explicitInterface: true);
-            EmitConstraintMembers(w, f.GenomeType!, f, model.Constraints.Where(c => c.GenomeType == f.GenomeType).ToList());
+            var shape = model.Shapes.FirstOrDefault(x => x.GenomeType == f.GenomeType);
+            bool sized = shape is not null;
+            string? shapeDefaults = shape is null ? null
+                : shape.MethodName is { } method ? $"this.{method}().RecommendedOptions"
+                : $"((global::GA.IProblem<{f.GenomeType}>)this).CreateShape()!.RecommendedOptions";
+            var (expr, doc) = OptionsCall(options, f.GenomeType!, receiver: "this", shapeDefaults);
+            EmitProblemMembers(w, f.GenomeType!, f, receiver: "this", signature, expr, doc, explicitInterface: true, sized);
+            if (shape is not null) EmitCreateShape(w, f.GenomeType!, shape.MethodName);
+            EmitConstraintMembers(w, f.GenomeType!, f, model.Constraints.Where(c => c.GenomeType == f.GenomeType).ToList(), sized);
             if (model.Repairs.FirstOrDefault(r => r.GenomeType == f.GenomeType) is { } repair)
-                EmitRepair(w, f.GenomeType!, repair);
+                EmitRepair(w, f.GenomeType!, repair, sized);
             if (model.Initializers.FirstOrDefault(r => r.GenomeType == f.GenomeType) is { } initialize)
-                EmitInitialize(w, f.GenomeType!, initialize);
+                EmitInitialize(w, f.GenomeType!, initialize, sized);
             if (model.Randomizers.FirstOrDefault(r => r.GenomeType == f.GenomeType) is { } randomize)
-                EmitRepair(w, f.GenomeType!, randomize, "Randomize", "of the initial population, instead of the genome's own Randomize");
+                EmitRepair(w, f.GenomeType!, randomize, sized, "Randomize", "of the initial population, instead of the genome's own Randomize");
         }
         foreach (var workspace in model.Workspaces) EmitWorkspace(w, workspace);
         if (model.Constraints.Length > 0 || model.Fitness.Any(f => f.ConstraintMembers.Length > 0))
@@ -80,7 +86,7 @@ internal static partial class Emitter
     /// <summary>Emits Goal and the batched Evaluate loop of an <c>IProblem&lt;TGenome&gt;</c> implementation.</summary>
     private static void EmitProblemMembers(
         CodeWriter w, string genomeType, FitnessModel f, string? receiver, string signature,
-        string optionsExpression, string optionsDoc, bool explicitInterface = false)
+        string optionsExpression, string optionsDoc, bool explicitInterface = false, bool sized = false)
     {
         string iface = $"global::GA.IProblem<{genomeType}>";
         string goalName = explicitInterface ? $"{iface}.Goal" : "Goal";
@@ -108,7 +114,7 @@ internal static partial class Emitter
             {{modifier}}void {{evaluateName}}(global::GA.PopulationStorage population, global::System.Span<double> scores, int start, int end)
             """);
         w.Open();
-        OpenLoop(w, genomeType, f.Extra.Workspaces);
+        OpenLoop(w, genomeType, f.Extra.Workspaces, sized);
         w.Line("// The genome is a view over the population storage: nothing is copied.");
         EmitScore(w, f, receiver);
         w.Close();
@@ -116,14 +122,36 @@ internal static partial class Emitter
     }
 
     /// <summary>Emits the loop over a chunk; the thread's workspaces are looked up once, before it.</summary>
-    private static void OpenLoop(CodeWriter w, string genomeType, IEnumerable<string> workspaces)
+    /// <param name="sized">The genome has genes sized at run time: the stride and the shape of the views come from the population.</param>
+    private static void OpenLoop(CodeWriter w, string genomeType, IEnumerable<string> workspaces, bool sized)
     {
         foreach (string workspace in workspaces.Distinct())
             w.Line($"var {WorkspaceModel.Local(workspace)} = this.{WorkspaceModel.Property(workspace)};");
         w.Line($"ref byte __record = ref population.RecordRange<{genomeType}>(start, end);");
-        w.Line($"for (int i = start; i < end; i++, __record = ref {Unsafe}.Add(ref __record, {genomeType}.RecordSize))");
+        if (sized)
+        {
+            w.Line("// The records are laid out by the population's shape, which every view carries.");
+            w.Line("var __shape = population.Shape;");
+            w.Line("int __stride = population.RecordSize;");
+        }
+        w.Line($"for (int i = start; i < end; i++, __record = ref {Unsafe}.Add(ref __record, {(sized ? "__stride" : $"{genomeType}.RecordSize")}))");
         w.Open();
-        w.Line($"var genome = {genomeType}.Create(ref __record);");
+        w.Line(sized ? $"var genome = {genomeType}.Create(ref __record, __shape);" : $"var genome = {genomeType}.Create(ref __record);");
+    }
+
+    /// <summary>CreateShape of a genome with genes sized at run time: calls the [Shape] method, or throws when there is none (GA062).</summary>
+    private static void EmitCreateShape(CodeWriter w, string genomeType, string? method)
+    {
+        string genome = ShortName(genomeType);
+        w.Line();
+        if (method is null)
+        {
+            w.Line("/// <remarks>The problem has no valid <c>[Shape]</c> method for this genome (see the GA diagnostics); this throws.</remarks>");
+            w.Line($"global::GA.GenomeShape? global::GA.IProblem<{genomeType}>.CreateShape() => throw new global::System.InvalidOperationException(\"{genome} has genes sized at run time, but the problem has no [Shape] method for it.\");");
+            return;
+        }
+        w.Line($"/// <summary>The lengths of the genes of <c>{Xml(genome)}</c> that are sized at run time, from <c>[Shape]</c> <c>{method}()</c>.</summary>");
+        w.Line($"global::GA.GenomeShape? global::GA.IProblem<{genomeType}>.CreateShape() => this.{method}();");
     }
 
     /// <summary>Calls the [Fitness] or [Evaluate] method (whose <c>result</c> stays in scope) and stores the canonical score.</summary>
@@ -159,7 +187,7 @@ internal static partial class Emitter
 
     /// <summary>HasConstraints and the batched EvaluateConstraints loop, summing every [Constraint] method of the genome.</summary>
     /// <remarks>With an [Evaluate] method that has constraints, also the loop that gets scores and violations from one call.</remarks>
-    private static void EmitConstraintMembers(CodeWriter w, string genomeType, FitnessModel f, List<ConstraintModel> constraints)
+    private static void EmitConstraintMembers(CodeWriter w, string genomeType, FitnessModel f, List<ConstraintModel> constraints, bool sized)
     {
         if (constraints.Count == 0 && f.ConstraintMembers.Length == 0) return;
         string iface = $"global::GA.IProblem<{genomeType}>";
@@ -180,7 +208,7 @@ internal static partial class Emitter
             void {{iface}}.EvaluateConstraints(global::GA.PopulationStorage population, global::System.Span<double> violations, int start, int end)
             """);
         w.Open();
-        OpenLoop(w, genomeType, workspaces);
+        OpenLoop(w, genomeType, workspaces, sized);
         if (f.ConstraintMembers.Length > 0) w.Line($"var result = this.{f.MethodName}({f.ArgumentPrefix}genome{f.Extra.Text});");
         EmitViolation();
         w.Close();
@@ -193,7 +221,7 @@ internal static partial class Emitter
             void {{iface}}.Evaluate(global::GA.PopulationStorage population, global::System.Span<double> scores, global::System.Span<double> violations, int start, int end)
             """);
         w.Open();
-        OpenLoop(w, genomeType, workspaces);
+        OpenLoop(w, genomeType, workspaces, sized);
         EmitScore(w, f, "this");
         EmitViolation();
         w.Close();
@@ -210,7 +238,7 @@ internal static partial class Emitter
         }
     }
 
-    private static void EmitRepair(CodeWriter w, string genomeType, RepairModel r, string member = "Repair", string when = "before they are evaluated")
+    private static void EmitRepair(CodeWriter w, string genomeType, RepairModel r, bool sized, string member = "Repair", string when = "before they are evaluated")
     {
         string iface = $"global::GA.IProblem<{genomeType}>";
         w.Block($$"""
@@ -219,7 +247,7 @@ internal static partial class Emitter
             void {{iface}}.{{member}}(global::GA.PopulationStorage population, int start, int end, ulong seed, ulong stream)
             """);
         w.Open();
-        OpenLoop(w, genomeType, r.Extra.Workspaces);
+        OpenLoop(w, genomeType, r.Extra.Workspaces, sized);
         if (r.Extra.TakesRng)
         {
             w.Block("""
@@ -232,7 +260,7 @@ internal static partial class Emitter
         w.Close();
     }
 
-    private static void EmitInitialize(CodeWriter w, string genomeType, InitializeModel r)
+    private static void EmitInitialize(CodeWriter w, string genomeType, InitializeModel r, bool sized)
     {
         string iface = $"global::GA.IProblem<{genomeType}>";
         w.Block($$"""
@@ -241,10 +269,7 @@ internal static partial class Emitter
             void {{iface}}.Initialize(global::GA.PopulationStorage population, int start, int end, ulong seed, ulong stream)
             """);
         w.Open();
-        w.Line($"ref byte __record = ref population.RecordRange<{genomeType}>(start, end);");
-        w.Line($"for (int i = start; i < end; i++, __record = ref {Unsafe}.Add(ref __record, {genomeType}.RecordSize))");
-        w.Open();
-        w.Line($"var genome = {genomeType}.Create(ref __record);");
+        OpenLoop(w, genomeType, [], sized);
         if (r.TakesRng) w.Line("var rng = new global::GA.Rng(seed, stream, (ulong)i);");
         w.Line($"this.{r.MethodName}({r.ArgumentPrefix}genome{(r.TakesIndex ? ", i" : "")}{(r.TakesRng ? ", ref rng" : "")});");
         w.Close();
@@ -252,10 +277,11 @@ internal static partial class Emitter
     }
 
     /// <summary>Expression and remarks for <c>CreateOptions()</c>, given the [Options] method that applies (if any).</summary>
-    private static (string Expression, string Doc) OptionsCall(OptionsModel? options, string genomeType, string receiver)
+    /// <param name="shapeDefaults">For a genome with genes sized at run time: the expression of its shape's recommended options.</param>
+    private static (string Expression, string Doc) OptionsCall(OptionsModel? options, string genomeType, string receiver, string? shapeDefaults = null)
     {
-        string defaults = $"{genomeType}.RecommendedOptions";
-        string genome = ShortName(genomeType);
+        string defaults = shapeDefaults ?? $"{genomeType}.RecommendedOptions";
+        string genome = ShortName(genomeType) + (shapeDefaults is null ? "" : ".Shape");
         if (options is null)
             return (defaults,
                 $"No <c>[Options]</c> method, so this is <c>{Xml(genome)}.RecommendedOptions</c>, derived from the genome's complexity. " +

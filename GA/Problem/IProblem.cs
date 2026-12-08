@@ -18,7 +18,14 @@ public interface IProblem<TGenome>
     /// GA parameters used when none are passed to the engine. Generated problems route this through
     /// their <see cref="OptionsAttribute"/> method; by default it is the genome's recommendation.
     /// </summary>
-    GaOptions CreateOptions() => TGenome.RecommendedOptions;
+    GaOptions CreateOptions() => CreateShape() is { } shape ? shape.RecommendedOptions : TGenome.RecommendedOptions;
+
+    /// <summary>
+    /// The sizes of a genome with genes sized at run time (<c>[Gene(Length = Gene.Runtime)]</c>): the engine calls it once and
+    /// lays out the population by it. Generated problems call their <see cref="ShapeAttribute"/> method; null for genomes
+    /// without such genes.
+    /// </summary>
+    GenomeShape? CreateShape() => null;
 
     /// <summary>
     /// Writes canonical scores (higher is better, NaN mapped to -∞) of individuals

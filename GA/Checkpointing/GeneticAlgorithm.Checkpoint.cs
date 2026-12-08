@@ -30,8 +30,8 @@ public partial class GeneticAlgorithm<TGenome>
         byte[] header = new CheckpointInfo
         {
             GenomeType = typeof(TGenome).FullName ?? typeof(TGenome).Name,
-            LayoutHash = TGenome.LayoutHash,
-            RecordSize = TGenome.RecordSize,
+            LayoutHash = LayoutHash,
+            RecordSize = _current.RecordSize,
             PopulationSize = PopulationSize,
             Goal = _problem.Goal,
             HasConstraints = _constrained,
@@ -67,8 +67,10 @@ public partial class GeneticAlgorithm<TGenome>
 
     private void CheckCompatible(CheckpointInfo info)
     {
-        if (info.RecordSize != TGenome.RecordSize || info.LayoutHash != TGenome.LayoutHash)
-            throw new InvalidDataException($"The checkpoint was saved for {info.GenomeType} with other genes than {typeof(TGenome).FullName} has now (names, types, order or domains differ).");
+        if (info.RecordSize != (_shape?.RecordSize ?? TGenome.RecordSize) || info.LayoutHash != LayoutHash)
+            throw new InvalidDataException(_shape is null
+                ? $"The checkpoint was saved for {info.GenomeType} with other genes than {typeof(TGenome).FullName} has now (names, types, order or domains differ)."
+                : $"The checkpoint was saved for {info.GenomeType} with other genes or lengths than {typeof(TGenome).FullName} has now with this shape (names, types, order, domains or runtime lengths differ).");
         if (info.Goal != _problem.Goal)
             throw new InvalidDataException($"The checkpoint was saved with Goal.{info.Goal}, but the problem has Goal.{_problem.Goal}.");
         if (info.HasConstraints != _constrained)
@@ -78,6 +80,9 @@ public partial class GeneticAlgorithm<TGenome>
         if (info.Generation < 0 || info.BestGeneration < 0 || info.BestGeneration > info.Generation || !(info.MutationRate >= 0 && info.MutationRate <= 1))
             throw new InvalidDataException("The checkpoint is damaged.");
     }
+
+    /// <summary>The layout hash of the genome, with the runtime lengths of the shape if it has one.</summary>
+    private ulong LayoutHash => _shape?.LayoutHash ?? TGenome.LayoutHash;
 
     private void Restore(CheckpointReader checkpoint)
     {

@@ -102,6 +102,40 @@ Run("Car with an engine and four wheels (minimize distance from the target; opti
     Console.WriteLine($"  {car.ToString()}");
 });
 
+// Gene.Runtime: one tour genome, sized per problem by its [Shape] method; both sizes could run side by side.
+foreach (int cities in new[] { 20, 50 })
+{
+    Run($"Travelling salesman, {cities} cities sized at run time (minimize tour length)", () =>
+    {
+        var problem = new CircleTspProblem(cities, seed: 7);
+        var ga = new GeneticAlgorithm<AnyTour>(problem, o => o with { Seed = 9 });
+        Describe(ga.Options);
+        ga.Run(stop: g => g.BestFitness <= problem.Optimum * 1.0001, cts.Token);
+        Console.WriteLine($"  tour length = {ga.BestFitness:F4} (optimum {problem.Optimum:F4}) after {ga.Generation} generations, " +
+                          $"record {ga.Shape!.RecordSize} bytes");
+    });
+}
+
+// A self-evaluating genome takes its shape in GeneticAlgorithm.Create.
+Run("Rastrigin, 10 dimensions chosen at run time (minimize)", () =>
+{
+    var ga = GeneticAlgorithm.Create<AnyRastrigin>(new AnyRastrigin.Shape(xLength: 10), o => o with { Seed = 10 });
+    Describe(ga.Options);
+    ga.Run(stop: g => g.BestFitness < 1e-3, cts.Token);
+    Console.WriteLine($"  best value = {ga.BestFitness:F5} after {ga.Generation} generations");
+});
+
+// MaxLength = Gene.Runtime: a variable-length gene whose longest length depends on the input.
+Run("Change for €12.89 in euro coins (minimize coins; optimum is 12)", () =>
+{
+    var problem = new ChangeProblem(1289);
+    var ga = new GeneticAlgorithm<Change>(problem, o => o with { Seed = 11 });
+    Describe(ga.Options);
+    ga.Run(stop: g => g.BestFitness <= problem.Optimum, cts.Token);
+    Console.WriteLine($"  coins = {ga.BestFitness} (optimum {problem.Optimum}) after {ga.Generation} generations");
+    Console.WriteLine($"  {ChangeProblem.Describe(ga.Best)} cents");
+});
+
 Console.CancelKeyPress -= onCancel; // the stress test has no token: let Ctrl+C end the process
 if (cts.IsCancellationRequested) return;
 SplatStressTest.RunAll(stressSeconds);
