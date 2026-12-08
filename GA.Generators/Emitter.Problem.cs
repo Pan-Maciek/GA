@@ -15,21 +15,28 @@ internal static partial class Emitter
         var w = new CodeWriter();
         OpenFile(w, model.Namespace, model.ContainingTypes);
 
+        // The methods of the problem that apply to one fitness method's genome.
+        (List<ConstraintModel> Constraints, RepairModel? Repair, RepairModel? Random, InitializeModel? Initialize) For(FitnessModel f) => (
+            model.Constraints.Where(c => c.GenomeType == f.GenomeType).ToList(),
+            model.Repairs.FirstOrDefault(r => r.GenomeType == f.GenomeType),
+            model.Randomizers.FirstOrDefault(r => r.GenomeType == f.GenomeType),
+            model.Initializers.FirstOrDefault(r => r.GenomeType == f.GenomeType));
+
         w.Line("// -----------------------------------------------------------------------------");
         w.Line($"// Problem {model.Name} evaluates:");
         foreach (var f in model.Fitness)
         {
             string genome = ShortName(f.GenomeType!);
             w.Line($"//   {genome,-24} with {f.MethodName}({f.ArgumentPrefix}{genome}){(f.FitnessMember is null ? "" : "." + f.FitnessMember)}, {(f.Minimize ? "minimized" : "maximized")}");
-            var constraints = f.ConstraintMembers.Select(c => $"{f.MethodName}.{c}")
-                .Concat(model.Constraints.Where(c => c.GenomeType == f.GenomeType).Select(c => c.MethodName)).ToList();
+            var (ownConstraints, repair, random, init) = For(f);
+            var constraints = f.ConstraintMembers.Select(c => $"{f.MethodName}.{c}").Concat(ownConstraints.Select(c => c.MethodName)).ToList();
             if (constraints.Count > 0)
                 w.Line($"//   {"",-24}   subject to {string.Join(", ", constraints)} (Deb's feasibility rules)");
-            if (model.Repairs.FirstOrDefault(r => r.GenomeType == f.GenomeType) is { } repair)
+            if (repair is not null)
                 w.Line($"//   {"",-24}   repaired by {repair.MethodName}() before evaluation");
-            if (model.Randomizers.FirstOrDefault(r => r.GenomeType == f.GenomeType) is { } random)
+            if (random is not null)
                 w.Line($"//   {"",-24}   initial population created by {random.MethodName}()");
-            if (model.Initializers.FirstOrDefault(r => r.GenomeType == f.GenomeType) is { } init)
+            if (init is not null)
                 w.Line($"//   {"",-24}   initial population seeded by {init.MethodName}()");
         }
         w.Block("""
@@ -59,12 +66,13 @@ internal static partial class Emitter
             var (expr, doc) = OptionsCall(options, f.GenomeType!, receiver: "this", shapeDefaults);
             EmitProblemMembers(w, f.GenomeType!, f, receiver: "this", signature, expr, doc, explicitInterface: true, sized);
             if (shape is not null) EmitCreateShape(w, f.GenomeType!, shape.MethodName);
-            EmitConstraintMembers(w, f.GenomeType!, f, model.Constraints.Where(c => c.GenomeType == f.GenomeType).ToList(), sized);
-            if (model.Repairs.FirstOrDefault(r => r.GenomeType == f.GenomeType) is { } repair)
+            var (constraints, repair, randomize, initialize) = For(f);
+            EmitConstraintMembers(w, f.GenomeType!, f, constraints, sized);
+            if (repair is not null)
                 EmitRepair(w, f.GenomeType!, repair, sized);
-            if (model.Initializers.FirstOrDefault(r => r.GenomeType == f.GenomeType) is { } initialize)
+            if (initialize is not null)
                 EmitInitialize(w, f.GenomeType!, initialize, sized);
-            if (model.Randomizers.FirstOrDefault(r => r.GenomeType == f.GenomeType) is { } randomize)
+            if (randomize is not null)
                 EmitRepair(w, f.GenomeType!, randomize, sized, "Randomize", "of the initial population, instead of the genome's own Randomize");
         }
         foreach (var workspace in model.Workspaces) EmitWorkspace(w, workspace);

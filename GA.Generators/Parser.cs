@@ -183,14 +183,20 @@ internal static partial class Parser
 
         // A variable-length gene adds Set{Name}Length and {Name}MaxLength to the genome.
         var reserved = new HashSet<string>(ReservedNames);
+        bool isSized = false;
         foreach (var property in symbol.GetMembers().OfType<IPropertySymbol>())
-            if (GetAttribute(property, GeneAttribute) is { } variableGene && VariableArguments(variableGene).Given)
+        {
+            if (GetAttribute(property, GeneAttribute) is not { } geneAttribute) continue;
+            var arguments = GeneArguments.Of(geneAttribute);
+            isSized |= arguments.HasRuntimeLength;
+            if (arguments.Variable)
             {
                 reserved.Add(SetLengthName(property.Name));
                 reserved.Add(MaxLengthName(property.Name));
             }
+        }
         // A genome with genes sized at run time gets a nested Shape class, a view field holding it, and CreateProblem.
-        if (IsSizedGenome(symbol))
+        if (isSized)
             reserved.UnionWith(["Shape", "__shape", "CreateProblem"]);
 
         foreach (var member in symbol.GetMembers())
@@ -272,7 +278,7 @@ internal static partial class Parser
         bool implementsInterface = !diagnostics.Any(d => d.Descriptor.Id == Diagnostics.ReservedMemberName.Id);
         return new GenomeModel(ns, containing, symbol.Name, hintName, Fatal: false, implementsInterface,
             SelfEvaluating: fitnessMethods.Count > 0, hasToString, genes, stubs, fitness, options, diagnostics, nested, randomMethod,
-            IsSized: IsSizedGenome(symbol));
+            IsSized: isSized);
     }
 
     /// <summary>
@@ -354,7 +360,7 @@ internal static partial class Parser
                 element = generic.TypeArguments[0];
                 return NestedKind.GenomeSpan;
             }
-            if (definition is "System.Span`1" or "System.ReadOnlySpan`1" && HasAttribute(generic.TypeArguments[0], GenomeAttribute))
+            if (SpanElement(type) is { } item && HasAttribute(item, GenomeAttribute))
             {
                 element = generic.TypeArguments[0];
                 return NestedKind.Span;
@@ -374,7 +380,7 @@ internal static partial class Parser
     /// the child's own model, which is parsed with the code that parses it for its own generated half.
     /// </summary>
     private static NestedModel? ParseNestedGene(
-        IPropertySymbol property, ITypeSymbol? element, INamedTypeSymbol declaring, ParseContext context,
+        IPropertySymbol property, GeneArguments arguments, ITypeSymbol? element, INamedTypeSymbol declaring, ParseContext context,
         LocationInfo? location, List<DiagnosticInfo> diagnostics, int errorsBefore, CancellationToken ct)
     {
         string name = property.Name;
@@ -383,28 +389,15 @@ internal static partial class Parser
         var kind = NestedShape(property, out _);
         bool isSpan = kind == NestedKind.GenomeSpan;
 
-        int length = 0;
-        bool lengthGiven = false;
-        double factor = 1;
-        foreach (var attribute in property.GetAttributes())
-        {
-            string? attributeName = FullName(attribute.AttributeClass);
-            if (attributeName is not GeneAttribute) continue;
-            foreach (var named in attribute.NamedArguments)
-            {
-                switch (named.Key)
-                {
-                    case "Length": lengthGiven = true; if (TryGet(named.Value, out int l)) length = l; break;
-                    case "MutationRateFactor": if (TryGetDouble(named.Value) is { } f) factor = f; break;
-                }
-            }
-        }
+        int length = arguments.Length;
+        bool lengthGiven = arguments.LengthGiven;
+        double factor = arguments.Factor;
 
         if (HasAttribute(property, BinaryAttribute)) Invalid("[Binary] does not apply; the child declares its own genes");
         if (HasAttribute(property, PermutationAttribute)) Invalid("[Permutation] does not apply; the child declares its own genes");
         if (HasAttribute(property, DomainAttribute)) Invalid("[Domain] does not apply; the genes of the child declare their own domains");
 
-        if (property.ReturnsByRef || property.ReturnsByRefReadonly)
+        if (property.RefKind != RefKind.None)
             Invalid("must not return by 'ref'; declare 'partial Child Name { get; }' or 'partial GenomeSpan<Child> Name { get; }'");
         else if (property.SetMethod is not null)
             Invalid("must be get-only: a nested genome is a view into the parent's record and cannot be assigned");
@@ -419,8 +412,7 @@ internal static partial class Parser
             Invalid("Length is only valid for GenomeSpan<T> genes; a single nested genome has none");
         if (!isSpan) length = 1;
 
-        if (!IsFinite(factor) || factor < 0)
-            Report(diagnostics, Diagnostics.InvalidMutationRateFactor, location, name, Format(factor));
+        CheckFactor(factor, name, location, diagnostics);
 
         // The creation operators of the child are the only operators: nothing can be chosen here.
         foreach (var attribute in property.GetAttributes())

@@ -49,7 +49,7 @@ internal static partial class Emitter
             if (p.Gene.Variable is { } v)
             {
                 w.Line($"// {p.Gene.Name}: length at byte {p.LengthOffset}, uniform in [{v.Min}, {p.LengthText}]; the items past it stay zero.");
-                w.Line(RandomLength(v, p.CapacityOf("genome"), p.LengthOf("genome"), p.IsRuntime ? p.MaxOf("genome") : null));
+                w.Line(RandomLength(v, p.CapacityOf("genome"), p.LengthOf("genome"), p.RuntimeMaxOf("genome")));
             }
             w.Line(p.Gene.RandomMethod is not null ? $"// {p.Gene.Name}: {p.Where}, every item from {ShortCall(p.Gene.RandomMethod)}."
                 : p.Gene.Kind == GeneKind.Permutation
@@ -219,17 +219,21 @@ internal static partial class Emitter
             string span = g.Count == 1 ? f.ItemsOf("genome") : $"{f.ItemsOf("genome")}.Slice({idx}, 1)";
             return $"global::GA.EnumOperators.Reset<{g.ElementType}>({span}, {MembersField(f)}, 1f, ref rng);";
         }
-        string t = f.Scalar;
         string scalarSpan = g.Count == 1 ? f.ScalarsOf("genome") : $"{f.ScalarsOf("genome")}.Slice({idx}, 1)";
-        string family = g.Kind == GeneKind.Integer ? "IntegerOperators" : "RealOperators";
-        return g.Mutation.Kind switch
-        {
-            OpKind.Gaussian => $"global::GA.RealOperators.Gaussian<{t}>({scalarSpan}, {Bounds(g)}, {Literal(g.Mutation.Parameter, t)}, 1f, ref rng);",
-            OpKind.Polynomial => $"global::GA.RealOperators.Polynomial<{t}>({scalarSpan}, {Bounds(g)}, {Literal(g.Mutation.Parameter, t)}, 1f, ref rng);",
-            OpKind.Creep => $"global::GA.IntegerOperators.Creep<{t}>({scalarSpan}, {Bounds(g)}, {Long(g.Mutation.Parameter)}, 1f, ref rng);",
-            _ => $"global::GA.{family}.RandomReset<{t}>({scalarSpan}, {Bounds(g)}, 1f, ref rng);",
-        };
+        return ScalarMutationCall(g, f.Scalar, scalarSpan, "1f");
     }
+
+    /// <summary>The operators class of a real or integer gene.</summary>
+    private static string Family(GeneModel g) => g.Kind == GeneKind.Integer ? "IntegerOperators" : "RealOperators";
+
+    /// <summary>A Gaussian, polynomial, creep or (otherwise) random-reset mutation of a span of scalars.</summary>
+    private static string ScalarMutationCall(GeneModel g, string t, string span, string rate) => g.Mutation.Kind switch
+    {
+        OpKind.Gaussian => $"global::GA.RealOperators.Gaussian<{t}>({span}, {Bounds(g)}, {Literal(g.Mutation.Parameter, t)}, {rate}, ref rng);",
+        OpKind.Polynomial => $"global::GA.RealOperators.Polynomial<{t}>({span}, {Bounds(g)}, {Literal(g.Mutation.Parameter, t)}, {rate}, ref rng);",
+        OpKind.Creep => $"global::GA.IntegerOperators.Creep<{t}>({span}, {Bounds(g)}, {Long(g.Mutation.Parameter)}, {rate}, ref rng);",
+        _ => $"global::GA.{Family(g)}.RandomReset<{t}>({span}, {Bounds(g)}, {rate}, ref rng);",
+    };
 
     // ---- code -----------------------------------------------------------------------------
 
@@ -456,6 +460,14 @@ internal static partial class Emitter
         }
     }
 
+    /// <summary>Each gene has its own <see cref="Placed"/>: identity is enough, and cheaper than hashing the whole gene model.</summary>
+    private sealed class PlacedByReference : IEqualityComparer<Placed>
+    {
+        public static readonly PlacedByReference Instance = new();
+        public bool Equals(Placed? x, Placed? y) => ReferenceEquals(x, y);
+        public int GetHashCode(Placed obj) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
+    }
+
     private static void GroupBitRuns(
         List<Placed> placed,
         Func<Placed, bool> eligible,
@@ -463,8 +475,8 @@ internal static partial class Emitter
         out Dictionary<Placed, List<Placed>> runs,
         out HashSet<Placed> covered)
     {
-        runs = new Dictionary<Placed, List<Placed>>();
-        covered = new HashSet<Placed>();
+        runs = new Dictionary<Placed, List<Placed>>(PlacedByReference.Instance);
+        covered = new HashSet<Placed>(PlacedByReference.Instance);
         List<Placed>? current = null;
         int runEnd = -1;
         foreach (var p in placed.Where(p => p.InBits).OrderBy(p => p.Offset))
@@ -494,10 +506,7 @@ internal static partial class Emitter
 
     internal static bool ModelUsesGeometricSkip(GenomeModel model)
     {
-        var offsets = Place(model.Genes, out _, out _, out var lengthOffsets);
-        var placed = model.Genes.Select((gene, i) => new Placed(gene, offsets[i], lengthOffsets[i])).ToList();
-        var nestedOffsets = NestedOffsets(0, model.Nested);
-        var nested = model.Nested.Select((n, i) => new PlacedNested(n, nestedOffsets[i])).ToList();
+        var (placed, nested) = PlaceModel(model, out _, out _, out _);
         return BuildMutationSteps(placed, nested, new List<double>()).Any(s => s.UsesSkip);
     }
 
@@ -511,6 +520,12 @@ internal static partial class Emitter
             out var bitFlipRuns,
             out var coveredBitFlip);
 
+        // Each rate factor other than 1 gets its own scaled rate (or skip) local.
+        void Register(double factor)
+        {
+            if (factor != 1 && !factors.Contains(factor)) factors.Add(factor);
+        }
+
         var steps = new List<MutationStep>();
         foreach (var p in placed)
         {
@@ -522,7 +537,7 @@ internal static partial class Emitter
                 bool usesSkip = count >= BernoulliThreshold;
                 string names = string.Join(", ", run.Select(x => x.Gene.Name));
                 double runFactor = run[0].Gene.MutationRateFactor;
-                if (runFactor != 1 && !factors.Contains(runFactor)) factors.Add(runFactor);
+                Register(runFactor);
                 string rateArg = usesSkip ? SkipName(factors, runFactor) : RateName(factors, runFactor);
                 steps.Add(new MutationStep(
                     $"// {names}: bits [{offset}, {offset + count}), bit flip{FactorSuffix(runFactor)}.",
@@ -537,15 +552,15 @@ internal static partial class Emitter
                 steps.Add(new MutationStep($"// {p.Gene.Name}: {p.Where}, {MutationText(p, brief: true)}{FactorSuffix(0)}.", null, false, 0));
                 continue;
             }
-            if (factor != 1 && !factors.Contains(factor)) factors.Add(factor);
+            Register(factor);
 
-            bool skipGene = UsesGeometricSkip(p);
+            bool skipGene = UsesGeometricSkip(p.Gene);
             steps.Add(new MutationStep(
                 $"// {p.Gene.Name}: {p.Where}, {MutationText(p, brief: true)}{(p.IsVariable ? " on the live items" : "")}{FactorSuffix(factor)}.",
                 MutationCall(p, skipGene ? SkipName(factors, factor) : RateName(factors, factor)),
                 skipGene, factor));
             if (p.Gene.Variable is { MutatesLength: true } v)
-                steps.Add(LengthStep(p.Gene.Name, v, factor, p.Gene.ElementType, p.CapacityOf("genome"), p.LengthOf("genome"), NewItem(p), p.IsRuntime ? p.MaxOf("genome") : null));
+                steps.Add(LengthStep(p.Gene.Name, v, factor, p.Gene.ElementType, p.CapacityOf("genome"), p.LengthOf("genome"), NewItem(p), p.RuntimeMaxOf("genome")));
         }
 
         // Nested genomes come last. Each child mutates itself with the skip (scaled by the factor, if any); the child's own
@@ -559,7 +574,7 @@ internal static partial class Emitter
                 steps.Add(new MutationStep(comment, null, false, 0));
                 continue;
             }
-            if (factor != 1 && !factors.Contains(factor)) factors.Add(factor);
+            Register(factor);
             if (n.Nested.Struct is { ResetsItems: true } item)
             {
                 steps.Add(new MutationStep($"// {n.Nested.Name}: {NestedWhere(n)}, {n.Nested.Label()}: random reset of whole items{FactorSuffix(factor)}.",
@@ -613,8 +628,7 @@ internal static partial class Emitter
         if (g.RandomMethod is not null) return $"items[at] = {g.RandomMethod}(ref rng);";
         if (g.Kind == GeneKind.EnumSpan) return $"items[at] = {MembersField(p)}[rng.NextInt({g.EnumMembers.Length})];";
         string scalars = $"genome.__Span<{p.Scalar}>({p.OffsetOf("genome")} + at * {p.PerItem * g.Storage.Size()}, {p.PerItem})";
-        string family = g.Kind == GeneKind.Integer ? "IntegerOperators" : "RealOperators";
-        return $"global::GA.{family}.RandomUniform<{p.Scalar}>({scalars}, {Bounds(g)}, ref rng);";
+        return $"global::GA.{Family(g)}.RandomUniform<{p.Scalar}>({scalars}, {Bounds(g)}, ref rng);";
     }
 
     internal static bool UsesGeometricSkip(GeneModel g)
@@ -625,15 +639,11 @@ internal static partial class Emitter
         return g.Runtime || g.Count >= BernoulliThreshold;
     }
 
-    private static bool UsesGeometricSkip(Placed p) => UsesGeometricSkip(p.Gene);
-
     private static string MutationCall(Placed p, string rateOrSkip)
     {
         var g = p.Gene;
         var op = g.Mutation;
         string t = p.Scalar;
-        string span = p.ScalarsOf("genome");
-        string family = g.Kind == GeneKind.Integer ? "IntegerOperators" : "RealOperators";
         if (g.Kind == GeneKind.Enum)
             return $"global::GA.EnumOperators.Reset(genome.__bits, {p.Offset}, {g.Count}, {g.EnumMembers.Length}, {rateOrSkip}, ref rng);";
         if (g.Kind == GeneKind.EnumSpan)
@@ -643,13 +653,10 @@ internal static partial class Emitter
         return op.Kind switch
         {
             _ when op.Mix.Length > 0 => MixedSequenceCall(p, rateOrSkip),
-            OpKind.Inversion or OpKind.Swap or OpKind.Insertion or OpKind.Scramble or OpKind.Displacement or OpKind.OrOpt => SequenceCall(p, op, rateOrSkip),
+            _ when op.IsSequenceMutation => SequenceCall(p, op, rateOrSkip),
             OpKind.BitFlip => $"global::GA.BitOperators.Flip(genome.__bits, {p.Offset}, {g.Count}, {rateOrSkip}, ref rng);",
-            OpKind.Gaussian => $"global::GA.RealOperators.Gaussian<{t}>({span}, {Bounds(p.Gene)}, {Literal(op.Parameter, t)}, {rateOrSkip}, ref rng);",
-            OpKind.Polynomial => $"global::GA.RealOperators.Polynomial<{t}>({span}, {Bounds(p.Gene)}, {Literal(op.Parameter, t)}, {rateOrSkip}, ref rng);",
-            OpKind.RandomReset => $"global::GA.{family}.RandomReset<{t}>({span}, {Bounds(p.Gene)}, {rateOrSkip}, ref rng);",
-            OpKind.Creep => $"global::GA.IntegerOperators.Creep<{t}>({span}, {Bounds(p.Gene)}, {Long(op.Parameter)}, {rateOrSkip}, ref rng);",
-            OpKind.CustomMutation => $"__Mutate<{op.CustomType}, {t}>({span}, {Bounds(p.Gene)}, {rateOrSkip}, ref rng);",
+            OpKind.Gaussian or OpKind.Polynomial or OpKind.RandomReset or OpKind.Creep => ScalarMutationCall(g, t, p.ScalarsOf("genome"), rateOrSkip),
+            OpKind.CustomMutation => $"__Mutate<{op.CustomType}, {t}>({p.ScalarsOf("genome")}, {Bounds(p.Gene)}, {rateOrSkip}, ref rng);",
             _ => $"// unsupported mutation {op.Kind}",
         };
     }
@@ -661,13 +668,13 @@ internal static partial class Emitter
     private static string MixedSequenceCall(Placed p, string rate)
     {
         var mix = p.Gene.Mutation.Mix.AsArray();
-        // Relative to the largest weight, so that the sum cannot overflow.
-        double largest = mix.Max(m => m.Weight), sum = mix.Sum(m => m.Weight / largest), upTo = 0;
+        var shares = MixShares(mix);
+        double upTo = 0;
         var branches = new List<string>();
-        foreach (var op in mix.Take(mix.Length - 1))
+        for (int i = 0; i < mix.Length - 1; i++)
         {
-            upTo += op.Weight / largest / sum;
-            branches.Add($"if (pick < {Literal(upTo, "double")}) {SequenceCall(p, op, "1f")}");
+            upTo += shares[i];
+            branches.Add($"if (pick < {Literal(upTo, "double")}) {SequenceCall(p, mix[i], "1f")}");
         }
         branches.Add(SequenceCall(p, mix[mix.Length - 1], "1f"));
         return $"if (rng.NextDouble() < {rate}) {{ double pick = rng.NextDouble(); {string.Join(" else ", branches)} }}";
@@ -713,11 +720,10 @@ internal static partial class Emitter
             string whole = $"{p.ItemsOf("a", items)}, {p.ItemsOf("b", items)}, {p.ItemsOf("child", items)}";
             return $"global::GA.CrossoverOperators.{op.Kind}<{g.ElementType}>({whole}, ref rng);";
         }
-        string family = g.Kind == GeneKind.Integer ? "IntegerOperators" : "RealOperators";
         return op.Kind switch
         {
             OpKind.Uniform or OpKind.SinglePoint or OpKind.TwoPoint => $"global::GA.CrossoverOperators.{op.Kind}<{t}>({spans}, ref rng);",
-            OpKind.Arithmetic => $"global::GA.{family}.Arithmetic<{t}>({spans}, ref rng);",
+            OpKind.Arithmetic => $"global::GA.{Family(g)}.Arithmetic<{t}>({spans}, ref rng);",
             OpKind.Blend => $"global::GA.RealOperators.Blend<{t}>({spans}, {Bounds(p.Gene)}, {Literal(op.Parameter, t)}, ref rng);",
             OpKind.Sbx => $"global::GA.RealOperators.Sbx<{t}>({spans}, {Bounds(p.Gene)}, {Literal(op.Parameter, t)}, ref rng);",
             OpKind.CustomCrossover => $"__Crossover<{op.CustomType}, {t}>({spans}, {Bounds(p.Gene)}, ref rng);",

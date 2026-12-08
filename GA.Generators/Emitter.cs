@@ -42,7 +42,7 @@ internal static partial class Emitter
         public string LengthOf(string instance) => $"{instance}.__Ref<int>({LengthOffset})";
 
         /// <summary>The Shape property with the runtime length (or MaxLength) of this gene.</summary>
-        public string ShapeLength => Gene.Name + (IsVariable ? "MaxLength" : "Length");
+        public string ShapeLength => IsVariable ? Parser.MaxLengthName(Gene.Name) : Gene.Name + "Length";
         /// <summary>The Shape field with the runtime offset of this gene.</summary>
         public string ShapeOffset => "__" + Gene.Name + "Offset";
 
@@ -56,8 +56,8 @@ internal static partial class Emitter
         public string FullLengthOf(string instance) =>
             IsRuntime ? $"{instance}.__shape.{ShapeLength}" : Gene.Length.ToString(CultureInfo.InvariantCulture);
 
-        /// <summary>MaxLength of a variable-length gene.</summary>
-        public string MaxOf(string instance) => IsRuntime ? FullLengthOf(instance) : Gene.Variable!.Max.ToString(CultureInfo.InvariantCulture);
+        /// <summary>MaxLength of a variable-length gene sized at run time, as an expression; null when it is a constant.</summary>
+        public string? RuntimeMaxOf(string instance) => IsRuntime ? FullLengthOf(instance) : null;
 
         private string Items(string instance, string? items) => items ?? (IsVariable ? LengthOf(instance) : FullLengthOf(instance));
         /// <summary>All scalars of the gene as one span; of the first <paramref name="items"/> items, when given, or of the live items of a variable-length gene.</summary>
@@ -105,23 +105,34 @@ internal static partial class Emitter
 
         /// <summary>Expression for the view over child <paramref name="index"/> (an expression of type int, or null for the only child) of <paramref name="instance"/>.</summary>
         public string View(string instance, string? index = null) =>
-            $"{Nested.ChildType}.Create(ref global::System.Runtime.CompilerServices.Unsafe.Add(ref {instance}.__data, " +
+            $"{Nested.ChildType}.Create(ref {Unsafe}.Add(ref {instance}.__data, " +
             (index is null ? ItemsOffset.ToString(CultureInfo.InvariantCulture) : $"{ItemsOffset} + {index} * {Nested.ChildRecordSize}") + "))";
     }
+
+    /// <summary>The genome's genes and nested genomes at their places in the record; see Layout.cs.</summary>
+    /// <param name="ownSize">The size of the own genes; the nested genomes follow them, one contiguous block each, in declaration order.</param>
+    /// <param name="recordSize">Of a genome with genes sized at run time: the size of everything else, where the runtime genes begin.</param>
+    private static (List<Placed> Placed, List<PlacedNested> Nested) PlaceModel(GenomeModel model, out int words, out int ownSize, out int recordSize)
+    {
+        var offsets = Place(model.Genes, out words, out long ownBytes, out var lengthOffsets);
+        int own = ownSize = (int)ownBytes;
+        var nestedOffsets = NestedOffsets(own, model.Nested);
+        var nested = model.Nested.Select((n, i) => new PlacedNested(n, nestedOffsets[i])).ToList();
+        int size = recordSize = own + (int)model.Nested.Sum(BlockSize);
+        var tail = RuntimeTail(model.Genes);
+        var placed = model.Genes.Select((gene, i) => new Placed(gene, offsets[i], lengthOffsets[i], tail.Length > 0 && tail[0] == i ? size : null)).ToList();
+        return (placed, nested);
+    }
+
+    /// <summary>One gene per struct item type, whose layout is checked at run time.</summary>
+    private static List<Placed> StructGenes(List<Placed> placed) =>
+        placed.Where(p => !p.Gene.ElementIsScalar && !p.InBits).GroupBy(p => p.Gene.ElementType).Select(g => g.First()).ToList();
 
     public static string Emit(GenomeModel model)
     {
         // ---- layout: one block per gene, see Layout.cs -------------------------------------
-        var offsets = Place(model.Genes, out int words, out long ownBytes, out var lengthOffsets);
-        int ownSize = (int)ownBytes;
-        // Nested genomes follow the own genes, one contiguous block each, in declaration order.
-        var nestedOffsets = NestedOffsets(ownSize, model.Nested);
-        var nested = model.Nested.Select((n, i) => new PlacedNested(n, nestedOffsets[i])).ToList();
-        // Of a genome with genes sized at run time: the size of everything else, where the runtime genes begin.
-        int recordSize = ownSize + (int)model.Nested.Sum(BlockSize);
+        var (placed, nested) = PlaceModel(model, out int words, out int ownSize, out int recordSize);
         bool sized = model.IsSized;
-        var tail = RuntimeTail(model.Genes);
-        var placed = model.Genes.Select((gene, i) => new Placed(gene, offsets[i], lengthOffsets[i], tail.Length > 0 && tail[0] == i ? recordSize : null)).ToList();
         int bitCount = placed.Where(p => p.InBits).Sum(p => p.Gene.Count);
         var heuristic = OptionsHeuristic.Compute(model.Genes, model.Nested);
         // Mutable units: what the mutation rate applies to (an enum gene is one unit, whatever its bit count).
@@ -186,7 +197,7 @@ internal static partial class Emitter
             w.Line();
             EmitGeneDocs(w, p, sized ? "1 / U" : heuristic.RateText, model.RandomMethod);
             EmitAccessor(w, p);
-            if (p.IsVariable && complete) EmitLengthMembers(w, p.Gene.Name, p.Gene.Variable!, p.Gene.ElementType, p.CapacityOf("this"), p.LengthOf("this"), p.IsRuntime ? p.MaxOf("this") : null);
+            if (p.IsVariable && complete) EmitLengthMembers(w, p.Gene.Name, p.Gene.Variable!, p.Gene.ElementType, p.CapacityOf("this"), p.LengthOf("this"), p.RuntimeMaxOf("this"));
         }
         foreach (var n in nested)
         {
@@ -212,8 +223,7 @@ internal static partial class Emitter
             w.Line();
             w.Line("/// <summary>Size in bytes of one individual's record in the population buffer.</summary>");
             w.Line($"/// <remarks>{RecordSummary(placed, bitCount, words, nested, recordSize)}</remarks>");
-            var structGenes = placed.Where(p => !p.Gene.ElementIsScalar && !p.InBits)
-                .GroupBy(p => p.Gene.ElementType).Select(g => g.First()).ToList();
+            var structGenes = StructGenes(placed);
             if (sized)
             {
                 w.Line($"public static int RecordSize => throw new global::System.InvalidOperationException(\"{model.Name} has genes sized at run time: its record size is {model.Name}.Shape.RecordSize.\");");
@@ -330,7 +340,7 @@ internal static partial class Emitter
             w.Line("// Gene items are reinterpreted as runs of scalars: their size must be exactly that of their fields.");
         foreach (var p in structGenes)
         {
-            w.Line($"if (global::System.Runtime.CompilerServices.Unsafe.SizeOf<{p.Gene.ElementType}>() != {p.PerItem} * sizeof({p.Scalar}))");
+            w.Line($"if ({Unsafe}.SizeOf<{p.Gene.ElementType}>() != {p.PerItem} * sizeof({p.Scalar}))");
             w.Line($"    throw new global::System.InvalidOperationException(\"{TypeName(p.Gene.ElementType)} must be {p.PerItem} contiguous {p.Scalar} values to be used as a gene item; it has a non-default struct layout.\");");
         }
         foreach (var n in nested.Where(n => n.Nested.Struct is not null))
@@ -366,47 +376,32 @@ internal static partial class Emitter
     /// <param name="runtimeMax">The MaxLength of a gene sized at run time, as an expression; null for a constant one.</param>
     private static void EmitLengthMembers(CodeWriter w, string name, VariableLength v, string itemType, string capacity, string length, string? runtimeMax = null)
     {
-        if (runtimeMax is not null)
-        {
-            w.Block($$"""
-
-                /// <summary>Sets the number of items of <see cref="{{name}}"/>, between {{v.Min}} and <see cref="{{Parser.MaxLengthName(name)}}"/>.</summary>
-                /// <remarks>
-                /// Items that a shorter length drops are cleared. A longer length adds items that are all zero bytes, which may lie
-                /// outside the domain: write them.
-                /// </remarks>
-                /// <exception cref="global::System.ArgumentOutOfRangeException"><paramref name="length"/> is outside [{{v.Min}}, {{Parser.MaxLengthName(name)}}].</exception>
-                public readonly void {{Parser.SetLengthName(name)}}(int length)
-                {
-                    int max = {{runtimeMax}};
-                    if (length < {{v.Min}} || length > max)
-                        throw new global::System.ArgumentOutOfRangeException(nameof(length), length, $"{{name}} holds between {{v.Min}} and {max} items.");
-                    global::GA.VariableLengthOperators.SetLength<{{itemType}}>({{capacity}}, ref {{length}}, length);
-                }
-
-                /// <summary>The most items <see cref="{{name}}"/> can hold: its <c>MaxLength</c>, from the shape.</summary>
-                public readonly int {{Parser.MaxLengthName(name)}} => {{runtimeMax}};
-                """);
-            return;
-        }
+        string maxName = Parser.MaxLengthName(name);
+        bool runtime = runtimeMax is not null;
+        string max = runtime ? "max" : v.Max.ToString(CultureInfo.InvariantCulture);
         w.Block($$"""
 
-            /// <summary>Sets the number of items of <see cref="{{name}}"/>, between {{v.Min}} and {{v.Max}}.</summary>
+            /// <summary>Sets the number of items of <see cref="{{name}}"/>, between {{v.Min}} and {{(runtime ? $"<see cref=\"{maxName}\"/>" : max)}}.</summary>
             /// <remarks>
             /// Items that a shorter length drops are cleared. A longer length adds items that are all zero bytes, which may lie
             /// outside the domain: write them.
             /// </remarks>
-            /// <exception cref="global::System.ArgumentOutOfRangeException"><paramref name="length"/> is outside [{{v.Min}}, {{v.Max}}].</exception>
+            /// <exception cref="global::System.ArgumentOutOfRangeException"><paramref name="length"/> is outside [{{v.Min}}, {{(runtime ? maxName : max)}}].</exception>
             public readonly void {{Parser.SetLengthName(name)}}(int length)
             {
-                if (length < {{v.Min}} || length > {{v.Max}})
-                    throw new global::System.ArgumentOutOfRangeException(nameof(length), length, "{{name}} holds between {{v.Min}} and {{v.Max}} items.");
+            """);
+        if (runtime) w.Line($"    int max = {runtimeMax};");
+        w.Block($$"""
+                if (length < {{v.Min}} || length > {{max}})
+                    throw new global::System.ArgumentOutOfRangeException(nameof(length), length, {{(runtime ? "$" : "")}}"{{name}} holds between {{v.Min}} and {{(runtime ? "{max}" : max)}} items.");
                 global::GA.VariableLengthOperators.SetLength<{{itemType}}>({{capacity}}, ref {{length}}, length);
             }
 
-            /// <summary>The most items <see cref="{{name}}"/> can hold: its <c>MaxLength</c>.</summary>
-            public const int {{Parser.MaxLengthName(name)}} = {{v.Max}};
             """);
+        w.Line(runtime
+            ? $"/// <summary>The most items <see cref=\"{name}\"/> can hold: its <c>MaxLength</c>, from the shape.</summary>"
+            : $"/// <summary>The most items <see cref=\"{name}\"/> can hold: its <c>MaxLength</c>.</summary>");
+        w.Line(runtime ? $"public readonly int {maxName} => {runtimeMax};" : $"public const int {maxName} = {max};");
     }
 
     /// <summary>The file header, then the namespace and containing types the generated type is nested in.</summary>
@@ -642,7 +637,7 @@ internal static partial class Emitter
 
         public void Open() { Line("{"); _indent++; }
 
-        public void Close(string suffix = "") { _indent--; Line("}" + suffix); }
+        public void Close() { _indent--; Line("}"); }
 
         public override string ToString() => _sb.ToString();
     }

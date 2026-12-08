@@ -114,8 +114,7 @@ internal static partial class Emitter
             string parameter = Parameter(p.ShapeLength);
             w.Line($"{p.ShapeLength} = CheckLength({parameter}, {min}, nameof({parameter}));");
         }
-        var structGenes = placed.Where(p => !p.Gene.ElementIsScalar && !p.InBits).GroupBy(p => p.Gene.ElementType).Select(g => g.First()).ToList();
-        EmitLayoutChecks(w, structGenes, nested);
+        EmitLayoutChecks(w, StructGenes(placed), nested);
 
         w.Line($"// The genes sized at run time follow everything else (bytes [0, {fixedSize})), largest scalar first.");
         w.Line($"long offset = {fixedSize};");

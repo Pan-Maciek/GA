@@ -17,54 +17,64 @@ internal static partial class Parser
     /// <summary>The generated constant with the capacity of a variable-length gene.</summary>
     public static string MaxLengthName(string gene) => gene + "MaxLength";
 
-    /// <summary>The MinLength and MaxLength arguments of a [Gene]; Given when either is set.</summary>
-    /// <remarks>A MaxLength of <c>Gene.Runtime</c> is read as the smallest valid one; the caller marks the gene as sized at run time.</remarks>
-    private static (bool Given, int Min, int? Max) VariableArguments(AttributeData? gene)
-    {
-        bool given = false, runtimeMax = false;
-        int min = 0;
-        int? max = null;
-        foreach (var named in gene?.NamedArguments ?? [])
-        {
-            switch (named.Key)
-            {
-                case "MinLength": given = true; if (TryGet(named.Value, out int lo)) min = Nominal(lo, 0); break;
-                case "MaxLength": given = true; if (TryGet(named.Value, out int hi)) { max = hi; runtimeMax = hi == RuntimeLength; } break;
-            }
-        }
-        if (runtimeMax) max = Math.Max(1, min);
-        return (given, min, max);
-    }
-
     /// <summary>The value of <c>GA.Gene.Runtime</c>: a Length, MinLength or MaxLength known only at run time.</summary>
     internal const int RuntimeLength = int.MinValue;
 
     /// <summary>A length argument, with <c>Gene.Runtime</c> replaced by <paramref name="nominal"/> so that parsing goes on as for a valid length.</summary>
     private static int Nominal(int value, int nominal = 1) => value == RuntimeLength ? nominal : value;
 
-    /// <summary>Which of Length, MinLength and MaxLength of a [Gene] are <c>Gene.Runtime</c>.</summary>
-    private static (bool Length, bool Min, bool Max) RuntimeArguments(AttributeData? gene)
+    /// <summary>The named arguments of a [Gene], as written (a length may be <c>Gene.Runtime</c>); read once per property.</summary>
+    /// <remarks>Erroneous arguments (Kind == Error) are reported by the compiler; they keep their defaults here.</remarks>
+    private readonly record struct GeneArguments(
+        int Length, bool LengthGiven, double Factor, bool MinGiven, int Min, bool MaxGiven, int? Max)
     {
-        bool length = false, min = false, max = false;
-        foreach (var named in gene?.NamedArguments ?? [])
+        public static GeneArguments Of(AttributeData? gene)
         {
-            if (!TryGet(named.Value, out int value) || value != RuntimeLength) continue;
-            switch (named.Key)
+            var result = new GeneArguments(0, false, 1, false, 0, false, null);
+            foreach (var named in gene?.NamedArguments ?? [])
             {
-                case "Length": length = true; break;
-                case "MinLength": min = true; break;
-                case "MaxLength": max = true; break;
+                switch (named.Key)
+                {
+                    case "Length": result = result with { LengthGiven = true, Length = TryGet(named.Value, out int l) ? l : result.Length }; break;
+                    case "MinLength": result = result with { MinGiven = true, Min = TryGet(named.Value, out int lo) ? lo : result.Min }; break;
+                    case "MaxLength": result = result with { MaxGiven = true, Max = TryGet(named.Value, out int hi) ? hi : result.Max }; break;
+                    case "MutationRateFactor": if (TryGetDouble(named.Value) is { } f) result = result with { Factor = f }; break;
+                }
+            }
+            return result;
+        }
+
+        /// <summary>MinLength or MaxLength is set: the gene is variable-length.</summary>
+        public bool Variable => MinGiven || MaxGiven;
+
+        public bool RuntimeLengthArg => LengthGiven && Length == RuntimeLength;
+        public bool RuntimeMin => MinGiven && Min == RuntimeLength;
+        public bool RuntimeMax => MaxGiven && Max == RuntimeLength;
+
+        /// <summary>Length or MaxLength is <c>Gene.Runtime</c>: the gene is sized at run time.</summary>
+        public bool HasRuntimeLength => RuntimeLengthArg || RuntimeMax;
+
+        /// <summary>MinLength and MaxLength with <c>Gene.Runtime</c> read as the smallest valid values; the caller marks the gene as sized at run time.</summary>
+        public (int Min, int? Max) VariableRange
+        {
+            get
+            {
+                int min = Nominal(Min, 0);
+                return (min, RuntimeMax ? Math.Max(1, min) : Max);
             }
         }
-        return (length, min, max);
+    }
+
+    /// <summary>Reports a MutationRateFactor that is not a finite, non-negative number.</summary>
+    private static void CheckFactor(double factor, string name, LocationInfo? location, List<DiagnosticInfo> diagnostics)
+    {
+        if (!IsFinite(factor) || factor < 0)
+            Report(diagnostics, Diagnostics.InvalidMutationRateFactor, location, name, Format(factor));
     }
 
     /// <summary>Whether a property's [Gene] has a Length or MaxLength of <c>Gene.Runtime</c>; for problems, which only see the genome's symbol.</summary>
-    internal static bool HasRuntimeLength(IPropertySymbol property)
-    {
-        var (length, _, max) = RuntimeArguments(GetAttribute(property, GeneAttribute));
-        return length || max;
-    }
+    internal static bool HasRuntimeLength(IPropertySymbol property) =>
+        GeneArguments.Of(GetAttribute(property, GeneAttribute)).HasRuntimeLength;
 
     /// <summary>A genome with genes sized at run time, judged from its declaration.</summary>
     internal static bool IsSizedGenome(INamedTypeSymbol genome) =>
@@ -78,12 +88,13 @@ internal static partial class Parser
         IPropertySymbol property, INamedTypeSymbol declaring, ParseContext context, List<DiagnosticInfo> diagnostics, CancellationToken ct,
         out NestedModel? nestedGene)
     {
-        var runtime = RuntimeArguments(GetAttribute(property, GeneAttribute));
-        var gene = TryParseGeneCore(property, declaring, context, diagnostics, ct, out nestedGene);
-        if (!runtime.Length && !runtime.Min && !runtime.Max) return gene;
+        var geneAttr = GetAttribute(property, GeneAttribute);
+        var arguments = GeneArguments.Of(geneAttr);
+        var gene = TryParseGeneCore(property, geneAttr, arguments, declaring, context, diagnostics, ct, out nestedGene);
+        if (!arguments.HasRuntimeLength && !arguments.RuntimeMin) return gene;
 
         void Invalid(string reason) => Report(diagnostics, Diagnostics.InvalidRuntimeGene, LocationInfo.Of(property), property.Name, reason);
-        if (runtime.Min)
+        if (arguments.RuntimeMin)
         {
             Invalid("MinLength cannot be Gene.Runtime; only Length and MaxLength can");
         }
@@ -119,13 +130,13 @@ internal static partial class Parser
     /// Validates the length range and [LengthMutation] of a Span gene with MaxLength; null when invalid (reported as GA059).
     /// </summary>
     private static VariableLength? ParseVariable(
-        IPropertySymbol property, (bool Given, int Min, int? Max) arguments, bool lengthGiven, LocationInfo? location, List<DiagnosticInfo> diagnostics)
+        IPropertySymbol property, GeneArguments arguments, LocationInfo? location, List<DiagnosticInfo> diagnostics)
     {
         int errorsBefore = CountErrors(diagnostics);
         void Invalid(string reason) => Report(diagnostics, Diagnostics.InvalidVariableLengthGene, location, property.Name, reason);
 
-        var (_, min, max) = arguments;
-        if (lengthGiven) Invalid("Length and MaxLength cannot be combined; MaxLength makes the length variable");
+        var (min, max) = arguments.VariableRange;
+        if (arguments.LengthGiven) Invalid("Length and MaxLength cannot be combined; MaxLength makes the length variable");
         if (max is null) Invalid("MinLength needs MaxLength");
         else if (max < 1 || max > int.MaxValue / 2) Invalid("MaxLength must be at least 1 (and at most 1073741823)");
         else if (min < 0 || min > max) Invalid($"MinLength must be between 0 and MaxLength ({max})");
@@ -144,12 +155,11 @@ internal static partial class Parser
     }
 
     private static GeneModel? TryParseGeneCore(
-        IPropertySymbol property, INamedTypeSymbol declaring, ParseContext context, List<DiagnosticInfo> diagnostics, CancellationToken ct,
+        IPropertySymbol property, AttributeData? geneAttr, GeneArguments arguments, INamedTypeSymbol declaring, ParseContext context, List<DiagnosticInfo> diagnostics, CancellationToken ct,
         out NestedModel? nestedGene)
     {
         nestedGene = null;
         var compilation = context.Compilation;
-        var geneAttr = GetAttribute(property, GeneAttribute);
         var binaryAttr = GetAttribute(property, BinaryAttribute);
         var domainAttr = GetAttribute(property, DomainAttribute);
         bool isPermutation = HasAttribute(property, PermutationAttribute);
@@ -171,29 +181,28 @@ internal static partial class Parser
         }
 
         // MinLength and MaxLength make a Span gene variable-length; the shapes that don't support it are reported here.
-        var variableArguments = VariableArguments(geneAttr);
         bool lengthMutation = HasAttribute(property, LengthMutationAttribute);
-        if (lengthMutation && !variableArguments.Given)
+        if (lengthMutation && !arguments.Variable)
             Report(diagnostics, Diagnostics.InvalidVariableLengthGene, location, name, "[LengthMutation] only applies to genes with MaxLength");
         // True when reported: the gene then gets a stub without the cascade of "Length is missing" errors.
         bool NotVariable(string what)
         {
-            if (variableArguments.Given)
+            if (arguments.Variable)
                 Report(diagnostics, Diagnostics.InvalidVariableLengthGene, location, name,
                     $"MinLength and MaxLength don't apply to {what}; only to Span genes of real, integer, struct or enum items");
-            return variableArguments.Given;
+            return arguments.Variable;
         }
 
         // A property whose type is a genome (or a GenomeSpan of them) nests that genome; it takes no other kind of gene.
         if (NestedShape(property, out var nestedElement) != NestedKind.None)
         {
             if (NotVariable("nested genomes")) return null;
-            nestedGene = ParseNestedGene(property, nestedElement, declaring, context, location, diagnostics, errorsBefore, ct);
+            nestedGene = ParseNestedGene(property, arguments, nestedElement, declaring, context, location, diagnostics, errorsBefore, ct);
             return null;
         }
         if (isPermutation && NotVariable("permutation genes")) return null;
         if (isPermutation)
-            return ParsePermutationGene(property, geneAttr, binaryAttr is not null, domainAttr is not null,
+            return ParsePermutationGene(property, geneAttr, arguments, binaryAttr is not null, domainAttr is not null,
                 compilation, location, diagnostics, errorsBefore, ct);
 
         bool isBinary = binaryAttr is not null;
@@ -204,19 +213,16 @@ internal static partial class Parser
         }
 
         // Erroneous arguments (Kind == Error) are reported by the compiler; they are ignored here.
-        int length = 0;
-        bool lengthGiven = false;
+        int length = Nominal(arguments.Length);
+        double factor = arguments.Factor;
         int? bits = null;
         bool gray = true;
-        double factor = 1;
-        foreach (var named in binaryAttr is null ? geneAttr.NamedArguments : geneAttr.NamedArguments.AddRange(binaryAttr.NamedArguments))
+        foreach (var named in binaryAttr?.NamedArguments ?? [])
         {
             switch (named.Key)
             {
-                case "Length": lengthGiven = true; if (TryGet(named.Value, out int l)) length = Nominal(l); break;
                 case "Bits": if (TryGet(named.Value, out int b)) bits = b; break;
                 case "Gray": if (TryGet(named.Value, out bool g)) gray = g; break;
-                case "MutationRateFactor": if (TryGetDouble(named.Value) is { } f) factor = f; break;
             }
         }
 
@@ -235,9 +241,9 @@ internal static partial class Parser
         VariableLength? variable = null;
         if (isBinary) NotVariable("binary genes");
         else if (shape != GeneShape.Span) NotVariable("single-value and ref genes");
-        else if (variableArguments.Given)
+        else if (arguments.Variable)
         {
-            variable = ParseVariable(property, variableArguments, lengthGiven, location, diagnostics);
+            variable = ParseVariable(property, arguments, location, diagnostics);
             length = variable?.Max ?? 1;
         }
 
@@ -245,7 +251,7 @@ internal static partial class Parser
         {
             if (property.SetMethod is not null)
                 Report(diagnostics, Diagnostics.InvalidGeneShape, location, name, "Span<T> genes must be get-only");
-            if (length < 1 && !variableArguments.Given)
+            if (length < 1 && !arguments.Variable)
                 Report(diagnostics, Diagnostics.InvalidGeneShape, location, name, "Span<T> genes require Length >= 1");
         }
         else
@@ -255,8 +261,7 @@ internal static partial class Parser
             length = 1;
         }
 
-        if (!IsFinite(factor) || factor < 0)
-            Report(diagnostics, Diagnostics.InvalidMutationRateFactor, location, name, Format(factor));
+        CheckFactor(factor, name, location, diagnostics);
 
         if (element.TypeKind == TypeKind.Enum)
             return ParseEnumGene(property, (INamedTypeSymbol)element, shape, isBinary, domainAttr is not null, length, factor, location, compilation, diagnostics, errorsBefore, ct, variable);
@@ -322,8 +327,7 @@ internal static partial class Parser
 
         // ---- operators ------------------------------------------------------------------
         var kind = isBinary ? GeneKind.Binary : isInteger ? GeneKind.Integer : GeneKind.Real;
-        var mutation = ParseOperator(property, true, kind, shape, storage, compilation, location, diagnostics, variable is not null);
-        var crossover = VariableCrossover(ParseOperator(property, false, kind, shape, storage, compilation, location, diagnostics, variable is not null), variable);
+        var (mutation, crossover) = ParseOperators(property, kind, shape, storage, compilation, location, diagnostics, variable);
         string? randomMethod = isBinary ? null : RandomMethodOf(element, declaring, compilation, diagnostics);
 
         if (CountErrors(diagnostics) > errorsBefore) return null;
@@ -372,7 +376,8 @@ internal static partial class Parser
     /// <summary>T when the type is <c>Span&lt;T&gt;</c> or <c>ReadOnlySpan&lt;T&gt;</c>, else null.</summary>
     private static ITypeSymbol? SpanElement(ITypeSymbol type) =>
         type is INamedTypeSymbol { IsGenericType: true, TypeArguments.Length: 1 } named &&
-        FullName(named.OriginalDefinition) is "System.Span`1" or "System.ReadOnlySpan`1" ? ((INamedTypeSymbol)type).TypeArguments[0] : null;
+        (IsFullName(named.OriginalDefinition, "System.Span`1") || IsFullName(named.OriginalDefinition, "System.ReadOnlySpan`1"))
+            ? named.TypeArguments[0] : null;
 
     /// <summary>
     /// <c>[Gene] partial bool Name { get; set; }</c> or <c>[Gene(Length = n)] partial BitSet Name { get; }</c>:
@@ -390,7 +395,7 @@ internal static partial class Parser
             Invalid("use [Gene]; flags are always stored as one bit each");
         if (hasDomain)
             Invalid("[Domain] does not apply; the values are false and true");
-        if (property.ReturnsByRef || property.ReturnsByRefReadonly)
+        if (property.RefKind != RefKind.None)
             Invalid("a single bit cannot be returned by reference; declare it as 'partial bool Name { get; set; }' or 'partial BitSet Name { get; }'");
         else if (!isSet && property.Type.SpecialType != SpecialType.System_Boolean)
             Invalid("use 'partial BitSet Name { get; }' instead of Span<bool>");
@@ -400,12 +405,10 @@ internal static partial class Parser
             Invalid("BitSet genes require Length >= 1 (and at most 1073741823)");
         if (!isSet && length > 1 && property.Type.SpecialType == SpecialType.System_Boolean)
             Invalid("Length is only valid for BitSet genes");
-        if (!IsFinite(factor) || factor < 0)
-            Report(diagnostics, Diagnostics.InvalidMutationRateFactor, location, name, Format(factor));
+        CheckFactor(factor, name, location, diagnostics);
 
         var shape = isSet ? GeneShape.BitSet : GeneShape.Value;
-        var mutation = ParseOperator(property, true, GeneKind.Bool, shape, Storage.Bits, compilation, location, diagnostics);
-        var crossover = ParseOperator(property, false, GeneKind.Bool, shape, Storage.Bits, compilation, location, diagnostics);
+        var (mutation, crossover) = ParseOperators(property, GeneKind.Bool, shape, Storage.Bits, compilation, location, diagnostics);
         if (CountErrors(diagnostics) > errorsBefore) return null;
 
         int count = isSet ? length : 1;
@@ -444,8 +447,7 @@ internal static partial class Parser
         var kind = isSpan ? GeneKind.EnumSpan : GeneKind.Enum;
         var storage = Storage.Bits;
         if (isSpan) TryScalarStorage(enumType.EnumUnderlyingType!, out storage);
-        var mutation = ParseOperator(property, true, kind, shape, storage, compilation, location, diagnostics, variable is not null);
-        var crossover = VariableCrossover(ParseOperator(property, false, kind, shape, storage, compilation, location, diagnostics, variable is not null), variable);
+        var (mutation, crossover) = ParseOperators(property, kind, shape, storage, compilation, location, diagnostics, variable);
 
         if (CountErrors(diagnostics) > errorsBefore) return null;
 
@@ -484,8 +486,7 @@ internal static partial class Parser
             if (contiguousFromZero && !EqualsIndex(field.ConstantValue, expected))
                 contiguousFromZero = false;
             expected++;
-            string member = SyntaxFacts.GetKeywordKind(field.Name) != SyntaxKind.None ? "@" + field.Name : field.Name;
-            members.Add(enumType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + "." + member);
+            members.Add(enumType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + "." + Escaped(field.Name));
         }
         return members;
     }
@@ -508,7 +509,7 @@ internal static partial class Parser
     /// (n scalars), has no domain (the values are 0..n-1) and counts as n decision variables but one mutable unit.
     /// </summary>
     private static GeneModel? ParsePermutationGene(
-        IPropertySymbol property, AttributeData? geneAttr, bool isBinary, bool hasDomain,
+        IPropertySymbol property, AttributeData? geneAttr, GeneArguments arguments, bool isBinary, bool hasDomain,
         Compilation compilation, LocationInfo? location, List<DiagnosticInfo> diagnostics, int errorsBefore, CancellationToken ct)
     {
         string name = property.Name;
@@ -521,30 +522,20 @@ internal static partial class Parser
             return null;
         }
 
-        int length = 0;
-        double factor = 1;
-        foreach (var named in geneAttr.NamedArguments)
-        {
-            switch (named.Key)
-            {
-                case "Length": if (TryGet(named.Value, out int l)) length = Nominal(l); break;
-                case "MutationRateFactor": if (TryGetDouble(named.Value) is { } f) factor = f; break;
-            }
-        }
+        int length = Nominal(arguments.Length);
+        double factor = arguments.Factor;
 
         if (hasDomain) Invalid("[Domain] does not apply; the values are always 0..Length-1");
-        if (property.ReturnsByRef || property.ReturnsByRefReadonly || SpanElement(property.Type)?.SpecialType != SpecialType.System_Int32)
+        if (property.RefKind != RefKind.None || SpanElement(property.Type)?.SpecialType != SpecialType.System_Int32)
             Invalid("must be declared as 'partial Span<int> Name { get; }' (or ReadOnlySpan<int>)");
         else if (property.SetMethod is not null)
             Invalid("must be get-only: 'partial Span<int> Name { get; }'");
         if (length < 1) Invalid("requires Length >= 1");
         else if (length > int.MaxValue / 2) Invalid("Length is too large");
 
-        if (!IsFinite(factor) || factor < 0)
-            Report(diagnostics, Diagnostics.InvalidMutationRateFactor, location, name, Format(factor));
+        CheckFactor(factor, name, location, diagnostics);
 
-        var mutation = ParseOperator(property, true, GeneKind.Permutation, GeneShape.Span, Storage.Int32, compilation, location, diagnostics);
-        var crossover = ParseOperator(property, false, GeneKind.Permutation, GeneShape.Span, Storage.Int32, compilation, location, diagnostics);
+        var (mutation, crossover) = ParseOperators(property, GeneKind.Permutation, GeneShape.Span, Storage.Int32, compilation, location, diagnostics);
 
         if (CountErrors(diagnostics) > errorsBefore) return null;
 
@@ -634,10 +625,17 @@ internal static partial class Parser
         }
     }
 
-    private static OpModel ParseOperator(
-        IPropertySymbol property, bool mutation, GeneKind kind, GeneShape shape, Storage storage,
-        Compilation compilation, LocationInfo? location, List<DiagnosticInfo> diagnostics, bool variable = false) =>
-        ParseOperator(property.Name, property.GetAttributes(), mutation, kind, shape, storage, compilation, location, diagnostics, variable);
+    /// <summary>The mutation and crossover of a gene; a variable-length gene without a chosen crossover gets cut-and-splice.</summary>
+    private static (OpModel Mutation, OpModel Crossover) ParseOperators(
+        IPropertySymbol property, GeneKind kind, GeneShape shape, Storage storage,
+        Compilation compilation, LocationInfo? location, List<DiagnosticInfo> diagnostics, VariableLength? variable = null)
+    {
+        var attributes = property.GetAttributes();
+        bool isVariable = variable is not null;
+        return (
+            ParseOperator(property.Name, attributes, true, kind, shape, storage, compilation, location, diagnostics, isVariable),
+            VariableCrossover(ParseOperator(property.Name, attributes, false, kind, shape, storage, compilation, location, diagnostics, isVariable), variable));
+    }
 
     private static OpModel ParseOperator(
         string name, IEnumerable<AttributeData> attributes, bool mutation, GeneKind kind, GeneShape shape, Storage storage,

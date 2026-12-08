@@ -60,7 +60,7 @@ internal static partial class Parser
                 workspaces.Add(parsed);
             if (HasAttribute(method, OptionsAttribute)) optionsMethods.Add(method);
             if (HasAttribute(method, ShapeAttribute)) shapeMethods.Add(method);
-            if (HasAttribute(method, ConstraintAttribute) || HasAttribute(method, RepairAttribute) || HasAttribute(method, InitializeAttribute) || HasAttribute(method, RandomAttribute)) genomeMethods.Add(method);
+            if (GenomeMethodAttributes.Any(a => HasAttribute(method, a.Attribute))) genomeMethods.Add(method);
         }
 
         var fitness = new List<FitnessModel>();
@@ -183,7 +183,7 @@ internal static partial class Parser
             if (method.IsStatic) Invalid("must be an instance method of the problem");
             if (method.IsGenericMethod) Invalid("cannot be generic");
             if (method.Parameters.Length > 0) Invalid("must take no parameters");
-            if (method.ReturnsByRef || method.ReturnsByRefReadonly) Invalid("must not return by reference");
+            if (method.RefKind != RefKind.None) Invalid("must not return by reference");
             var owner = ShapeOwner(method, semanticModel, ct);
             if (owner is null)
             {
@@ -257,7 +257,7 @@ internal static partial class Parser
 
         if (method.Parameters.Length > 0) Invalid("cannot take parameters");
         if (method.IsGenericMethod) Invalid("cannot be generic");
-        if (method.ReturnsByRef || method.ReturnsByRefReadonly || !method.ReturnType.IsReferenceType)
+        if (method.RefKind != RefKind.None || !method.ReturnType.IsReferenceType)
             Invalid("must return a class, array or other reference type, so that changes to it are kept");
         string name = WorkspaceName(attribute) ?? method.Name;
         if (others.FirstOrDefault(o => o.Name == name) is { } same)
@@ -350,7 +350,7 @@ internal static partial class Parser
         if (method.ReturnType.TypeKind == TypeKind.Error) return null; // the compiler reports it
         var fitness = new List<(ISymbol Member, AttributeData Attribute)>();
         var constraints = new List<(ISymbol Member, AttributeData Attribute)>();
-        if (method.ReturnsByRef || method.ReturnsByRefReadonly || method.ReturnType is not INamedTypeSymbol { TypeKind: TypeKind.Struct } result)
+        if (method.RefKind != RefKind.None || method.ReturnType is not INamedTypeSymbol { TypeKind: TypeKind.Struct } result)
         {
             Invalid("must return a struct with [Fitness] and [Constraint] members, by value");
         }
@@ -478,7 +478,7 @@ internal static partial class Parser
     }
 
     private static bool ReturnsFloatOrDouble(IMethodSymbol method) =>
-        !method.ReturnsByRef && !method.ReturnsByRefReadonly &&
+        method.RefKind == RefKind.None &&
         method.ReturnType.SpecialType is SpecialType.System_Single or SpecialType.System_Double;
 
     private static FitnessModel? ParseFitness(INamedTypeSymbol owner, IMethodSymbol method, bool onProblem, List<DiagnosticInfo> diagnostics, List<Workspace>? workspaces = null)
@@ -533,7 +533,7 @@ internal static partial class Parser
             Report(diagnostics, Diagnostics.InvalidOptionsMethod, location, method.Name, "must be static on a genome (a genome has no instance when options are created)");
         if (method.IsGenericMethod)
             Report(diagnostics, Diagnostics.InvalidOptionsMethod, location, method.Name, "cannot be generic");
-        if (method.ReturnsByRef || method.ReturnsByRefReadonly || !IsFullName(method.ReturnType as INamedTypeSymbol, GaOptionsType))
+        if (method.RefKind != RefKind.None || !IsFullName(method.ReturnType as INamedTypeSymbol, GaOptionsType))
             Report(diagnostics, Diagnostics.InvalidOptionsMethod, location, method.Name, "must return GaOptions");
         bool takesDefaults = method.Parameters.Length == 1;
         if (method.Parameters.Length > 1 ||

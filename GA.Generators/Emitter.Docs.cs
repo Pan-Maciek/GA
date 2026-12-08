@@ -33,30 +33,26 @@ internal static partial class Emitter
         var rows = placed.SelectMany(p => p.IsVariable
             ? new[] { new[] { $"bytes [{p.LengthOffset}, {p.LengthOffset + 4})", p.Gene.Name + " length", $"int, the current length of {p.Gene.Name}" }, new[] { p.Where, p.Gene.Name, TypeText(p) } }
             : new[] { new[] { p.Where, p.Gene.Name, TypeText(p) } }).ToList();
-        var header = new[] { "Where", "Gene", "Type" };
-        var widths = Enumerable.Range(0, header.Length)
-            .Select(i => rows.Select(r => r[i].Length).DefaultIfEmpty(0).Max())
-            .Select((wd, i) => Math.Max(wd, header[i].Length))
-            .ToArray();
-        string Row(string[] cells) => "//   " + string.Join("   ", cells.Select((c, i) => c.PadRight(widths[i]))).TrimEnd();
+        // A table whose columns are as wide as their widest cell.
+        void Table(string[] header, List<string[]> cells)
+        {
+            var widths = Enumerable.Range(0, header.Length)
+                .Select(i => Math.Max(header[i].Length, cells.Select(r => r[i].Length).DefaultIfEmpty(0).Max()))
+                .ToArray();
+            foreach (var row in cells.Prepend(header))
+                w.Line("//   " + string.Join("   ", row.Select((c, i) => c.PadRight(widths[i]))).TrimEnd());
+        }
 
         w.Line("// -----------------------------------------------------------------------------");
         w.Line($"// Genome layout of {model.Name} (one individual):");
         w.Line("//");
-        w.Line(Row(header));
-        foreach (var r in rows) w.Line(Row(r));
+        Table(["Where", "Gene", "Type"], rows);
         if (nested.Count > 0)
         {
             // The nested genomes follow the own genes (bytes [0, ownSize)), one contiguous block of child records each.
-            var nestedRows = nested.Select(n => new[] { "bytes " + n.Range, n.Nested.Name, NestedTypeText(n) }).ToList();
-            var nestedHeader = new[] { "Block", "Gene", "Type" };
-            var nestedWidths = Enumerable.Range(0, nestedHeader.Length)
-                .Select(i => Math.Max(nestedHeader[i].Length, nestedRows.Max(r => r[i].Length))).ToArray();
-            string NestedRow(string[] cells) => "//   " + string.Join("   ", cells.Select((c, i) => c.PadRight(nestedWidths[i]))).TrimEnd();
             w.Line("//");
             w.Line($"//   Nested genomes follow the own genes (bytes [0, {ownSize}) of the record), each a block of child records:");
-            w.Line(NestedRow(nestedHeader));
-            foreach (var r in nestedRows) w.Line(NestedRow(r));
+            Table(["Block", "Gene", "Type"], nested.Select(n => new[] { "bytes " + n.Range, n.Nested.Name, NestedTypeText(n) }).ToList());
         }
         w.Line("//");
         int Scalars(Storage storage) => placed.Where(p => p.Gene.Storage == storage && !p.IsRuntime).Sum(p => p.Gene.Count);
@@ -136,7 +132,7 @@ internal static partial class Emitter
         }));
         if (g.MutationRateFactor != 1)
             lines.Add(("", g.MutationRateFactor == 0
-                ? "MutationRateFactor = 0: never mutated (crossover still applies)"
+                ? NeverMutated
                 : $"MutationRateFactor = {Number(g.MutationRateFactor)}: effective rate = min(1, mutation rate × {Number(g.MutationRateFactor)})"));
         if (g.IsSequenceMutated && g.Kind != GeneKind.Permutation)
             lines.Add(("", g.IsVariable() ? "only rearranges existing values: new values come from crossover, length mutation and initialisation"
@@ -147,12 +143,22 @@ internal static partial class Emitter
             lines.Add(("", g.IsVariable() ? $"defaults for variable-length {g.Kind.Label()} genes; override with an operator attribute"
                 : $"defaults for {g.Kind.Label()} genes; override with an operator attribute"));
 
-        w.Line("/// <remarks>");
-        w.Line("/// <para>Generated view into the genome's flat storage: reads and writes go straight to the population arrays.</para>");
+        var paragraphs = new List<string> { "Generated view into the genome's flat storage: reads and writes go straight to the population arrays." };
         if (g.Runtime)
-            w.Line($"/// <para>Sized at run time: {(g.IsVariable() ? "its MaxLength" : "its length")} is <c>Shape.{p.ShapeLength}</c>, given by the problem's <c>[Shape]</c> method. The gene follows all genes of constant size in the record, so their offsets stay constants.</para>");
+            paragraphs.Add($"Sized at run time: {(g.IsVariable() ? "its MaxLength" : "its length")} is <c>Shape.{p.ShapeLength}</c>, given by the problem's <c>[Shape]</c> method. The gene follows all genes of constant size in the record, so their offsets stay constants.");
         if (g.Variable is { } v)
-            w.Line($"/// <para>Variable length: the span holds {v.Min} to {p.LengthText} items, and its <c>Length</c> is the current length. Change it with <c>{Parser.SetLengthName(g.Name)}</c>, which clears dropped items; new items start as zero bytes, so write them. Items past the length stay zero, so copies and duplicate checks see equal genes as equal.</para>");
+            paragraphs.Add($"Variable length: the span holds {v.Min} to {p.LengthText} items, and its <c>Length</c> is the current length. Change it with <c>{Parser.SetLengthName(g.Name)}</c>, which clears dropped items; new items start as zero bytes, so write them. Items past the length stay zero, so copies and duplicate checks see equal genes as equal.");
+        WriteRemarks(w, paragraphs, lines);
+    }
+
+    private const string NeverMutated = "MutationRateFactor = 0: never mutated (crossover still applies)";
+
+    /// <summary>The remarks of a gene accessor: its paragraphs (XML already), then a key/value block.</summary>
+    private static void WriteRemarks(CodeWriter w, List<string> paragraphs, List<(string Key, string Value)> lines)
+    {
+        w.Line("/// <remarks>");
+        foreach (var paragraph in paragraphs)
+            w.Line($"/// <para>{paragraph}</para>");
         w.Line("/// <code>");
         foreach (var (key, value) in lines)
             w.Line($"/// {key.PadRight(10)} {Xml(value)}");
@@ -191,7 +197,7 @@ internal static partial class Emitter
         };
         if (g.MutationRateFactor != 1)
             lines.Add(("", g.MutationRateFactor == 0
-                ? "MutationRateFactor = 0: never mutated (crossover still applies)"
+                ? NeverMutated
                 : $"MutationRateFactor = {Number(g.MutationRateFactor)}: {child} is mutated with rate min(1, mutation rate × {Number(g.MutationRateFactor)}) (default {defaultRate})"));
         if (g.Variable is { } v)
         {
@@ -205,15 +211,10 @@ internal static partial class Emitter
                 var f = new Placed(item.Fields[i], item.Offsets[i]);
                 lines.Add(("", $"{f.Gene.Name}: {Domain(f)}, {MutationText(f, brief: true)}, {CrossoverText(f, brief: true)}"));
             }
-        w.Line("/// <remarks>");
-        w.Line($"/// <para>A view into the parent's record: {(g.IsSpan ? "each child" : "the child")} reads and writes the parent's own bytes, nothing is copied.</para>");
+        var paragraphs = new List<string> { $"A view into the parent's record: {(g.IsSpan ? "each child" : "the child")} reads and writes the parent's own bytes, nothing is copied." };
         if (g.Variable is { } variable)
-            w.Line($"/// <para>Variable length: the span holds {variable.Min} to {variable.Max} items, and its <c>Length</c> is the current length. Change it with <c>{Parser.SetLengthName(g.Name)}</c>, which clears dropped items; new items start as zero bytes, so write them. Items past the length stay zero.</para>");
-        w.Line("/// <code>");
-        foreach (var (key, value) in lines)
-            w.Line($"/// {key.PadRight(10)} {Xml(value)}");
-        w.Line("/// </code>");
-        w.Line("/// </remarks>");
+            paragraphs.Add($"Variable length: the span holds {variable.Min} to {variable.Max} items, and its <c>Length</c> is the current length. Change it with <c>{Parser.SetLengthName(g.Name)}</c>, which clears dropped items; new items start as zero bytes, so write them. Items past the length stay zero.");
+        WriteRemarks(w, paragraphs, lines);
     }
 
     private static void EmitNestedAccessor(CodeWriter w, PlacedNested n)
@@ -221,7 +222,7 @@ internal static partial class Emitter
         var g = n.Nested;
         var a = g.Accessors;
         string get = g.IsSpan
-            ? $"new global::GA.GenomeSpan<{g.ChildType}>(ref global::System.Runtime.CompilerServices.Unsafe.Add(ref this.__data, {n.Offset}), {g.Length})"
+            ? $"new global::GA.GenomeSpan<{g.ChildType}>(ref {Unsafe}.Add(ref this.__data, {n.Offset}), {g.Length})"
             : n.View("this");
         string? set = null;
         string type = g.PropertyType;
@@ -283,14 +284,22 @@ internal static partial class Emitter
         : p.Gene.IsInteger ? $"[{Text.Integer(p.Gene.Domain.IntegerMin)}, {Text.Integer(p.Gene.Domain.IntegerMax)}]"
         : $"[{Number(p.Gene.Domain.Min)}, {Number(p.Gene.Domain.Max)}]";
 
-    private static string MemberName(string fullyQualified) => fullyQualified.Substring(fullyQualified.LastIndexOf('.') + 1).TrimStart('@');
+    private static string MemberName(string fullyQualified) => ShortName(fullyQualified).TrimStart('@');
 
     private static string MutationText(Placed p, bool brief)
     {
         var mix = p.Gene.Mutation.Mix.AsArray();
         if (mix.Length == 0) return MutationText(p, p.Gene.Mutation, brief);
+        var shares = MixShares(mix);
+        return "one of: " + string.Join(brief ? ", " : "; ", mix.Select((m, i) => $"{MutationText(p, m, brief)} ({Number(Math.Round(100 * shares[i], 1))}%)"));
+    }
+
+    /// <summary>The probability of each mutation of a weighted mix: its share of the total weight.</summary>
+    private static double[] MixShares(OpModel[] mix)
+    {
+        // Relative to the largest weight, so that the sum cannot overflow.
         double largest = mix.Max(m => m.Weight), sum = mix.Sum(m => m.Weight / largest);
-        return "one of: " + string.Join(brief ? ", " : "; ", mix.Select(m => $"{MutationText(p, m, brief)} ({Number(Math.Round(100 * (m.Weight / largest) / sum, 1))}%)"));
+        return mix.Select(m => m.Weight / largest / sum).ToArray();
     }
 
     private static string MutationText(Placed p, OpModel op, bool brief)

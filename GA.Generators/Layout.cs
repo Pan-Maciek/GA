@@ -33,13 +33,9 @@ internal static class Layout
     /// Places a genome's own genes. Returns each gene's byte offset in the record (for bit-packed genes: its bit offset
     /// in the bit block, which starts at byte 0); <paramref name="ownSize"/> is the size of all of them, padded to 8 bytes
     /// (a long, so the parser can reject sizes beyond int).
-    /// </summary>
-    public static int[] Place(IEnumerable<GeneModel> genes, out int words, out long ownSize) => Place(genes, out words, out ownSize, out _);
-
-    /// <summary>
-    /// Like the other overload; <paramref name="lengthOffsets"/> is the byte offset of the <c>int</c> length of each
-    /// variable-length gene (-1 for the others). The length is a 4-byte block placed just before the gene's items in
-    /// declaration order, so genomes without such genes keep their layout.
+    /// <paramref name="lengthOffsets"/> is the byte offset of the <c>int</c> length of each variable-length gene (-1 for
+    /// the others). The length is a 4-byte block placed just before the gene's items in declaration order, so genomes
+    /// without such genes keep their layout.
     /// </summary>
     public static int[] Place(IEnumerable<GeneModel> genes, out int words, out long ownSize, out int[] lengthOffsets)
     {
@@ -110,7 +106,7 @@ internal static class Layout
     /// <summary>The size in bytes of a whole record: own genes plus every nested block (a long, so the parser can reject sizes beyond int).</summary>
     public static long RecordSize(IEnumerable<GeneModel> genes, IEnumerable<NestedModel> nested)
     {
-        Place(genes, out _, out long size);
+        Place(genes, out _, out long size, out _);
         foreach (var n in nested) size += BlockSize(n);
         return size;
     }

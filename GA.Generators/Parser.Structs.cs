@@ -65,7 +65,7 @@ internal static partial class Parser
             void Invalid(string reason) => Report(diagnostics, Diagnostics.InvalidRandom, LocationInfo.Of(method), method.Name, reason);
             if (result is not null)
                 Invalid($"is the second one of struct '{type.Name}'; only one is allowed");
-            else if (!method.IsStatic || method.IsGenericMethod || method.ReturnsByRef || method.ReturnsByRefReadonly ||
+            else if (!method.IsStatic || method.IsGenericMethod || method.RefKind != RefKind.None ||
                      !SymbolEqualityComparer.Default.Equals(method.ReturnType, type) || method.Parameters.Length != 1 || !IsRng(method.Parameters[0]))
                 Invalid($"of a struct must be 'static {type.Name} Name(ref Rng rng)'");
             else if (!compilation.IsSymbolAccessibleWithin(method, genome))
