@@ -599,6 +599,13 @@ internal static partial class Emitter
         }
     }
 
+    /// <summary>The <c>Rng.ChanceThreshold</c> of a constant probability, as a literal: <c>rng.Chance(t)</c> is <c>rng.NextDouble() &lt; p</c>.</summary>
+    private static string ChanceLiteral(double probability)
+    {
+        ulong threshold = probability > 0 ? (ulong)Math.Ceiling(Math.Min(probability, 1.0) * (1UL << 53)) : 0;
+        return threshold.ToString(CultureInfo.InvariantCulture) + "UL";
+    }
+
     private static string Long(double value) =>
         double.IsNaN(value) ? "0" : ((long)Math.Max(long.MinValue, Math.Min(long.MaxValue, value))).ToString(CultureInfo.InvariantCulture);
 

@@ -69,8 +69,9 @@ public static class RealOperators
         }
         double lo = double.CreateTruncating(min), hi = double.CreateTruncating(max);
         double halfScale = double.CreateTruncating(sigma) * (hi * 0.5 - lo * 0.5);
+        ulong chance = Rng.ChanceThreshold(rate);
         for (int i = 0; i < genes.Length; i++)
-            if (rng.NextDouble() < rate) GaussianOne(ref genes[i], min, max, halfScale, ref rng);
+            if (rng.Chance(chance)) GaussianOne(ref genes[i], min, max, halfScale, ref rng);
     }
 
     public static void Gaussian<T>(Span<T> genes, T min, T max, T sigma, GeometricSkip skip, ref Rng rng)
@@ -110,8 +111,9 @@ public static class RealOperators
         }
         double power = double.CreateTruncating(eta) + 1.0;
         Rng r = rng;
+        ulong chance = Rng.ChanceThreshold(rate);
         for (int i = 0; i < genes.Length; i++)
-            if (r.NextDouble() < rate) PolynomialOne(ref genes[i], min, max, power, ref r);
+            if (r.Chance(chance)) PolynomialOne(ref genes[i], min, max, power, ref r);
         rng = r;
     }
 
@@ -161,9 +163,10 @@ public static class RealOperators
         double width = hi - lo;
         bool finite = double.IsFinite(width);
         Rng r = rng;
+        ulong chance = Rng.ChanceThreshold(rate);
         for (int i = 0; i < genes.Length; i++)
         {
-            if (r.NextDouble() < rate)
+            if (r.Chance(chance))
             {
                 double t = r.NextDouble();
                 genes[i] = ToDomain(finite ? lo + width * t : lo * (1.0 - t) + hi * t, min, max);

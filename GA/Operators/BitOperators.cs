@@ -52,8 +52,9 @@ public static class BitOperators
             return;
         }
         Rng r = rng;
+        ulong chance = Rng.ChanceThreshold(rate);
         for (int p = offset, end = offset + count; p < end; p++)
-            if (r.NextDouble() < rate) bits[p >> 6] ^= 1UL << (p & 63);
+            if (r.Chance(chance)) bits[p >> 6] ^= 1UL << (p & 63);
         rng = r;
     }
 

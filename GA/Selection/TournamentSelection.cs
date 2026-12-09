@@ -18,11 +18,11 @@ internal sealed record TournamentSelection : Selection
         => Replacement ? new RandomDraw(Size, setup.HasConstraints) : new Dealt(Size, in setup);
 
     /// <summary>Winner of a tournament among random individuals other than <paramref name="excluded"/> (-1: none).</summary>
-    private static int Compete(in SelectionContext population, bool constrained, int size, double extra, int excluded, ref Rng rng)
+    private static int Compete(in SelectionContext population, bool constrained, int size, ulong extraChance, int excluded, ref Rng rng)
     {
         Rng r = rng;
         var scores = population.Scores;
-        if (extra > 0 && r.NextDouble() < extra) size++;
+        if (extraChance > 0 && r.Chance(extraChance)) size++;
         // Drawing from one fewer and stepping over the excluded index keeps the draw uniform without retries.
         int n = scores.Length, skipFrom = n;
         if (excluded >= 0)
@@ -69,12 +69,12 @@ internal sealed record TournamentSelection : Selection
     {
         private readonly bool _constrained = constrained;
         private readonly int _size = (int)size;
-        private readonly double _extra = size - (int)size; // probability of one more individual
+        private readonly ulong _extraChance = Rng.ChanceThreshold(size - (int)size); // of one more individual
 
         public override Parents Select(in SelectionContext population, int child, ref Rng rng)
         {
-            int first = Compete(in population, _constrained, _size, _extra, -1, ref rng);
-            return new Parents(first, Compete(in population, _constrained, _size, _extra, first, ref rng));
+            int first = Compete(in population, _constrained, _size, _extraChance, -1, ref rng);
+            return new Parents(first, Compete(in population, _constrained, _size, _extraChance, first, ref rng));
         }
     }
 
@@ -82,7 +82,7 @@ internal sealed record TournamentSelection : Selection
     private sealed class Dealt : Selector
     {
         private readonly int _size, _seats;
-        private readonly double _extra;
+        private readonly ulong _extraChance; // of the last seat taking part
         private readonly bool _constrained;
         private readonly int _population;
         private readonly int[] _cards;
@@ -90,7 +90,7 @@ internal sealed record TournamentSelection : Selection
         public Dealt(double size, in SelectionSetup setup)
         {
             _size = (int)size;
-            _extra = size - _size;
+            _extraChance = Rng.ChanceThreshold(size - _size);
             _seats = (int)Math.Ceiling(size);
             _constrained = setup.HasConstraints;
             _population = setup.Population;
@@ -112,14 +112,14 @@ internal sealed record TournamentSelection : Selection
         {
             int first = Winner(in population, 2 * child, ref rng), second = Winner(in population, 2 * child + 1, ref rng);
             // Only possible when the pair's cards come from two decks.
-            if (second == first) second = Compete(in population, _constrained, _size, _extra, first, ref rng);
+            if (second == first) second = Compete(in population, _constrained, _size, _extraChance, first, ref rng);
             return new Parents(first, second);
         }
 
         private int Winner(in SelectionContext population, int tournament, ref Rng rng)
         {
             var cards = _cards.AsSpan(tournament * _seats, _seats);
-            if (_extra > 0 && rng.NextDouble() >= _extra) cards = cards[..^1];
+            if (_extraChance > 0 && !rng.Chance(_extraChance)) cards = cards[..^1];
             int best = cards[0];
             if (!_constrained)
             {

@@ -37,17 +37,18 @@ public static class IntegerOperators
             return;
         }
         Rng r = rng;
+        ulong chance = Rng.ChanceThreshold(rate);
         if (Unsafe.SizeOf<T>() <= 8)
         {
             ulong lo64 = ToKey64(min), width64 = Width64(lo64, ToKey64(max));
             for (int i = 0; i < genes.Length; i++)
-                if (r.NextDouble() < rate) genes[i] = FromKey64<T>(lo64 + NextUInt64Range(ref r, width64));
+                if (r.Chance(chance)) genes[i] = FromKey64<T>(lo64 + NextUInt64Range(ref r, width64));
             rng = r;
             return;
         }
         UInt128 lo = ToKey(min), width = Width(lo, ToKey(max));
         for (int i = 0; i < genes.Length; i++)
-            if (r.NextDouble() < rate) genes[i] = FromKey<T>(lo + NextUInt128(ref r, width));
+            if (r.Chance(chance)) genes[i] = FromKey<T>(lo + NextUInt128(ref r, width));
         rng = r;
     }
 
@@ -85,19 +86,20 @@ public static class IntegerOperators
         }
         step = Math.Max(step, 1);
         Rng r = rng;
+        ulong chance = Rng.ChanceThreshold(rate);
         if (Unsafe.SizeOf<T>() <= 8)
         {
             ulong lo64 = ToKey64(min), hi64 = ToKey64(max);
             Width64(lo64, hi64);
             for (int i = 0; i < genes.Length; i++)
-                if (r.NextDouble() < rate) CreepOne64(ref genes[i], lo64, hi64, step, ref r);
+                if (r.Chance(chance)) CreepOne64(ref genes[i], lo64, hi64, step, ref r);
             rng = r;
             return;
         }
         UInt128 lo = ToKey(min), hi = ToKey(max);
         Width(lo, hi);
         for (int i = 0; i < genes.Length; i++)
-            if (r.NextDouble() < rate) CreepOne(ref genes[i], lo, hi, step, ref r);
+            if (r.Chance(chance)) CreepOne(ref genes[i], lo, hi, step, ref r);
         rng = r;
     }
 

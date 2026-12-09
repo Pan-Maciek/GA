@@ -168,8 +168,8 @@ public class PermutationGeneratorTests
         Assert.Empty(result.GeneratorDiagnostics);
         Assert.Empty(result.CompilationErrors);
         string g = result.Sources.Single();
-        Assert.Matches(@"if \(rng\.NextDouble\(\) < rate\) \{ double pick = rng\.NextDouble\(\); if \(pick < 0\.25d?\) global::GA\.SequenceOperators\.Inversion<int>\(.*, 1f, ref rng\); else if \(pick < 0\.75d?\) global::GA\.SequenceOperators\.OrOpt<int>\(.*, 1f, ref rng\); else global::GA\.SequenceOperators\.Swap<int>\(.*, 1f, ref rng\); \}", g);
-        Assert.Matches(@"if \(pick < 0\.5d?\) global::GA\.SequenceOperators\.Insertion<float>", g);
+        Assert.Matches(@"if \(rng\.NextDouble\(\) < rate\) \{ ulong pick = rng\.NextUInt64\(\) >> 11; if \(pick < 2251799813685248UL\) global::GA\.SequenceOperators\.Inversion<int>\(.*, 1f, ref rng\); else if \(pick < 6755399441055744UL\) global::GA\.SequenceOperators\.OrOpt<int>\(.*, 1f, ref rng\); else global::GA\.SequenceOperators\.Swap<int>\(.*, 1f, ref rng\); \}", g);
+        Assert.Matches(@"if \(pick < 4503599627370496UL\) global::GA\.SequenceOperators\.Insertion<float>", g);
         Assert.Contains("one of: inversion (25%), Or-opt (50%), swap (25%)", g);
         Assert.Matches(@"SequenceOperators\.Swap<int>\(.*, rate, ref rng\);", g); // a single mutation is called as before
         Assert.Contains("U = 3 mutable units", g);

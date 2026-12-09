@@ -43,6 +43,22 @@ public struct Rng
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public double NextDouble() => (long)(NextUInt64() >> 11) * (1.0 / (1UL << 53)); // signed: one instruction; ulong -> double needs a branchy sequence before AVX-512
 
+    /// <summary>
+    /// The bound for which <see cref="Chance"/> succeeds exactly when <see cref="NextDouble"/> &lt; <paramref name="probability"/>
+    /// would, so a loop tests each trial with one integer comparison. NaN and probabilities ≤ 0 never succeed; 1 and above always do.
+    /// </summary>
+    /// <remarks>
+    /// NextDouble is k·2^-53 for the integer k = NextUInt64() >> 11, so k·2^-53 &lt; p ⇔ k &lt; p·2^53 ⇔ k &lt; ⌈p·2^53⌉, and
+    /// p·2^53 is exact in double.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static ulong ChanceThreshold(double probability)
+        => probability > 0 ? (ulong)(long)Math.Ceiling(Math.Min(probability, 1.0) * (1UL << 53)) : 0;
+
+    /// <summary>One Bernoulli trial against a <see cref="ChanceThreshold"/>. Draws one number, as NextDouble does.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool Chance(ulong threshold) => (NextUInt64() >> 11) < threshold;
+
     /// <summary>Uniform in [0, exclusiveMax).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int NextInt(int exclusiveMax) => (int)Math.BigMul(NextUInt64(), (ulong)exclusiveMax, out _);

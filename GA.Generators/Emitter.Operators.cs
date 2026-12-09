@@ -667,9 +667,9 @@ internal static partial class Emitter
         double insert = Math.Min(1, v.Insert * factor), delete = Math.Min(1, v.Delete * factor);
         var call = new StringBuilder($"{{ ref int length = ref {length}; var items = {capacity};");
         if (insert > 0)
-            call.Append($" if (length < {max} && rng.NextDouble() < {Literal(insert, "double")}) {{ int at = global::GA.VariableLengthOperators.Insert<{itemType}>(items, ref length, ref rng); {fill} }}");
+            call.Append($" if (length < {max} && rng.Chance({ChanceLiteral(insert)})) {{ int at = global::GA.VariableLengthOperators.Insert<{itemType}>(items, ref length, ref rng); {fill} }}");
         if (delete > 0)
-            call.Append($" if (length > {v.Min} && rng.NextDouble() < {Literal(delete, "double")}) global::GA.VariableLengthOperators.Delete<{itemType}>(items, ref length, ref rng);");
+            call.Append($" if (length > {v.Min} && rng.Chance({ChanceLiteral(delete)})) global::GA.VariableLengthOperators.Delete<{itemType}>(items, ref length, ref rng);");
         call.Append(" }");
         return new MutationStep($"// {name}: {LengthMutationText(v, factor, brief: false)}.", call.ToString(), false, Independent: true);
     }
@@ -726,10 +726,10 @@ internal static partial class Emitter
         for (int i = 0; i < mix.Length - 1; i++)
         {
             upTo += shares[i];
-            branches.Add($"if (pick < {Literal(upTo, "double")}) {SequenceCall(p, mix[i], "1f")}");
+            branches.Add($"if (pick < {ChanceLiteral(upTo)}) {SequenceCall(p, mix[i], "1f")}");
         }
         branches.Add(SequenceCall(p, mix[mix.Length - 1], "1f"));
-        return $"if (rng.NextDouble() < {rate}) {{ double pick = rng.NextDouble(); {string.Join(" else ", branches)} }}";
+        return $"if (rng.NextDouble() < {rate}) {{ ulong pick = rng.NextUInt64() >> 11; {string.Join(" else ", branches)} }}";
     }
 
     /// <param name="items">The number of items to breed (an expression), instead of the gene's own; for the common prefix of variable-length genes.</param>

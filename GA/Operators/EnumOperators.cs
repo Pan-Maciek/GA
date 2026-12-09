@@ -49,8 +49,9 @@ public static class EnumOperators
         }
         if (values.Length < 2) return;
         Rng r = rng;
+        ulong chance = Rng.ChanceThreshold(rate);
         for (int i = 0; i < genes.Length; i++)
-            if (r.NextDouble() < rate) genes[i] = Other(genes[i], values, ref r);
+            if (r.Chance(chance)) genes[i] = Other(genes[i], values, ref r);
         rng = r;
     }
 
