@@ -274,28 +274,6 @@ public class FastPathTests
     }
 
     [Fact]
-    public void RecordHash_handles_all_lengths_and_avalanches_single_bit_flips()
-    {
-        var rng = new Rng(88);
-        foreach (int len in new[] { 0, 1, 3, 4, 7, 8, 15, 24, 31, 32, 33, 63, 64, 96, 257 })
-        {
-            var data = new byte[len];
-            for (int i = 0; i < len; i++) data[i] = (byte)rng.NextInt(256);
-            ulong h1 = RecordHash.Compute(data, 123);
-            ulong h2 = RecordHash.Compute(data, 123);
-            Assert.Equal(h1, h2);
-
-            if (len > 0)
-            {
-                data[len / 2] ^= 1;
-                ulong flipped = RecordHash.Compute(data, 123);
-                Assert.NotEqual(h1, flipped);
-                Assert.InRange(BitOperations.PopCount(h1 ^ flipped), 12, 52);
-            }
-        }
-    }
-
-    [Fact]
     public void Struct_span_uses_MutateSpan_and_rate_and_skip_overloads_agree()
     {
         var store = PopulationStorage.For<LargeStructSpanGenome>(2);

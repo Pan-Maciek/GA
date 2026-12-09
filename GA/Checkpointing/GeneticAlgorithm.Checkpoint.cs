@@ -51,17 +51,19 @@ public partial class GeneticAlgorithm<TGenome>
         MemoryMarshal.Write(start[12..], header.Length);
         stream.Write(start);
         stream.Write(header);
-        ulong checksum = RecordHash.Compute(header);
+        var checksum = new XxHash3();
+        checksum.Append(header);
         Write(_bestStore.AllBytes);
         Write(MemoryMarshal.AsBytes(_scores.AsSpan()));
         if (_constrained) Write(MemoryMarshal.AsBytes(_violations.AsSpan()));
         Write(_current.AllBytes);
-        stream.Write(MemoryMarshal.AsBytes(new ReadOnlySpan<ulong>(in checksum)));
+        ulong sum = checksum.GetCurrentHashAsUInt64();
+        stream.Write(MemoryMarshal.AsBytes(new ReadOnlySpan<ulong>(in sum)));
 
         void Write(ReadOnlySpan<byte> bytes)
         {
             stream.Write(bytes);
-            checksum = RecordHash.Compute(bytes, checksum);
+            checksum.Append(bytes);
         }
     }
 

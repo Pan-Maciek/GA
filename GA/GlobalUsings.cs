@@ -2,6 +2,7 @@ global using System.Buffers;
 global using System.ComponentModel;
 global using System.Diagnostics;
 global using System.Globalization;
+global using System.IO.Hashing;
 global using System.Numerics;
 global using System.Runtime.CompilerServices;
 global using System.Runtime.ExceptionServices;

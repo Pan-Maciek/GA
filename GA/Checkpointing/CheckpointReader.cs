@@ -5,13 +5,13 @@ namespace GA;
 internal sealed class CheckpointReader
 {
     private readonly Stream _stream;
-    private ulong _checksum;
+    private readonly XxHash3 _checksum = new();
 
     public CheckpointReader(Stream stream)
     {
         _stream = stream;
         byte[] header = CheckpointInfo.ReadHeader(stream);
-        _checksum = RecordHash.Compute(header);
+        _checksum.Append(header);
         Info = CheckpointInfo.Parse(header);
     }
 
@@ -20,14 +20,14 @@ internal sealed class CheckpointReader
     public void Read(Span<byte> target)
     {
         Fill(_stream, target);
-        _checksum = RecordHash.Compute(target, _checksum);
+        _checksum.Append(target);
     }
 
     public void VerifyChecksum()
     {
         ulong expected = 0;
         Fill(_stream, MemoryMarshal.AsBytes(new Span<ulong>(ref expected)));
-        if (expected != _checksum) throw new InvalidDataException("The checkpoint is damaged: its checksum does not match.");
+        if (expected != _checksum.GetCurrentHashAsUInt64()) throw new InvalidDataException("The checkpoint is damaged: its checksum does not match.");
     }
 
     public static void Fill(Stream stream, Span<byte> target)

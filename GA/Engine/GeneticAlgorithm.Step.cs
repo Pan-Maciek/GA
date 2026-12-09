@@ -100,7 +100,7 @@ public partial class GeneticAlgorithm<TGenome>
             EvaluateChildren(start, end);
             return;
         }
-        for (int i = start; i < end; i++) _hashes[i] = RecordHash.Compute(_next.RecordBytes(i));
+        for (int i = start; i < end; i++) _hashes[i] = XxHash3.HashToUInt64(_next.RecordBytes(i));
     }
 
     /// <summary>Scores bred and repaired children, except unchanged ones when those are skipped.</summary>

@@ -8,6 +8,9 @@
     <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);_PackGenerator</TargetsForTfmSpecificContentInPackage>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="System.IO.Hashing" Version="11.0.1" />
+  </ItemGroup>
+  <ItemGroup>
     <!-- The tests call the permutation crossovers with fixed cut points. -->
     <InternalsVisibleTo Include="GA.Tests" />
   </ItemGroup>

@@ -6,7 +6,7 @@ public partial class GeneticAlgorithm<TGenome>
     private void MutateDuplicates()
     {
         if (_mutationRate == 0) return;
-        for (int i = 0; i < _elite.Length; i++) _hashes[i] = RecordHash.Compute(_next.RecordBytes(i));
+        for (int i = 0; i < _elite.Length; i++) _hashes[i] = XxHash3.HashToUInt64(_next.RecordBytes(i));
         for (_duplicateRound = 0; _duplicateRound < DuplicateRounds && FindDuplicates(); _duplicateRound++)
             ForRange(_elite.Length, PopulationSize, _mutateDuplicatesRange, ref _duplicateTicks);
     }
@@ -45,7 +45,7 @@ public partial class GeneticAlgorithm<TGenome>
             for (int k = 0; k < MutationsPerRound && _next.RecordBytes(i).SequenceEqual(_next.RecordBytes(same)); k++)
                 TGenome.Mutate(_next.View<TGenome>(i), _mutationSkip, ref rng);
             _problem.Repair(_next, i, i + 1, _seed, stream + 1);
-            _hashes[i] = RecordHash.Compute(_next.RecordBytes(i));
+            _hashes[i] = XxHash3.HashToUInt64(_next.RecordBytes(i));
         }
     }
 }
