@@ -70,6 +70,9 @@ public sealed class MainView : UserControl
             new("Rockets", "Flight plans", Ui.Icons.Rocket, new RocketPage()),
             new("Landscape", "2D optimization", Ui.Icons.Landscape, new LandscapePage()),
             new("Epicycles", "Variable-length", Ui.Icons.Epicycle, new EpicyclePage()),
+            new("Game of Life", "BitSet seeds", Ui.Icons.Life, new LifePage()),
+            new("Orbital slingshot", "Gravity assist", Ui.Icons.Orbit, new OrbitPage()),
+            new("Art gallery", "Raycast lights", Ui.Icons.Light, new LightPage()),
             new("Selection race", "4-way compare", Ui.Icons.Race, new RacePage()),
         ];
 

@@ -482,6 +482,9 @@ public static class Ui
         public const string Rocket = "M12 3 C15 6, 16 10, 15 15 L12 18 L9 15 C8 10, 9 6, 12 3 Z M9 14 L5 17 L8 18 M15 14 L19 17 L16 18 M12 18 V21";
         public const string Landscape = "M3 18 L9 8 L14 14 L17 10 L21 18 Z M3 18 H21";
         public const string Epicycle = "M12 12 A6.5 6.5 0 1 0 12 12.01 M12 12 L17.5 8.5 M17.5 8.5 A3 3 0 1 0 17.5 8.51 M17.5 8.5 L20 6";
+        public const string Life = "M9.5 4 H14.5 V9 H9.5 Z M15 9.5 H20 V14.5 H15 Z M4 15 H9 V20 H4 Z M9.5 15 H14.5 V20 H9.5 Z M15 15 H20 V20 H15 Z";
+        public const string Orbit = "M12 12 A4 4 0 1 0 12 12.01 M4 17 C2 13.5, 6 7.5, 13.5 5.2 C19.5 3.5, 22 6.5, 20 10 C18 13.5, 10.5 18.8, 5 18 M19 6 A1.3 1.3 0 1 0 19 6.01";
+        public const string Light = "M12 3 A6 6 0 0 0 8 13.5 C8.8 14.3 9 15.2 9 16 H15 C15 15.2 15.2 14.3 16 13.5 A6 6 0 0 0 12 3 Z M9.5 19 H14.5 M10.5 21.5 H13.5";
         public const string Race = "M5 4 V20 M5 5 H18 L16 9 L18 13 H5";
         public const string Play = "M7 5 L19 12 L7 19 Z";
         public const string Pause = "M7 5 H10 V19 H7 Z M14 5 H17 V19 H14 Z";
