@@ -7,6 +7,7 @@ public sealed class Ground(float[] heights, float spacing)
 {
     public static readonly Ground Flat = new([0, 0], 1);
 
+    public bool IsFlat => ReferenceEquals(this, Flat);
     public float Spacing => spacing;
 
     public Vector2 Point(int index) => new(index * spacing, heights[Math.Clamp(index, 0, heights.Length - 1)]);
@@ -60,9 +61,10 @@ public struct BodySpring
 /// Joints connected by springs, in metres, kilograms and seconds. The same simulation scores a genome and replays it on
 /// screen, so what you see is what was scored.
 /// </summary>
-public sealed class SoftBody(int maxNodes, int maxSprings)
+public sealed class SoftBody(int maxNodes, int maxSprings) : IArenaBody
 {
     public const float TimeStep = 1 / 240f;
+    float IArenaBody.StepSize => TimeStep;
 
     private const float Drag = 0.3f; // of the air, per second
     private const int StepsPerCheck = 16;

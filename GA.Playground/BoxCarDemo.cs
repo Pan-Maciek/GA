@@ -152,7 +152,7 @@ public sealed partial class BoxCarProblem(Ground track, float maxMass, int corne
     private const float Stiffness = 5000, Damping = 15;
 }
 
-public sealed class BoxCarPage : DemoPage<BoxCar, ArenaFrame>
+public sealed class BoxCarPage : DemoPage<BoxCar, ArenaFrame<SoftBody>>
 {
     private static readonly IBrush BodyBrush = new SolidColorBrush(Color.Parse("#3B82F6"), 0.32);
     private static readonly IPen BodyPen = new Pen(new SolidColorBrush(Color.Parse("#2563EB")), 2.2, lineJoin: PenLineJoin.Round);
@@ -162,7 +162,7 @@ public sealed class BoxCarPage : DemoPage<BoxCar, ArenaFrame>
     private static readonly IBrush HubBrush = new SolidColorBrush(Color.Parse("#475569"));
     private static readonly IPen SpokePen = new Pen(new SolidColorBrush(Color.Parse("#475569")), 1.8, lineCap: PenLineCap.Round);
 
-    private readonly Arena _arena = new(Draw, 11);
+    private readonly Arena<SoftBody> _arena = new(Draw, 11);
     private readonly NumericUpDown _corners, _maxMass, _trackLength;
     private int _trackSeed = 1;
 
@@ -194,7 +194,7 @@ public sealed class BoxCarPage : DemoPage<BoxCar, ArenaFrame>
         if (previous.Genome.Radii.Length == ga.Best.Radii.Length) ga.Inject(previous.Genome, count);
     }
 
-    protected override ArenaFrame Capture(GeneticAlgorithm<BoxCar> ga)
+    protected override ArenaFrame<SoftBody> Capture(GeneticAlgorithm<BoxCar> ga)
     {
         var problem = (BoxCarProblem)ga.Problem;
         return Arena.Capture(ga, g =>
@@ -205,7 +205,7 @@ public sealed class BoxCarPage : DemoPage<BoxCar, ArenaFrame>
         });
     }
 
-    protected override void Show(ArenaFrame frame) => _arena.Show(frame);
+    protected override void Show(ArenaFrame<SoftBody> frame) => _arena.Show(frame);
 
     private static void Draw(DrawingContext context, SoftBody body, Func<Vector2, Point> toScreen, double scale)
     {

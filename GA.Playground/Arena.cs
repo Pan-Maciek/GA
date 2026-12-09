@@ -8,23 +8,37 @@ using Avalonia.Threading;
 
 namespace GA.Playground;
 
+/// <summary>A simulated body that can race in an <see cref="Arena{TBody}"/>.</summary>
+public interface IArenaBody
+{
+    Ground Ground { get; }
+    float StepSize { get; }
+    float Time { get; }
+    float Distance { get; }
+    float FinishLine { get; }
+    bool Finished { get; }
+    float CenterX();
+    void Restart();
+    void Step();
+}
+
 /// <summary>Bodies of one generation, ready to run. Body 0 is the best ever.</summary>
-public sealed record ArenaFrame(int Generation, SoftBody[] Bodies);
+public sealed record ArenaFrame<TBody>(int Generation, TBody[] Bodies) where TBody : IArenaBody;
 
 /// <summary>Draws one body; <paramref name="toScreen"/> converts metres, <paramref name="scale"/> is pixels per metre.</summary>
-public delegate void DrawBody(DrawingContext context, SoftBody body, Func<Vector2, Point> toScreen, double scale);
+public delegate void DrawBody<in TBody>(DrawingContext context, TBody body, Func<Vector2, Point> toScreen, double scale);
 
 /// <summary>Lets the bodies of a generation race in real time, then goes on with the newest generation.</summary>
-public sealed class Arena : Control
+public sealed class Arena<TBody> : Control where TBody : IArenaBody
 {
     private static readonly Color FinishColor = Color.Parse("#10B981");
     private static readonly IPen FinishPen = new Pen(new SolidColorBrush(FinishColor), 2.5, new DashStyle([6, 4], 0));
     private static readonly IBrush FinishBrush = new SolidColorBrush(FinishColor);
 
-    private readonly DrawBody _draw;
+    private readonly DrawBody<TBody> _draw;
     private readonly double _metres;
     private readonly DispatcherTimer _timer;
-    private ArenaFrame? _shown, _newest;
+    private ArenaFrame<TBody>? _shown, _newest;
     private Vector2 _camera;
     private int _rest;
     private long _lastTick;
@@ -32,7 +46,7 @@ public sealed class Arena : Control
 
     /// <param name="draw">Draws a body.</param>
     /// <param name="metres">Height of the visible part of the world.</param>
-    public Arena(DrawBody draw, double metres)
+    public Arena(DrawBody<TBody> draw, double metres)
     {
         (_draw, _metres) = (draw, metres);
         _timer = new DispatcherTimer(TimeSpan.FromMilliseconds(16), DispatcherPriority.Background, (_, _) => Advance());
@@ -46,7 +60,7 @@ public sealed class Arena : Control
         InvalidateVisual();
     }
 
-    public void Show(ArenaFrame frame)
+    public void Show(ArenaFrame<TBody> frame)
     {
         _newest = frame;
         if (_shown == null) Play(frame);
@@ -58,7 +72,7 @@ public sealed class Arena : Control
         if (_newest != null) Play(_newest);
     }
 
-    private void Play(ArenaFrame frame)
+    private void Play(ArenaFrame<TBody> frame)
     {
         foreach (var body in frame.Bodies) body.Restart(); // the same frame again during a pause
         (_shown, _rest) = (frame, 0);
@@ -90,7 +104,7 @@ public sealed class Arena : Control
         double seconds = Math.Min(0.1, Stopwatch.GetElapsedTime(_lastTick).TotalSeconds);
         _lastTick = Stopwatch.GetTimestamp();
         if (_shown == null) return;
-        _unplayed += seconds / SoftBody.TimeStep;
+        _unplayed += seconds / _shown.Bodies[0].StepSize;
         int steps = (int)_unplayed;
         _unplayed -= steps;
         foreach (var body in _shown.Bodies)
@@ -214,15 +228,19 @@ public sealed class Arena : Control
         new(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, new Typeface(Ui.MonoFont), 11, brush);
 
     protected override void OnPointerPressed(Avalonia.Input.PointerPressedEventArgs e) => Skip();
+}
 
+public static class Arena
+{
     /// <summary>Every body of a generation would hide the others, so only a sample races.</summary>
-    public static ArenaFrame Capture<TGenome>(GeneticAlgorithm<TGenome> ga, Func<TGenome, SoftBody> build)
+    public static ArenaFrame<TBody> Capture<TGenome, TBody>(GeneticAlgorithm<TGenome> ga, Func<TGenome, TBody> build)
         where TGenome : IGenome<TGenome>, allows ref struct
+        where TBody : IArenaBody
     {
         const int shown = 10;
-        var bodies = new SoftBody[Math.Min(shown, ga.PopulationSize)];
+        var bodies = new TBody[Math.Min(shown, ga.PopulationSize)];
         for (int i = 0; i < bodies.Length; i++)
             bodies[i] = build(i == 0 ? ga.Best : ga[ga.PopulationSize - i]); // the first individuals are the elite
-        return new ArenaFrame(ga.Generation, bodies);
+        return new ArenaFrame<TBody>(ga.Generation, bodies);
     }
 }

@@ -64,7 +64,7 @@ public sealed class MainView : UserControl
         [
             new("Evolving images", "Polygons", Ui.Icons.Image, new ImagePage()),
             new("Salesman", "Permutations", Ui.Icons.Route, new TspPage()),
-            new("Creatures", "Soft-body walk", Ui.Icons.Creature, new CreaturePage()),
+            new("Creatures", "Running gaits", Ui.Icons.Creature, new CreaturePage()),
             new("Box cars", "Nested genomes", Ui.Icons.Car, new BoxCarPage()),
             new("Bridge", "Truss constraints", Ui.Icons.Bridge, new BridgePage()),
             new("Rockets", "Flight plans", Ui.Icons.Rocket, new RocketPage()),
