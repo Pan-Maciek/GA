@@ -272,3 +272,61 @@ public class RandomAllocationTests
         Assert.Equal(0, (GC.GetAllocatedBytesForCurrentThread() - before) / 300);
     }
 }
+
+public class ExponentialAndSkipTests
+{
+    [Fact]
+    public void NextExponential_follows_Exp1()
+    {
+        const int N = 400_000;
+        var rng = new Rng(31);
+        var samples = new double[N];
+        double sum = 0;
+        for (int i = 0; i < N; i++)
+        {
+            double e = rng.NextExponential();
+            Assert.True(e >= 0 && double.IsFinite(e));
+            samples[i] = e;
+            sum += e;
+        }
+        Assert.InRange(sum / N, 0.992, 1.008); // sd of the mean 0.0016
+        Array.Sort(samples);
+        // Kolmogorov–Smirnov distance against 1 - e^-x, over the bulk, the layer edges and the tail beyond R ≈ 7.7.
+        double worst = 0;
+        foreach (double x in new[] { 0.01, 0.05, 0.1, 0.3, 0.5, 0.75, 1, 1.5, 2, 3, 4, 5, 6, 7, 7.7, 8, 9, 10 })
+        {
+            double empirical = (double)LowerBound(samples, x) / N;
+            worst = Math.Max(worst, Math.Abs(empirical - (1 - Math.Exp(-x))));
+        }
+        Assert.True(worst < 0.004, $"KS distance {worst}");
+        double beyond8 = (double)(N - LowerBound(samples, 8)) / N;
+        Assert.InRange(beyond8, Math.Exp(-8) - 1.5e-4, Math.Exp(-8) + 1.5e-4);
+
+        static int LowerBound(double[] sorted, double x)
+        {
+            int i = Array.BinarySearch(sorted, x);
+            return i < 0 ? ~i : i;
+        }
+    }
+
+    [Theory]
+    [InlineData(0.3f)]
+    [InlineData(0.02f)]
+    public void Skips_are_geometric(float rate)
+    {
+        const int N = 300_000;
+        var skip = new GeometricSkip(rate);
+        var rng = new Rng(32);
+        var counts = new int[8];
+        for (int i = 0; i < N; i++)
+        {
+            int k = skip.Next(ref rng);
+            if (k < counts.Length) counts[k]++;
+        }
+        for (int k = 0; k < counts.Length; k++)
+        {
+            double p = rate * Math.Pow(1 - rate, k), sd = Math.Sqrt(N * p * (1 - p));
+            Assert.InRange(counts[k], N * p - 5 * sd, N * p + 5 * sd);
+        }
+    }
+}

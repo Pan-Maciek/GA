@@ -126,6 +126,64 @@ public struct Rng
         }
     }
 
+    /// <summary>Standard exponential sample, Exp(1) (256-layer Marsaglia &amp; Tsang Ziggurat): no logarithm in ~99% of draws.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public double NextExponential()
+    {
+        ulong raw = NextUInt64();
+        int idx = (int)(raw & 255);
+        // Multiples of 2^-53 in [0, 1), from the 53 bits above the 8 used for idx and 3 unused.
+        double val = (long)(raw >> 11) * (1.0 / (1UL << 53)) * ExponentialZiggurat.W[idx];
+        return val < ExponentialZiggurat.X[idx + 1] ? val : NextExponentialSlow(idx, val);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private double NextExponentialSlow(int idx, double val)
+    {
+        while (true)
+        {
+            // The base layer's overhang is the tail beyond R, which is R + Exp(1) again.
+            if (idx == 0) return ExponentialZiggurat.R - Math.Log(1.0 - NextDouble());
+            if (ExponentialZiggurat.Y[idx] + NextDouble() * (ExponentialZiggurat.Y[idx + 1] - ExponentialZiggurat.Y[idx]) < Math.Exp(-val))
+                return val;
+
+            ulong raw = NextUInt64();
+            idx = (int)(raw & 255);
+            val = (long)(raw >> 11) * (1.0 / (1UL << 53)) * ExponentialZiggurat.W[idx];
+            if (val < ExponentialZiggurat.X[idx + 1]) return val;
+        }
+    }
+
+    /// <summary>Layers of equal area V under e^-x: layer i ≥ 1 spans x in [0, X[i]) and y in [Y[i], Y[i + 1]).</summary>
+    private static class ExponentialZiggurat
+    {
+        public const double R = 7.69711747013104972;
+        private const double V = 3.9496598225815571993e-3;
+        public static readonly double[] W = new double[256];
+        public static readonly double[] X = new double[257];
+        public static readonly double[] Y = new double[257];
+
+        static ExponentialZiggurat()
+        {
+            double dn = R;
+            double f = Math.Exp(-dn);
+            X[1] = dn;
+            Y[1] = f;
+            W[0] = V / f; // the base layer with its tail, as a rectangle of the same area
+            for (int i = 2; i <= 255; i++)
+            {
+                f += V / dn;
+                dn = -Math.Log(f);
+                X[i] = dn;
+                Y[i] = f;
+                W[i - 1] = X[i - 1];
+            }
+            W[255] = X[255];
+            X[256] = 0.0;
+            Y[256] = 1.0;
+        }
+    }
+
     private static class Ziggurat
     {
         public const double R = 3.442619855899;

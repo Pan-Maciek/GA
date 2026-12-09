@@ -12,11 +12,11 @@ public readonly struct GeometricSkip
 
     /// <summary>
     /// Spans shorter than this are cheaper to mutate with one Bernoulli trial per element than
-    /// with the logarithms a <see cref="GeometricSkip"/> needs.
+    /// with the exponential draws a <see cref="GeometricSkip"/> needs.
     /// </summary>
     internal const int BernoulliThreshold = 8;
 
-    private readonly double _invLog;
+    private readonly double _scale; // 1 / -log(1 - rate): an Exp(1) draw times this, rounded down, is the skip
     private readonly float _rate;
     private readonly byte _mode; // 0 = sample, 1 = every element, 2 = never
 
@@ -29,7 +29,7 @@ public readonly struct GeometricSkip
         {
             // log(1 - rate) computed without cancellation: for tiny rates 1 - rate rounds to 1.
             double log = Log1p(-(double)rate);
-            if (double.IsFinite(log) && log < 0) _invLog = 1.0 / log;
+            if (double.IsFinite(log) && log < 0) _scale = -1.0 / log;
             else _mode = 2;
         }
     }
@@ -42,7 +42,7 @@ public readonly struct GeometricSkip
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static GeometricSkip Cached(ref GeometricSkip cache, float rate)
     {
-        if (cache._rate == rate && (cache._mode != 0 || cache._invLog != 0)) return cache;
+        if (cache._rate == rate && (cache._mode != 0 || cache._scale != 0)) return cache;
         return cache = new GeometricSkip(rate);
     }
 
@@ -51,9 +51,8 @@ public readonly struct GeometricSkip
     public int Next(ref Rng rng)
     {
         if (_mode != 0) return _mode == 1 ? 0 : Never;
-        // Uniform on the 2^52 odd multiples of 2^-53 in (0, 1): exact in IEEE-754 double, never 0 or 1.
-        double u = (long)((rng.NextUInt64() >> 11) | 1UL) * (1.0 / (1UL << 53));
-        double skip = Math.Log(u) * _invLog;
+        // P(skip ≥ k) = P(E ≥ k·λ) = e^(-k·λ) = (1 - rate)^k for E ~ Exp(1) and λ = -log(1 - rate): geometric.
+        double skip = rng.NextExponential() * _scale;
         // Catches NaN, +Inf and anything that would not fit an int.
         if (!(skip < Never) || skip < 0) return Never;
         return (int)skip;
