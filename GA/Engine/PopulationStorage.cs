@@ -1,3 +1,5 @@
+using System.Runtime.Intrinsics.X86;
+
 namespace GA;
 
 /// <summary>
@@ -100,6 +102,19 @@ public sealed unsafe class PopulationStorage
         CheckGenome<TGenome>();
         if ((uint)start > (uint)end || (uint)end > (uint)Size) ThrowRange(start, end);
         return ref *(_base + (nint)start * Stride<TGenome>());
+    }
+
+    /// <summary>
+    /// Hints the CPU to start loading individual <paramref name="i"/>'s record (its first 8 cache lines) into cache, so a
+    /// read a little later does not stall on memory. Changes nothing observable; does nothing without SSE.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void Prefetch(int i)
+    {
+        if (!Sse.IsSupported || _recordSize == 0) return;
+        byte* first = _base + (nint)i * _recordSize;
+        nint line = (nint)first & ~(nint)(CacheLine - 1), last = Math.Min((nint)(first + _recordSize - 1), line + 7 * CacheLine);
+        for (; line <= last; line += CacheLine) Sse.Prefetch0((void*)line);
     }
 
     /// <summary>All bytes of individual <paramref name="i"/>'s record.</summary>

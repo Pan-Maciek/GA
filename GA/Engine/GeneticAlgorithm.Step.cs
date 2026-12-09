@@ -74,10 +74,22 @@ public partial class GeneticAlgorithm<TGenome>
         var population = CreateSelectionContext();
         int elite = _elite.Length;
         bool skipUnchanged = _parentA.Length > 0;
+        // Selection runs one child ahead and prefetches the parents it picked, so their records (random rows of the
+        // population) are on their way into cache while the current child is bred. Each child has its own generator and
+        // selectors are stateless per child, so the results are the same as selecting just in time.
+        var nextRng = new Rng(_seed, (ulong)Generation, (ulong)start);
+        var (nextA, nextB) = start < end ? selector.Select(in population, start - elite, ref nextRng) : default;
         for (int i = start; i < end; i++)
         {
-            var rng = new Rng(_seed, (ulong)Generation, (ulong)i);
-            var (pa, pb) = selector.Select(in population, i - elite, ref rng);
+            var rng = nextRng;
+            var (pa, pb) = (nextA, nextB);
+            if (i + 1 < end)
+            {
+                nextRng = new Rng(_seed, (ulong)Generation, (ulong)(i + 1));
+                (nextA, nextB) = selector.Select(in population, i + 1 - elite, ref nextRng);
+                _current.Prefetch(nextA);
+                _current.Prefetch(nextB);
+            }
             TGenome child = _next.View<TGenome>(i);
 
             if (rng.NextFloat() < crossoverRate)
