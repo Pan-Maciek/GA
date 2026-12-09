@@ -17,10 +17,9 @@ public delegate void DrawBody(DrawingContext context, SoftBody body, Func<Vector
 /// <summary>Lets the bodies of a generation race in real time, then goes on with the newest generation.</summary>
 public sealed class Arena : Control
 {
-    private static readonly IBrush GroundBrush = new SolidColorBrush(Color.Parse("#7A8288"), 0.45);
-    private static readonly IBrush TextBrush = new SolidColorBrush(Color.Parse("#7A8288"));
-    private static readonly IPen MarkPen = new Pen(TextBrush);
-    private static readonly IPen FinishPen = new Pen(new SolidColorBrush(Color.Parse("#0AAC23")), 3);
+    private static readonly Color FinishColor = Color.Parse("#10B981");
+    private static readonly IPen FinishPen = new Pen(new SolidColorBrush(FinishColor), 2.5, new DashStyle([6, 4], 0));
+    private static readonly IBrush FinishBrush = new SolidColorBrush(FinishColor);
 
     private readonly DrawBody _draw;
     private readonly double _metres;
@@ -103,47 +102,116 @@ public sealed class Arena : Control
 
     public override void Render(DrawingContext context)
     {
-        context.FillRectangle(Brushes.Transparent, new Rect(Bounds.Size)); // makes the whole area clickable
-        if (_shown == null) return;
+        var area = new Rect(Bounds.Size);
+        bool dark = Ui.IsDark(this);
+
+        // Subtle atmospheric sky backdrop
+        var sky = new LinearGradientBrush
+        {
+            StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+            EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
+            GradientStops = dark
+                ? [new GradientStop(Color.Parse("#131823"), 0), new GradientStop(Color.Parse("#1B2230"), 1)]
+                : [new GradientStop(Color.Parse("#EDF3FB"), 0), new GradientStop(Color.Parse("#F8FAFD"), 1)],
+        };
+        context.FillRectangle(sky, area);
+
+        if (_shown == null)
+        {
+            Ui.DrawEmptyState(context, this, area, "Ready to evolve", "Press Start to watch each generation race in real time");
+            return;
+        }
+
         double scale = Bounds.Height / _metres;
         var camera = _camera;
-        Point ToScreen(Vector2 p) => new(Bounds.Width * 0.6 + (p.X - camera.X) * scale, Bounds.Height * 0.75 - (p.Y - camera.Y) * scale);
+        Point ToScreen(Vector2 p) => new(Bounds.Width * 0.6 + (p.X - camera.X) * scale, Bounds.Height * 0.74 - (p.Y - camera.Y) * scale);
 
         var ground = _shown.Bodies[0].Ground;
         float left = camera.X - (float)(Bounds.Width * 0.6 / scale), right = camera.X + (float)(Bounds.Width * 0.4 / scale);
+
+        // Subtle vertical parallax distance lines every 5 m
+        var gridPen = new Pen(new SolidColorBrush(dark ? Colors.White : Colors.Black, dark ? 0.05 : 0.06), 1);
+        for (int x = (int)MathF.Ceiling(left / 5) * 5; x <= right; x += 5)
+        {
+            double sx = ToScreen(new Vector2(x, 0)).X;
+            context.DrawLine(gridPen, new Point(sx, 0), new Point(sx, Bounds.Height));
+        }
+
+        // Ground fill + crisp surface contour
         var surface = new StreamGeometry();
+        var crust = new StreamGeometry();
         using (var path = surface.Open())
+        using (var edge = crust.Open())
         {
             int first = (int)MathF.Floor(left / ground.Spacing), last = (int)MathF.Ceiling(right / ground.Spacing);
-            path.BeginFigure(new Point(ToScreen(ground.Point(first)).X, Bounds.Height), isFilled: true);
-            for (int i = first; i <= last; i++) path.LineTo(ToScreen(ground.Point(i)));
+            var start = ToScreen(ground.Point(first));
+            path.BeginFigure(new Point(start.X, Bounds.Height), isFilled: true);
+            edge.BeginFigure(start, isFilled: false);
+            for (int i = first; i <= last; i++)
+            {
+                var pt = ToScreen(ground.Point(i));
+                path.LineTo(pt);
+                if (i > first) edge.LineTo(pt);
+            }
             path.LineTo(new Point(ToScreen(ground.Point(last)).X, Bounds.Height));
             path.EndFigure(isClosed: true);
+            edge.EndFigure(isClosed: false);
         }
-        context.DrawGeometry(GroundBrush, null, surface);
+
+        var earthBrush = new LinearGradientBrush
+        {
+            StartPoint = new RelativePoint(0, 0.55, RelativeUnit.Relative),
+            EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
+            GradientStops = dark
+                ? [new GradientStop(Color.Parse("#293345"), 0), new GradientStop(Color.Parse("#1A202D"), 1)]
+                : [new GradientStop(Color.Parse("#DCE4EE"), 0), new GradientStop(Color.Parse("#C9D4E2"), 1)],
+        };
+        var crustPen = new Pen(new SolidColorBrush(Color.Parse(dark ? "#4B5B78" : "#8A9BB2")), 2.5, lineJoin: PenLineJoin.Round);
+        context.DrawGeometry(earthBrush, null, surface);
+        context.DrawGeometry(null, crustPen, crust);
+
+        // Distance markers along ground
+        var markBrush = Ui.Resolve(this, Ui.TextMuted);
+        var markPen = new Pen(markBrush, 1.2);
         for (int x = (int)MathF.Ceiling(left / 5) * 5; x <= right; x += 5)
         {
             var at = ToScreen(new Vector2(x, ground.Height(x)));
-            context.DrawLine(MarkPen, at, at + new Point(0, 8));
-            context.DrawText(Text($"{x} m"), at + new Point(3, 6));
+            context.DrawLine(markPen, at, at + new Point(0, 8));
+            context.DrawText(Text($"{x} m", markBrush), at + new Point(4, 5));
         }
+
+        // Finish line banner
         float finish = _shown.Bodies[0].FinishLine;
-        if (float.IsFinite(finish))
+        if (float.IsFinite(finish) && finish >= left - 2 && finish <= right + 2)
         {
             var at = ToScreen(new Vector2(finish, ground.Height(finish)));
-            context.DrawLine(FinishPen, at, at - new Point(0, 4 * scale));
+            var top = at - new Point(0, 4.2 * scale);
+            context.DrawLine(FinishPen, at, top);
+            var flag = new FormattedText("FINISH", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+                new Typeface(Typeface.Default.FontFamily, FontStyle.Normal, FontWeight.Bold), 10.5, Brushes.White);
+            var flagRect = new Rect(top.X, top.Y, flag.Width + 12, flag.Height + 6);
+            context.DrawRectangle(FinishBrush, null, flagRect, 4, 4);
+            context.DrawText(flag, new Point(flagRect.X + 6, flagRect.Y + 3));
         }
 
-        for (int i = _shown.Bodies.Length - 1; i >= 0; i--) // the best one last, on top
-            using (context.PushOpacity(i == 0 ? 1 : 0.25))
+        // Bodies: runners translucent behind, best ever solid on top
+        for (int i = _shown.Bodies.Length - 1; i >= 0; i--)
+            using (context.PushOpacity(i == 0 ? 1 : 0.22))
                 _draw(context, _shown.Bodies[i], ToScreen, scale);
+
+        // Floating HUD pills
         var best = _shown.Bodies[0];
-        context.DrawText(Text(FormattableString.Invariant(
-            $"generation {_shown.Generation}, best: {best.Distance:0.0} m after {best.Time:0.0} s. Click for the newest generation.")), new Point(6, 4));
+        double dist = Math.Abs(best.Distance) < 0.05 ? 0 : best.Distance;
+        Ui.DrawHudPill(context, this, new Point(10, 10),
+            FormattableString.Invariant($"Gen {_shown.Generation}  ·  Best {dist:0.0} m  ·  {best.Time:0.0} s"),
+            dot: Ui.Resolve(this, Ui.Accent));
+        var hint = new FormattedText("Click to jump to newest generation", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+            Typeface.Default, 11, markBrush);
+        context.DrawText(hint, new Point(Bounds.Width - hint.Width - 12, 14));
     }
 
-    private static FormattedText Text(string text) =>
-        new(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, Typeface.Default, 12, TextBrush);
+    private static FormattedText Text(string text, IBrush brush) =>
+        new(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, new Typeface(Ui.MonoFont), 11, brush);
 
     protected override void OnPointerPressed(Avalonia.Input.PointerPressedEventArgs e) => Skip();
 

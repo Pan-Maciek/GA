@@ -106,13 +106,18 @@ public sealed partial class WalkingProblem(float gravity, float seconds, float m
 
 public sealed class CreaturePage : DemoPage<Creature, ArenaFrame>
 {
-    private static readonly IBrush JointBrush = new SolidColorBrush(Color.Parse("#257DE0"));
-    private static readonly IBrush HeadBrush = new SolidColorBrush(Color.Parse("#F2A600"));
-    private static readonly IPen BonePen = new Pen(new SolidColorBrush(Color.Parse("#7A8288")), 5, lineCap: PenLineCap.Round);
-    private static readonly IBrush MuscleBrush = new SolidColorBrush(Color.Parse("#EC4647"));
+    private static readonly IBrush JointBrush = new SolidColorBrush(Color.Parse("#3B82F6"));
+    private static readonly IPen JointRimPen = new Pen(new SolidColorBrush(Colors.White, 0.85), 1.8);
+    private static readonly IBrush HeadBrush = new SolidColorBrush(Color.Parse("#F59E0B"));
+    private static readonly IBrush HeadGlow = new SolidColorBrush(Color.Parse("#F59E0B"), 0.25);
+    private static readonly IBrush EyeBrush = new SolidColorBrush(Color.Parse("#1E293B"));
+    private static readonly IPen BoneOutlinePen = new Pen(new SolidColorBrush(Color.Parse("#334155")), 6.5, lineCap: PenLineCap.Round);
+    private static readonly IPen BoneCorePen = new Pen(new SolidColorBrush(Color.Parse("#94A3B8")), 3.5, lineCap: PenLineCap.Round);
 
     private readonly Arena _arena = new(Draw, 6);
     private readonly NumericUpDown _gravity, _seconds, _sliding, _airborne;
+
+    protected override bool HasConstraints => true;
 
     public CreaturePage() : base(new EngineDefaults(Population: 200, Tournament: 3, MutationRate: 0.03, GenerationsPerSecond: 10))
     {
@@ -120,7 +125,8 @@ public sealed class CreaturePage : DemoPage<Creature, ArenaFrame>
         _seconds = AddNumber("Seconds", 4, 30, 12, 1);
         _sliding = AddNumber("Max. sliding (%)", 0, 1000, 10, 5);
         _airborne = AddNumber("Max. airborne (%)", 0, 100, 20, 5);
-        Build(Group("Race", _arena), "Creatures of joints, grey bones and red muscles that swing to a common beat. The yellow head must not touch the ground. Fitness is the distance in metres; a run is only feasible within the limits for sliding and airborne time. Try the gravity of the moon (1.6).");
+        Build("Walking Creatures", Group("Race arena", Ui.Well(_arena)),
+            "Creatures of joints, bones and muscles swinging to a common beat. The amber head must not touch the ground. Try moon gravity (1.6 m/s²).");
     }
 
     protected override IProblem<Creature> CreateProblem()
@@ -147,17 +153,37 @@ public sealed class CreaturePage : DemoPage<Creature, ArenaFrame>
         foreach (var spring in body.Springs)
         {
             Vector2 a = body.Nodes[spring.A].Position, b = body.Nodes[spring.B].Position;
-            // A contracted muscle is thick, a stretched one thin.
-            var pen = spring.Amplitude > 0
-                ? new Pen(MuscleBrush, Math.Clamp(7 * spring.Length / Math.Max(0.1f, Vector2.Distance(a, b)), 3, 14), lineCap: PenLineCap.Round)
-                : BonePen;
-            context.DrawLine(pen, toScreen(a), toScreen(b));
+            Point pa = toScreen(a), pb = toScreen(b);
+            if (spring.Amplitude > 0)
+            {
+                double ratio = spring.Length / Math.Max(0.1f, Vector2.Distance(a, b));
+                double width = Math.Clamp(7 * ratio, 3.5, 13);
+                double flex = Math.Clamp((ratio - 0.8) / 0.4, 0, 1);
+                var muscleColor = Color.FromRgb((byte)(239 + flex * 8), (byte)(95 - flex * 35), (byte)(95 - flex * 30));
+                context.DrawLine(new Pen(new SolidColorBrush(muscleColor), width, lineCap: PenLineCap.Round), pa, pb);
+                context.DrawLine(new Pen(new SolidColorBrush(Colors.White, 0.25), Math.Max(1.2, width * 0.28), lineCap: PenLineCap.Round), pa, pb);
+            }
+            else
+            {
+                context.DrawLine(BoneOutlinePen, pa, pb);
+                context.DrawLine(BoneCorePen, pa, pb);
+            }
         }
         for (int i = body.Nodes.Length - 1; i >= 0; i--) // the head on top
         {
-            double radius = body.Nodes[i].Mass > 1 ? 9 : 6;
-            if (i == 0) radius += 3;
-            context.DrawEllipse(i == 0 ? HeadBrush : JointBrush, null, toScreen(body.Nodes[i].Position), radius, radius);
+            var center = toScreen(body.Nodes[i].Position);
+            double radius = body.Nodes[i].Mass > 1 ? 8.5 : 6;
+            if (i == 0)
+            {
+                radius += 3;
+                context.DrawEllipse(HeadGlow, null, center, radius + 4.5, radius + 4.5);
+                context.DrawEllipse(HeadBrush, JointRimPen, center, radius, radius);
+                context.DrawEllipse(EyeBrush, null, center + new Point(radius * 0.35, -radius * 0.15), 2, 2);
+            }
+            else
+            {
+                context.DrawEllipse(JointBrush, JointRimPen, center, radius, radius);
+            }
         }
     }
 }

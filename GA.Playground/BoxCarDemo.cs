@@ -18,45 +18,46 @@ public readonly ref partial struct CarEngine
 public readonly ref partial struct CarWheel
 {
     [Gene] public partial bool Mounted { get; set; }
-    [Gene, Domain(0, BoxCar.Corners - 1)] public partial ref int Corner { get; }
+    [Gene, Domain(0, BoxCar.MaxCorners - 1)] public partial ref int Corner { get; }
     [Gene, Domain(0.2, 0.8)] public partial ref float Radius { get; }
     [Gene] public partial Tyre Tyre { get; set; }
 }
 
-/// <summary>A body with eight corners around its centre, an engine and up to four wheels on the corners.</summary>
+/// <summary>A runtime-sized chassis around its centre, an engine and up to four wheels on the corners.</summary>
 [Genome]
 public readonly ref partial struct BoxCar
 {
-    public const int Corners = 8, WheelCount = 4;
+    public const int MaxCorners = 24, WheelCount = 4;
 
-    [Gene(Length = Corners), Domain(0.4, 1.8)] public partial Span<float> Radii { get; }
+    [Gene(Length = Gene.Runtime), Domain(0.4, 1.8)] public partial Span<float> Radii { get; }
     [Gene] public partial CarEngine Engine { get; }
     [Gene(Length = WheelCount)] public partial GenomeSpan<CarWheel> Wheels { get; }
 }
 
 /// <summary>Drive as far as possible along a track that gets rougher, without exceeding the weight limit.</summary>
 [Problem]
-public sealed partial class BoxCarProblem(Ground track, float maxMass)
+public sealed partial class BoxCarProblem(Ground track, float maxMass, int corners, float finishLine)
 {
-    public const float FinishLine = 200;
-
     private const float Seconds = 60, AreaDensity = 8, WheelDensity = 14; // kg per m²
-    private const int Center = BoxCar.Corners;
+    private int Center => corners;
+
+    [Shape]
+    public BoxCar.Shape Shape() => new(radiiLength: corners);
 
     [Options]
     public GaOptions Options(GaOptions defaults) => defaults with { SkipUnchangedChildren = true }; // the simulation is slow
 
     [Workspace]
-    public static SoftBody CreateBody() => new(BoxCar.Corners + 1, 4 * BoxCar.Corners);
+    public SoftBody CreateBody() => new(corners + 1, 4 * corners);
 
     /// <summary>Flat at the start, then hills whose height grows, with small bumps on top.</summary>
-    public static Ground CreateTrack(int seed)
+    public static Ground CreateTrack(int seed, float finishLine)
     {
         var random = new Random(seed);
         var waves = new (double Length, double Height)[] { (31, 1.6), (17, 0.9), (9, 0.4), (3.7, 0.12) }
             .Select(w => (w.Length, w.Height, Phase: random.NextDouble() * 2 * Math.PI)).ToArray();
         const float spacing = 0.5f;
-        var heights = new float[(int)((FinishLine + 60) / spacing)];
+        var heights = new float[(int)((finishLine + 60) / spacing)];
         for (int i = 0; i < heights.Length; i++)
         {
             double x = i * spacing, roughness = Math.Clamp((x - 12) / 70, 0, 2.6);
@@ -73,7 +74,8 @@ public sealed partial class BoxCarProblem(Ground track, float maxMass)
         foreach (var wheel in g.Wheels)
         {
             if (!wheel.Mounted) continue;
-            while ((taken >> wheel.Corner & 1) != 0) wheel.Corner = (wheel.Corner + 1) % BoxCar.Corners;
+            wheel.Corner %= corners;
+            while ((taken >> wheel.Corner & 1) != 0) wheel.Corner = (wheel.Corner + 1) % corners;
             taken |= 1 << wheel.Corner;
         }
     }
@@ -104,7 +106,7 @@ public sealed partial class BoxCarProblem(Ground track, float maxMass)
         float area = 0;
         var radii = g.Radii;
         for (int i = 0; i < radii.Length; i++)
-            area += 0.5f * radii[i] * radii[(i + 1) % radii.Length] * MathF.Sin(2 * MathF.PI / BoxCar.Corners);
+            area += 0.5f * radii[i] * radii[(i + 1) % radii.Length] * MathF.Sin(2 * MathF.PI / radii.Length);
         return 10 + area * AreaDensity + EngineMass(g);
     }
 
@@ -114,11 +116,12 @@ public sealed partial class BoxCarProblem(Ground track, float maxMass)
     public void Build(BoxCar g, SoftBody body)
     {
         body.Clear();
-        (body.Ground, body.Duration, body.StallTime, body.FinishLine) = (track, Seconds, 3, FinishLine);
-        float engine = EngineMass(g), corner = (BodyMass(g) - engine) / BoxCar.Corners;
-        for (int i = 0; i < BoxCar.Corners; i++)
+        (body.Ground, body.Duration, body.StallTime, body.FinishLine) = (track, Seconds, 3, finishLine);
+        int n = corners;
+        float engine = EngineMass(g), corner = (BodyMass(g) - engine) / n;
+        for (int i = 0; i < n; i++)
         {
-            var (sin, cos) = MathF.SinCos(2 * MathF.PI * i / BoxCar.Corners);
+            var (sin, cos) = MathF.SinCos(2 * MathF.PI * i / n);
             body.Add(new BodyNode { Position = new Vector2(5, 0) + g.Radii[i] * new Vector2(cos, sin), Mass = corner, Friction = 0.3f });
         }
         body.Add(new BodyNode { Position = new Vector2(5, 0), Mass = engine, Friction = 0.3f });
@@ -129,18 +132,17 @@ public sealed partial class BoxCarProblem(Ground track, float maxMass)
         foreach (var wheel in g.Wheels)
         {
             if (!wheel.Mounted) continue;
-            ref var node = ref body.Nodes[wheel.Corner];
+            ref var node = ref body.Nodes[wheel.Corner % n];
             node.Mass += WheelMass(wheel);
             node.Radius = wheel.Radius;
             node.Friction = wheel.Tyre switch { Tyre.Slick => 0.5f, Tyre.Road => 0.9f, _ => 1.4f };
             (node.Torque, node.TopSpeed) = (g.Engine.Torque / mounted, g.Engine.TopSpeed);
         }
 
-        const int n = BoxCar.Corners;
         for (int i = 0; i < n; i++)
         {
             body.Connect(i, (i + 1) % n, Stiffness, Damping);
-            body.Connect(i, (i + 2) % n, Stiffness, Damping);
+            if (n > 4) body.Connect(i, (i + 2) % n, Stiffness, Damping);
             body.Connect(i, Center, Stiffness, Damping);
             if (i < n / 2) body.Connect(i, i + n / 2, Stiffness, Damping);
         }
@@ -152,30 +154,44 @@ public sealed partial class BoxCarProblem(Ground track, float maxMass)
 
 public sealed class BoxCarPage : DemoPage<BoxCar, ArenaFrame>
 {
-    private static readonly IBrush BodyBrush = new SolidColorBrush(Color.Parse("#257DE0"), 0.5);
-    private static readonly IPen BodyPen = new Pen(new SolidColorBrush(Color.Parse("#2370CD")), 2, lineJoin: PenLineJoin.Round);
-    private static readonly IBrush WheelBrush = new SolidColorBrush(Color.Parse("#4A5056"));
-    private static readonly IPen SpokePen = new Pen(Brushes.White, 2);
+    private static readonly IBrush BodyBrush = new SolidColorBrush(Color.Parse("#3B82F6"), 0.32);
+    private static readonly IPen BodyPen = new Pen(new SolidColorBrush(Color.Parse("#2563EB")), 2.2, lineJoin: PenLineJoin.Round);
+    private static readonly IPen StrutPen = new Pen(new SolidColorBrush(Color.Parse("#60A5FA"), 0.45), 1.2);
+    private static readonly IBrush TyreBrush = new SolidColorBrush(Color.Parse("#334155"));
+    private static readonly IBrush RimBrush = new SolidColorBrush(Color.Parse("#CBD5E1"));
+    private static readonly IBrush HubBrush = new SolidColorBrush(Color.Parse("#475569"));
+    private static readonly IPen SpokePen = new Pen(new SolidColorBrush(Color.Parse("#475569")), 1.8, lineCap: PenLineCap.Round);
 
     private readonly Arena _arena = new(Draw, 11);
-    private readonly NumericUpDown _maxMass;
-    private Ground _track = BoxCarProblem.CreateTrack(1);
+    private readonly NumericUpDown _corners, _maxMass, _trackLength;
+    private int _trackSeed = 1;
+
+    protected override bool HasConstraints => true;
 
     public BoxCarPage() : base(new EngineDefaults(Population: 100, Tournament: 3, MutationRate: 0.06, GenerationsPerSecond: 10))
     {
+        _corners = AddNumber("Chassis corners", 4, BoxCar.MaxCorners, 8, 1);
         _maxMass = AddNumber("Weight limit (kg)", 40, 400, 100, 10);
+        _trackLength = AddNumber("Track length (m)", 50, 500, 200, 50);
         AddButton("New track", () =>
         {
-            _track = BoxCarProblem.CreateTrack(Random.Shared.Next());
+            _trackSeed = Random.Shared.Next();
             RestartIfActive();
         });
-        Build(Group("Race", _arena), "Fitness is the distance in metres, up to the green finish line at 200 m, plus a bonus for speed. A car that gets stuck for 3 s is out. A new track during a run starts with the best car so far.");
+        Build("Box Cars", Group("Race track", Ui.Well(_arena)),
+            "Nested genomes with a runtime-sized chassis (4–24 corners). Distance up to the finish line plus a speed bonus; cars stuck for 3 s drop out.");
     }
 
     protected override IProblem<BoxCar> CreateProblem()
     {
         _arena.Reset();
-        return new BoxCarProblem(_track, (float)Read(_maxMass));
+        float finish = (float)Read(_trackLength);
+        return new BoxCarProblem(BoxCarProblem.CreateTrack(_trackSeed, finish), (float)Read(_maxMass), ReadInt(_corners), finish);
+    }
+
+    protected override void SeedWarm(GeneticAlgorithm<BoxCar> ga, Solution<BoxCar> previous, int count)
+    {
+        if (previous.Genome.Radii.Length == ga.Best.Radii.Length) ga.Inject(previous.Genome, count);
     }
 
     protected override ArenaFrame Capture(GeneticAlgorithm<BoxCar> ga)
@@ -183,7 +199,7 @@ public sealed class BoxCarPage : DemoPage<BoxCar, ArenaFrame>
         var problem = (BoxCarProblem)ga.Problem;
         return Arena.Capture(ga, g =>
         {
-            var body = BoxCarProblem.CreateBody();
+            var body = problem.CreateBody();
             problem.Build(g, body);
             return body;
         });
@@ -193,22 +209,38 @@ public sealed class BoxCarPage : DemoPage<BoxCar, ArenaFrame>
 
     private static void Draw(DrawingContext context, SoftBody body, Func<Vector2, Point> toScreen, double scale)
     {
+        int corners = body.Nodes.Length - 1;
         var outline = new StreamGeometry();
         using (var path = outline.Open())
         {
             path.BeginFigure(toScreen(body.Nodes[0].Position), isFilled: true);
-            for (int i = 1; i < BoxCar.Corners; i++) path.LineTo(toScreen(body.Nodes[i].Position));
+            for (int i = 1; i < corners; i++) path.LineTo(toScreen(body.Nodes[i].Position));
             path.EndFigure(isClosed: true);
         }
         context.DrawGeometry(BodyBrush, BodyPen, outline);
+
+        // Internal structural struts from engine center to chassis corners
+        var chassisCenter = toScreen(body.Nodes[corners].Position);
+        for (int i = 0; i < corners; i++)
+            context.DrawLine(StrutPen, chassisCenter, toScreen(body.Nodes[i].Position));
+        context.DrawEllipse(BodyPen.Brush, null, chassisCenter, 3.5, 3.5);
+
         foreach (ref readonly var node in body.Nodes)
         {
             if (node.Radius == 0) continue;
             var center = toScreen(node.Position);
             double radius = node.Radius * scale;
-            // The more grip, the thicker the tyre.
-            context.DrawEllipse(Brushes.Gray, new Pen(WheelBrush, 2 + 4 * node.Friction), center, radius - 1 - 2 * node.Friction, radius - 1 - 2 * node.Friction);
-            context.DrawLine(SpokePen, center, center + new Point(Math.Cos(node.Angle) * radius * 0.7, Math.Sin(node.Angle) * radius * 0.7));
+            // The more grip, the thicker the tyre wall.
+            double tyre = Math.Min(radius * 0.55, 2 + 4 * node.Friction);
+            double rimR = Math.Max(2, radius - tyre / 2);
+            context.DrawEllipse(RimBrush, new Pen(TyreBrush, tyre), center, rimR, rimR);
+            double spokeLen = Math.Max(1, (radius - tyre) * 0.9);
+            for (int s = 0; s < 3; s++)
+            {
+                double a = node.Angle + s * (2 * Math.PI / 3);
+                context.DrawLine(SpokePen, center, center + new Point(Math.Cos(a) * spokeLen, Math.Sin(a) * spokeLen));
+            }
+            context.DrawEllipse(HubBrush, null, center, Math.Max(2, radius * 0.16), Math.Max(2, radius * 0.16));
         }
     }
 }

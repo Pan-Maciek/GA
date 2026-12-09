@@ -26,15 +26,28 @@ public struct Polygon
     public PolygonCorners Corners;
 
     public const int Floats = 16, FirstCorner = 4, MaxCorners = 6;
+
+    /// <summary>Small, mostly transparent polygons are a much better start than large opaque ones.</summary>
+    [Random]
+    public static Polygon Create(ref Rng rng)
+    {
+        Polygon p = default;
+        p.R = rng.NextFloat();
+        p.G = rng.NextFloat();
+        p.B = rng.NextFloat();
+        p.A = 0.1f + 0.4f * rng.NextFloat();
+        float x = rng.NextFloat(), y = rng.NextFloat();
+        for (int i = 0; i < MaxCorners; i++)
+            p.Corners[i] = new Corner(Math.Clamp(x + 0.4f * (rng.NextFloat() - 0.5f), 0, 1), Math.Clamp(y + 0.4f * (rng.NextFloat() - 0.5f), 0, 1));
+        return p;
+    }
 }
 
-/// <summary>Polygons painted over each other in order. Uniform crossover (the default here) moves whole polygons.</summary>
+/// <summary>Polygons painted over each other in order, sized at run time via <see cref="Gene.Runtime"/>.</summary>
 [Genome]
 public readonly ref partial struct Painting
 {
-    public const int MaxPolygons = 300;
-
-    [Gene(Length = MaxPolygons), Domain(0, 1), Mutation<PolygonMutation>, UniformCrossover]
+    [Gene(Length = Gene.Runtime), Domain(0, 1), Mutation<PolygonMutation>, UniformCrossover]
     public partial Span<Polygon> Polygons { get; }
 }
 
@@ -109,26 +122,11 @@ public sealed partial class PolygonProblem
     public static Color ToColor(float a, float r, float g, float b) =>
         Color.FromArgb((byte)(a * 255 + 0.5f), (byte)(r * 255 + 0.5f), (byte)(g * 255 + 0.5f), (byte)(b * 255 + 0.5f));
 
+    [Shape]
+    public Painting.Shape Shape() => new(polygonsLength: Polygons);
+
     [Options]
     public GaOptions Options(GaOptions defaults) => defaults with { SkipUnchangedChildren = true }; // painting is slow
-
-    /// <summary>Small, mostly transparent polygons are a much better start than 150 large opaque ones.</summary>
-    [Initialize]
-    public void SmallPolygons(Painting g, ref Rng rng)
-    {
-        var all = MemoryMarshal.Cast<Polygon, float>(g.Polygons);
-        for (int i = 0; i < all.Length; i += Polygon.Floats)
-        {
-            var values = all.Slice(i, Polygon.Floats);
-            values[3] = 0.1f + 0.4f * rng.NextFloat();
-            float x = rng.NextFloat(), y = rng.NextFloat();
-            for (int k = Polygon.FirstCorner; k < values.Length; k += 2)
-            {
-                values[k] = Math.Clamp(x + 0.4f * (rng.NextFloat() - 0.5f), 0, 1);
-                values[k + 1] = Math.Clamp(y + 0.4f * (rng.NextFloat() - 0.5f), 0, 1);
-            }
-        }
-    }
 
     [Workspace]
     private float[] CreateCanvas() => new float[_target.Length];
@@ -139,7 +137,7 @@ public sealed partial class PolygonProblem
         var canvas = buffer.AsSpan();
         int plane = _width * _height;
         for (int c = 0; c < 3; c++) canvas.Slice(c * plane, plane).Fill(_background[c]);
-        var polygons = MemoryMarshal.Cast<Polygon, float>(g.Polygons[..Polygons]);
+        var polygons = MemoryMarshal.Cast<Polygon, float>(g.Polygons);
         for (int k = 0; k < polygons.Length; k += Polygon.Floats) Fill(canvas, polygons.Slice(k, Polygon.Floats));
 
         var sum = Vector<float>.Zero;
@@ -228,8 +226,15 @@ public sealed class PaintingView : Control
 
     public override void Render(DrawingContext context)
     {
+        if (_frame == null)
+        {
+            Ui.DrawEmptyState(context, this, new Rect(Bounds.Size), "No polygons yet", "Press Start to approximate the source image");
+            return;
+        }
         double width = Math.Min(Bounds.Width, Bounds.Height * Aspect), height = width / Aspect;
-        Draw(context, new Rect((Bounds.Width - width) / 2, (Bounds.Height - height) / 2, width, height));
+        var area = new Rect((Bounds.Width - width) / 2, (Bounds.Height - height) / 2, width, height);
+        Draw(context, area);
+        context.DrawRectangle(null, new Pen(Ui.Resolve(this, Ui.BorderSubtle), 1), area);
     }
 
     /// <summary>Polygons are resolution independent, so they are drawn sharp at any size.</summary>
@@ -268,22 +273,25 @@ public sealed class ImagePage : DemoPage<Painting, PaintingFrame>
     public ImagePage() : base(new EngineDefaults(Population: 50, Tournament: 2, MutationRate: 0.01))
     {
         _change = AddNumber("Mutation change", 0.01, 1, 0.1, 0.01);
-        _corners = AddNumber("Polygon length", 3, Polygon.MaxCorners, 4, 1);
-        _count = AddNumber("Polygon count", 1, Painting.MaxPolygons, 150, 10);
-        _width = AddNumber("Reference width", 10, 200, 50, 10);
-        _height = AddNumber("Reference height", 10, 200, 50, 10);
+        _corners = AddNumber("Polygon corners", 3, Polygon.MaxCorners, 4, 1);
+        _count = AddNumber("Polygon count", 1, 1000, 150, 10);
+        _width = AddNumber("Reference width", 10, 300, 50, 10);
+        _height = AddNumber("Reference height", 10, 300, 50, 10);
         AddButton("Open…", Open);
         AddButton("Save…", Save);
 
         using (var stream = AssetLoader.Open(new Uri("avares://GA.Playground/Assets/mona-lisa.jpg"))) _bitmap = new Bitmap(stream);
         _source.Source = _bitmap;
+        _painting.Aspect = _bitmap.Size.AspectRatio;
 
         var pictures = new Grid { ColumnDefinitions = new ColumnDefinitions("*,12,*") };
-        var right = Group("Polygon image", _painting);
+        var left = Group("Source image", Ui.Well(_source, new Thickness(8)));
+        var right = Group("Evolved polygons", Ui.Well(_painting, new Thickness(8)));
         Grid.SetColumn(right, 2);
-        pictures.Children.Add(Group("Source image", _source));
+        pictures.Children.Add(left);
         pictures.Children.Add(right);
-        Build(pictures, "Paints the source image with translucent polygons. The fitness compares at the reference size; the mutation rate is per polygon.");
+        Build("Evolving Images", pictures,
+            "Approximates the source image with translucent polygons. Fitness compares at the reference size; mutation rate applies per polygon.");
     }
 
     protected override IProblem<Painting> CreateProblem()
@@ -297,7 +305,7 @@ public sealed class ImagePage : DemoPage<Painting, PaintingFrame>
     protected override PaintingFrame Capture(GeneticAlgorithm<Painting> ga)
     {
         var problem = (PolygonProblem)ga.Problem;
-        return new PaintingFrame(ga.Best.Polygons[..problem.Polygons].ToArray(), problem.Corners, problem.Background);
+        return new PaintingFrame(ga.Best.Polygons.ToArray(), problem.Corners, problem.Background);
     }
 
     protected override void Show(PaintingFrame frame) => _painting.Frame = frame;

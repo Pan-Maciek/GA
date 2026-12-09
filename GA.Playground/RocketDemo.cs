@@ -7,14 +7,12 @@ using Avalonia.Threading;
 
 namespace GA.Playground;
 
-/// <summary>The flight plan of a rocket: a list of thrusts, each held for a few time steps.</summary>
+/// <summary>The flight plan of a rocket: a runtime-sized list of thrusts, each held for a few time steps.</summary>
 [Genome]
 public readonly ref partial struct FlightPlan
 {
-    public const int Thrusts = 40;
-
     // Two-point crossover keeps stretches of a plan together and never splits a thrust vector.
-    [Gene(Length = Thrusts), Domain(-1, 1), GaussianMutation(0.15), TwoPointCrossover]
+    [Gene(Length = Gene.Runtime), Domain(-1, 1), GaussianMutation(0.15), TwoPointCrossover]
     public partial Span<Vector2> Plan { get; }
 }
 
@@ -22,7 +20,7 @@ public readonly ref partial struct FlightPlan
 [Problem]
 public sealed partial class RocketProblem
 {
-    public const int StepsPerThrust = 5, Steps = FlightPlan.Thrusts * StepsPerThrust;
+    public const int StepsPerThrust = 5;
     public const float TargetRadius = 0.03f;
     public static readonly Vector2 Launch = new(0.5f, 0.95f);
 
@@ -31,13 +29,19 @@ public sealed partial class RocketProblem
 
     private readonly Rect[] _walls;
     private readonly Vector2 _target;
+    private readonly int _thrusts;
     private readonly float[] _distances = new float[Cells * Cells]; // way around the walls to the target
 
-    public RocketProblem(Rect[] walls, Vector2 target)
+    public RocketProblem(Rect[] walls, Vector2 target, int thrusts)
     {
-        (_walls, _target) = (walls, target);
+        (_walls, _target, _thrusts) = (walls, target, thrusts);
         MeasureDistances();
     }
+
+    public int Steps => _thrusts * StepsPerThrust;
+
+    [Shape]
+    public FlightPlan.Shape Shape() => new(planLength: _thrusts);
 
     /// <summary>Below 1: hit the target, the sooner the better. Above 1: how far away the closest point of the flight was.</summary>
     [Fitness(Goal.Minimize)]
@@ -112,17 +116,22 @@ public sealed partial class RocketProblem
 }
 
 /// <summary>The flights of one generation. Path 0 is the best ever.</summary>
-public sealed record FlightFrame(int Generation, Vector2[][] Paths, bool[] Hits);
+public sealed record FlightFrame(int Generation, int Steps, Vector2[][] Paths, bool[] Hits);
 
 /// <summary>Replays the flights of a generation in a loop, then goes on with the newest one.</summary>
 public sealed class RocketView : UnitCanvas
 {
-    private static readonly IBrush WallBrush = new SolidColorBrush(Color.Parse("#7A8288"));
-    private static readonly IBrush TargetBrush = new SolidColorBrush(Color.Parse("#3BB273"));
-    private static readonly IBrush RocketBrush = new SolidColorBrush(Color.Parse("#2E86AB"), 0.6);
-    private static readonly IBrush BestBrush = new SolidColorBrush(Color.Parse("#E4572E"));
-    private static readonly IPen TrailPen = new Pen(new SolidColorBrush(Color.Parse("#2E86AB"), 0.15));
-    private static readonly IPen BestPen = new Pen(BestBrush, 2);
+    private static readonly Color TargetColor = Color.Parse("#10B981");
+    private static readonly IBrush TargetHalo = new SolidColorBrush(TargetColor, 0.16);
+    private static readonly IPen TargetRing = new Pen(new SolidColorBrush(TargetColor, 0.55), 1.5);
+    private static readonly IBrush TargetCore = new SolidColorBrush(TargetColor);
+    private static readonly IBrush RocketBrush = new SolidColorBrush(Color.Parse("#3B82F6"), 0.7);
+    private static readonly IBrush BestBrush = new SolidColorBrush(Color.Parse("#F97316"));
+    private static readonly IBrush BestHalo = new SolidColorBrush(Color.Parse("#F97316"), 0.25);
+    private static readonly IPen TrailPen = new Pen(new SolidColorBrush(Color.Parse("#3B82F6"), 0.16), 1.1);
+    private static readonly IPen BestPen = new Pen(BestBrush, 2.2, lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round);
+    private static readonly IPen DragPen = new Pen(new SolidColorBrush(Color.Parse("#3B82F6")), 1.5, new DashStyle([4, 3], 0));
+    private static readonly IBrush DragFill = new SolidColorBrush(Color.Parse("#3B82F6"), 0.16);
 
     private readonly DispatcherTimer _timer;
     private FlightFrame? _shown, _newest;
@@ -166,7 +175,7 @@ public sealed class RocketView : UnitCanvas
     {
         if (_shown == null) return;
         _step += 2;
-        if (_step >= RocketProblem.Steps + 20) (_shown, _step) = (_newest, 0); // + a short rest at the end
+        if (_step >= _shown.Steps + 20) (_shown, _step) = (_newest, 0); // + a short rest at the end
         InvalidateVisual();
     }
 
@@ -209,34 +218,93 @@ public sealed class RocketView : UnitCanvas
     public override void Render(DrawingContext context)
     {
         context.FillRectangle(Brushes.Transparent, new Rect(Bounds.Size)); // makes the whole area clickable
-        using var clip = context.PushClip(Square);
-        context.DrawRectangle(new SolidColorBrush(Colors.Gray, 0.08), null, Square);
-        foreach (var wall in Walls) context.FillRectangle(WallBrush, ToScreen(wall));
-        if (_dragStart != null) context.FillRectangle(new SolidColorBrush(Colors.Gray, 0.4), ToScreen(_dragged));
-        double radius = RocketProblem.TargetRadius * Square.Width;
-        context.DrawEllipse(TargetBrush, null, ToScreen(Target.X, Target.Y), radius, radius);
-        context.DrawEllipse(null, new Pen(WallBrush, 2), ToScreen(RocketProblem.Launch.X, RocketProblem.Launch.Y), 6, 6);
-        if (_shown == null) return;
+        bool dark = Ui.IsDark(this);
+        var sq = Square;
+        using var clip = context.PushClip(sq);
 
-        for (int i = _shown.Paths.Length - 1; i >= 0; i--) // the best one last, on top
+        // Flight arena background + subtle coordinate grid
+        context.DrawRectangle(Ui.Resolve(this, Ui.BgWell), new Pen(Ui.Resolve(this, Ui.BorderSubtle), 1), sq, 6, 6);
+        var gridPen = new Pen(new SolidColorBrush(dark ? Colors.White : Colors.Black, dark ? 0.04 : 0.05), 1);
+        for (int g = 1; g < 10; g++)
+        {
+            double t = g / 10.0;
+            context.DrawLine(gridPen, ToScreen(t, 0), ToScreen(t, 1));
+            context.DrawLine(gridPen, ToScreen(0, t), ToScreen(1, t));
+        }
+
+        // Solid beveled obstacle walls
+        var wallFill = new SolidColorBrush(Color.Parse(dark ? "#334155" : "#64748B"));
+        var wallBorder = new Pen(new SolidColorBrush(Color.Parse(dark ? "#475569" : "#475569")), 1.2);
+        foreach (var wall in Walls)
+            context.DrawRectangle(wallFill, wallBorder, ToScreen(wall), 4, 4);
+        if (_dragStart != null)
+            context.DrawRectangle(DragFill, DragPen, ToScreen(_dragged), 4, 4);
+
+        // Concentric target bullseye
+        double radius = RocketProblem.TargetRadius * sq.Width;
+        var targetPt = ToScreen(Target.X, Target.Y);
+        context.DrawEllipse(TargetHalo, null, targetPt, radius * 1.55, radius * 1.55);
+        context.DrawEllipse(null, TargetRing, targetPt, radius, radius);
+        context.DrawEllipse(TargetCore, null, targetPt, radius * 0.45, radius * 0.45);
+
+        // Launch pad marker
+        var launchPt = ToScreen(RocketProblem.Launch.X, RocketProblem.Launch.Y);
+        var padPen = new Pen(Ui.Resolve(this, Ui.TextMuted), 1.8);
+        context.DrawEllipse(null, padPen, launchPt, 7, 7);
+        context.DrawLine(padPen, launchPt - new Point(10, 0), launchPt + new Point(10, 0));
+
+        if (_shown == null)
+        {
+            Ui.DrawEmptyState(context, this, sq, "Flight arena ready", "Click to move target · drag to add wall · right-click wall to remove");
+            return;
+        }
+
+        // Trails and directional rocket chevrons
+        for (int i = _shown.Paths.Length - 1; i >= 0; i--)
         {
             var path = _shown.Paths[i];
             int end = Math.Min(_step, path.Length - 1);
             var trail = new StreamGeometry();
             using (var line = trail.Open())
             {
-                line.BeginFigure(ToScreen(RocketProblem.Launch.X, RocketProblem.Launch.Y), isFilled: false);
+                line.BeginFigure(launchPt, isFilled: false);
                 for (int k = 0; k <= end; k += 2) line.LineTo(ToScreen(path[k].X, path[k].Y));
                 line.LineTo(ToScreen(path[end].X, path[end].Y));
                 line.EndFigure(isClosed: false);
             }
             context.DrawGeometry(null, i == 0 ? BestPen : TrailPen, trail);
-            double size = i == 0 ? 5 : 3;
-            context.DrawEllipse(i == 0 ? BestBrush : RocketBrush, null, ToScreen(path[end].X, path[end].Y), size, size);
+
+            var pos = ToScreen(path[end].X, path[end].Y);
+            var prev = end > 0 ? ToScreen(path[end - 1].X, path[end - 1].Y) : launchPt;
+            double dx = pos.X - prev.X, dy = pos.Y - prev.Y;
+            double len = Math.Sqrt(dx * dx + dy * dy);
+            double ux = len > 0.01 ? dx / len : 0, uy = len > 0.01 ? dy / len : -1;
+            if (i == 0) context.DrawEllipse(BestHalo, null, pos, 9, 9);
+            DrawChevron(context, pos, ux, uy, i == 0 ? 7.5 : 4.5, i == 0 ? BestBrush : RocketBrush);
         }
-        var text = new FormattedText($"generation {_shown.Generation}, {_shown.Hits.Count(h => h)} of {_shown.Paths.Length} shown hit the target",
-            System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight, Typeface.Default, 13, WallBrush);
-        context.DrawText(text, ToScreen(0.01, 0.01));
+
+        int hits = _shown.Hits.Count(h => h);
+        Ui.DrawHudPill(context, this, sq.TopLeft + new Point(10, 10),
+            $"Gen {_shown.Generation}  ·  {hits} / {_shown.Paths.Length} hit target",
+            dot: hits > 0 ? TargetCore : BestBrush);
+    }
+
+    private static void DrawChevron(DrawingContext context, Point tip, double ux, double uy, double size, IBrush fill)
+    {
+        double px = -uy, py = ux;
+        var nose = tip + new Point(ux * size, uy * size);
+        var left = tip + new Point(-ux * size * 0.7 + px * size * 0.55, -uy * size * 0.7 + py * size * 0.55);
+        var right = tip + new Point(-ux * size * 0.7 - px * size * 0.55, -uy * size * 0.7 - py * size * 0.55);
+        var geo = new StreamGeometry();
+        using (var g = geo.Open())
+        {
+            g.BeginFigure(nose, true);
+            g.LineTo(left);
+            g.LineTo(tip - new Point(ux * size * 0.25, uy * size * 0.25));
+            g.LineTo(right);
+            g.EndFigure(true);
+        }
+        context.DrawGeometry(fill, null, geo);
     }
 
     private Rect ToScreen(Rect r) => new(ToScreen(r.X, r.Y), ToScreen(r.Right, r.Bottom));
@@ -247,20 +315,28 @@ public sealed class RocketPage : DemoPage<FlightPlan, FlightFrame>
     private const int MaxShown = 100;
 
     private readonly RocketView _view = new();
+    private readonly NumericUpDown _thrusts;
 
     public RocketPage() : base(new EngineDefaults(Population: 200, Tournament: 3, MutationRate: 0.05, GenerationsPerSecond: 10))
     {
+        _thrusts = AddNumber("Thrust count", 10, 200, 40, 5);
         _view.Walls.Add(new Rect(0.0, 0.62, 0.62, 0.04));
         _view.Walls.Add(new Rect(0.38, 0.32, 0.62, 0.04));
         AddButton("Clear walls", () => { _view.Walls.Clear(); _view.InvalidateVisual(); RestartIfActive(); });
         _view.Edited += RestartIfActive;
-        Build(Group("Flights", _view), "Click to move the target, drag to build a wall, right-click a wall to remove it. Fitness below 1 means the target was hit; the smaller, the sooner.");
+        Build("Smart Rockets", Group("Flight arena", _view),
+            "Flight plan length sized at run time via Gene.Runtime. Click to move the target, drag to add a wall, right-click a wall to remove it.");
     }
 
     protected override IProblem<FlightPlan> CreateProblem()
     {
         _view.Reset();
-        return new RocketProblem([.. _view.Walls], _view.Target);
+        return new RocketProblem([.. _view.Walls], _view.Target, ReadInt(_thrusts));
+    }
+
+    protected override void SeedWarm(GeneticAlgorithm<FlightPlan> ga, Solution<FlightPlan> previous, int count)
+    {
+        if (previous.Genome.Plan.Length == ga.Best.Plan.Length) ga.Inject(previous.Genome, count);
     }
 
     protected override FlightFrame Capture(GeneticAlgorithm<FlightPlan> ga)
@@ -269,7 +345,7 @@ public sealed class RocketPage : DemoPage<FlightPlan, FlightFrame>
         int shown = Math.Min(MaxShown, ga.PopulationSize);
         var paths = new Vector2[shown][];
         var hits = new bool[shown];
-        var buffer = new Vector2[RocketProblem.Steps];
+        var buffer = new Vector2[problem.Steps];
         for (int i = 0; i < shown; i++)
         {
             // The last individuals, not the first: those are the elite.
@@ -278,7 +354,7 @@ public sealed class RocketPage : DemoPage<FlightPlan, FlightFrame>
             paths[i] = buffer[..steps];
             hits[i] = hit;
         }
-        return new FlightFrame(ga.Generation, paths, hits);
+        return new FlightFrame(ga.Generation, problem.Steps, paths, hits);
     }
 
     protected override void Show(FlightFrame frame) => _view.Show(frame);

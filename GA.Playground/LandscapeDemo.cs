@@ -48,14 +48,18 @@ public sealed record SpotsFrame(Point[] Spots, Point Best);
 
 public sealed class LandscapeView : UnitCanvas
 {
-    private static readonly IBrush SpotBrush = new SolidColorBrush(Colors.White, 0.85);
-    private static readonly IPen SpotPen = new Pen(Brushes.Black);
-    private static readonly IPen MinimumPen = new Pen(new SolidColorBrush(Color.Parse("#FF3B3B")), 2.5);
+    private static readonly IBrush SpotBrush = new SolidColorBrush(Colors.White, 0.9);
+    private static readonly IPen SpotPen = new Pen(new SolidColorBrush(Color.Parse("#0F172A"), 0.85), 1.1);
+    private static readonly IBrush BestBrush = new SolidColorBrush(Color.Parse("#F59E0B"));
+    private static readonly IBrush BestHalo = new SolidColorBrush(Color.Parse("#F59E0B"), 0.35);
+    private static readonly IPen MinimumHaloPen = new Pen(new SolidColorBrush(Colors.Black, 0.45), 3.6);
+    private static readonly IPen MinimumPen = new Pen(new SolidColorBrush(Color.Parse("#FF4D6D")), 2);
 
     private WriteableBitmap? _map;
     private Landscape _landscape = Landscape.All[0];
 
     public SpotsFrame? Frame { get; set; }
+    public bool ShowLegend { get; set; } = true;
 
     public Landscape Landscape
     {
@@ -71,44 +75,85 @@ public sealed class LandscapeView : UnitCanvas
 
     public override void Render(DrawingContext context)
     {
-        using var clip = context.PushClip(Square);
-        context.DrawImage(_map ??= DrawMap(), Square);
-        foreach (var minimum in _landscape.Minima)
+        var sq = Square;
+        using (context.PushClip(new RoundedRect(sq, 6)))
         {
-            var at = ToScreen(_landscape.ToUnit(minimum));
-            context.DrawEllipse(null, MinimumPen, at, 11, 11);
+            context.DrawImage(_map ??= DrawMap(), sq);
+
+            // Global minimum target crosshairs
+            double r = sq.Width < 240 ? 7 : 11;
+            foreach (var minimum in _landscape.Minima)
+            {
+                var at = ToScreen(_landscape.ToUnit(minimum));
+                context.DrawEllipse(null, MinimumHaloPen, at, r, r);
+                context.DrawEllipse(null, MinimumPen, at, r, r);
+                context.DrawLine(MinimumPen, at - new Point(r + 3, 0), at - new Point(r * 0.45, 0));
+                context.DrawLine(MinimumPen, at + new Point(r * 0.45, 0), at + new Point(r + 3, 0));
+                context.DrawLine(MinimumPen, at - new Point(0, r + 3), at - new Point(0, r * 0.45));
+                context.DrawLine(MinimumPen, at + new Point(0, r * 0.45), at + new Point(0, r + 3));
+            }
+
+            if (Frame != null)
+            {
+                double dotR = sq.Width < 240 ? 2.6 : 3.5;
+                foreach (var spot in Frame.Spots) context.DrawEllipse(SpotBrush, SpotPen, ToScreen(spot), dotR, dotR);
+                var bestPt = ToScreen(Frame.Best);
+                context.DrawEllipse(BestHalo, null, bestPt, dotR + 6, dotR + 6);
+                context.DrawEllipse(BestBrush, SpotPen, bestPt, dotR + 1.8, dotR + 1.8);
+            }
+
+            if (ShowLegend && sq.Width >= 240)
+                Ui.DrawHudPill(context, this, sq.TopLeft + new Point(10, 10),
+                    $"{_landscape.Name}  ·  [{_landscape.Min}, {_landscape.Max}]", dot: BestBrush);
         }
-        if (Frame == null) return;
-        foreach (var spot in Frame.Spots) context.DrawEllipse(SpotBrush, SpotPen, ToScreen(spot), 3.5, 3.5);
-        context.DrawEllipse(Brushes.Orange, SpotPen, ToScreen(Frame.Best), 5, 5);
+        context.DrawRectangle(null, new Pen(Ui.Resolve(this, Ui.BorderSubtle), 1), sq, 6, 6);
     }
 
     private Point ToScreen(Point unit) => ToScreen(unit.X, 1 - unit.Y); // y points up
 
-    /// <summary>Dark is low. Heights are ranked, so every function uses the whole range of colours.</summary>
+    /// <summary>Dark is low. Heights are ranked with subtle topographic contour lines so valleys pop.</summary>
     private unsafe WriteableBitmap DrawMap()
     {
-        const int size = 256;
+        const int size = 320;
         var heights = new double[size * size];
         for (int i = 0; i < heights.Length; i++)
             heights[i] = _landscape.At((i % size + 0.5) / size, 1 - (i / size + 0.5) / size);
         var sorted = heights.Order().ToArray();
 
+        var bands = new byte[size * size];
+        var tValues = new double[size * size];
+        for (int i = 0; i < heights.Length; i++)
+        {
+            double frac = (double)Array.BinarySearch(sorted, heights[i]) / heights.Length;
+            tValues[i] = frac;
+            bands[i] = (byte)(frac * 12); // 12 topographic contour levels
+        }
+
         (int R, int G, int B)[] colors = [(13, 8, 60), (59, 82, 139), (33, 145, 140), (94, 201, 98), (253, 231, 37)];
         var map = new WriteableBitmap(new PixelSize(size, size), new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Opaque);
         using var buffer = map.Lock();
-        for (int i = 0; i < heights.Length; i++)
-        {
-            int rank = Array.BinarySearch(sorted, heights[i]);
-            double t = (double)rank / heights.Length * (colors.Length - 1);
-            var (a, b) = (colors[(int)t], colors[(int)t + 1]);
-            double f = t - (int)t;
-            byte* pixel = (byte*)buffer.Address + i / size * buffer.RowBytes + i % size * 4;
-            pixel[0] = (byte)(a.B + f * (b.B - a.B));
-            pixel[1] = (byte)(a.G + f * (b.G - a.G));
-            pixel[2] = (byte)(a.R + f * (b.R - a.R));
-            pixel[3] = 255;
-        }
+        for (int y = 0; y < size; y++)
+            for (int x = 0; x < size; x++)
+            {
+                int i = y * size + x;
+                double t = tValues[i] * (colors.Length - 1);
+                int idx = Math.Min((int)t, colors.Length - 2);
+                var (a, b) = (colors[idx], colors[idx + 1]);
+                double f = t - idx;
+                double r = a.R + f * (b.R - a.R), g = a.G + f * (b.G - a.G), bl = a.B + f * (b.B - a.B);
+                bool contour = (x + 1 < size && bands[i] != bands[i + 1]) || (y + 1 < size && bands[i] != bands[i + size]);
+                if (contour)
+                {
+                    r = r * 0.86 + 12;
+                    g = g * 0.86 + 12;
+                    bl = bl * 0.86 + 12;
+                }
+                byte* pixel = (byte*)buffer.Address + y * buffer.RowBytes + x * 4;
+                pixel[0] = (byte)Math.Clamp(bl, 0, 255);
+                pixel[1] = (byte)Math.Clamp(g, 0, 255);
+                pixel[2] = (byte)Math.Clamp(r, 0, 255);
+                pixel[3] = 255;
+            }
         return map;
     }
 }
@@ -119,10 +164,11 @@ public sealed class LandscapePage : DemoPage<Spot, SpotsFrame>
 
     public LandscapePage() : base(new EngineDefaults(Population: 100, Tournament: 2, MutationRate: 0.2, GenerationsPerSecond: 10))
     {
-        var function = new ComboBox { ItemsSource = Landscape.All, SelectedIndex = 0, Width = 200 };
+        var function = new ComboBox { ItemsSource = Landscape.All, SelectedIndex = 0 };
         function.SelectionChanged += (_, _) => _view.Landscape = (Landscape)function.SelectedItem!;
         AddParameter("Function", function);
-        Build(Group("Population", _view), "Every dot is an individual looking for the lowest (darkest) point; the global minima are circled. Try other tournament sizes and mutation rates.");
+        Build("Function Landscape", Group("Population terrain", _view),
+            "Every dot is an individual seeking the darkest valley; global minima are marked with crosshairs. Experiment with tournament size and mutation rate.");
     }
 
     protected override IProblem<Spot> CreateProblem() => new LandscapeProblem(_view.Landscape);
