@@ -10,32 +10,47 @@ using Avalonia.Threading;
 namespace GA.Playground;
 
 /// <summary>
-/// One spinning epicycle wheel: all floats in [0, 1] so the gene can be both variable-length and sized at run time.
-/// <see cref="Radius"/> scales non-linearly so fine harmonics keep high resolution; <see cref="Frequency"/> maps to
-/// an integer harmonic in [-MaxHarmonic, +MaxHarmonic] \ {0}.
+/// One spinning epicycle wheel: all floats in [-1, 1] so the gene can be both variable-length and sized at run time.
+/// <see cref="Frequency"/> maps to an integer harmonic in [-HarmonicLimit, +HarmonicLimit] \ {0}, one bucket per harmonic, so a
+/// small mutation steps to a neighbouring harmonic. <see cref="X"/> and <see cref="Y"/> are the wheel's complex coefficient
+/// (radius and phase) in Cartesian form: the error is a smooth bowl in them, with no phase wrap-around at the domain edges.
+/// Both are squared with their sign kept, so small wheels get finer steps.
 /// </summary>
-public record struct Arm(float Radius, float Frequency, float Phase)
+public record struct Arm(float Frequency, float X, float Y)
 {
+    public const int HarmonicLimit = 20;
     public const float MaxRadius = 0.48f;
 
-    public float EffectiveRadius => Radius * Radius * MaxRadius;
+    public static float Scale(float u) => u * MathF.Abs(u) * MaxRadius;
+
+    public Vector2 Coefficient => new(Scale(X), Scale(Y));
 
     public int EffectiveFrequency(int maxHarmonic)
     {
-        int total = 2 * maxHarmonic;
-        int bucket = Math.Clamp((int)(Frequency * total), 0, total - 1);
-        int freq = bucket - maxHarmonic;
-        return freq >= 0 ? freq + 1 : freq;
+        int bucket = Math.Clamp((int)MathF.Floor((Frequency + 1) * HarmonicLimit), 0, 2 * HarmonicLimit - 1);
+        int f = bucket < HarmonicLimit ? bucket - HarmonicLimit : bucket - HarmonicLimit + 1;
+        if (Math.Abs(f) <= maxHarmonic) return f;
+        int folded = (Math.Abs(f) - 1) % maxHarmonic + 1; // folds rather than clamps, so a uniform draw stays uniform
+        return f < 0 ? -folded : folded;
     }
 
-    public float EffectivePhase => Phase * MathF.Tau;
+    public static float EncodeFrequency(int f) => ((f < 0 ? f + HarmonicLimit : f + HarmonicLimit - 1) + 0.5f) / HarmonicLimit - 1;
 
-    /// <summary>Biases initial wheels toward lower harmonics and moderate radii so the first generation already draws clean loops.</summary>
+    /// <summary>
+    /// Makes the initial wheels and the ones <c>[LengthMutation]</c> inserts: small, so an insert barely disturbs a good curve,
+    /// with half of them on a low harmonic and half on any harmonic, so sharp corners can still find their fine harmonics.
+    /// </summary>
     [Random]
-    public static Arm Create(ref Rng rng) => new(
-        Radius: 0.15f + 0.55f * rng.NextFloat(),
-        Frequency: 0.30f + 0.40f * rng.NextFloat(),
-        Phase: rng.NextFloat());
+    public static Arm Create(ref Rng rng)
+    {
+        int f = rng.NextFloat() < 0.5f
+            ? Math.Min(HarmonicLimit, 1 + (int)(rng.NextExponential() * 2.5))
+            : 1 + rng.NextInt(HarmonicLimit);
+        if (rng.NextFloat() < 0.5f) f = -f;
+        float r = 0.30f * rng.NextFloat();
+        var (sin, cos) = MathF.SinCos(MathF.Tau * rng.NextFloat());
+        return new(EncodeFrequency(f), r * cos, r * sin);
+    }
 }
 
 /// <summary>
@@ -45,10 +60,10 @@ public record struct Arm(float Radius, float Frequency, float Phase)
 [Genome]
 public readonly ref partial struct EpicycleChain
 {
-    [Gene, Domain(-0.15, 0.15), GaussianMutation(0.04)]
+    [Gene, Domain(-0.15, 0.15), GaussianMutation(0.02)]
     public partial ref Vector2 Offset { get; }
 
-    [Gene(MinLength = 1, MaxLength = Gene.Runtime), Domain(0, 1), GaussianMutation(0.06), LengthMutation(Insert = 0.08, Delete = 0.08)]
+    [Gene(MinLength = 1, MaxLength = Gene.Runtime), Domain(-1, 1), GaussianMutation(0.01), LengthMutation(Insert = 0.10, Delete = 0.06)]
     public partial Span<Arm> Arms { get; }
 }
 
@@ -151,8 +166,9 @@ public sealed class CurveBuffer(int samples)
 }
 
 /// <summary>
-/// Minimizes the RMS distance between the epicycle curve and the target silhouette, plus a small per-arm penalty so
-/// redundant wheels are pruned automatically by <c>[LengthMutation]</c>.
+/// Minimizes the RMS distance between the epicycle curve and the target silhouette, scaled up by a small relative cost per arm
+/// so redundant wheels are pruned by <c>[LengthMutation]</c>. The cost is relative, so a wheel that removes a given share of the
+/// remaining error is worth keeping at any precision; an absolute cost would stop adding detail once the error got small.
 /// </summary>
 [Problem]
 public sealed partial class EpicycleProblem
@@ -194,8 +210,7 @@ public sealed partial class EpicycleProblem
     [Fitness(Goal.Minimize)]
     public double Error(EpicycleChain g, CurveBuffer buffer)
     {
-        double rmse = EvaluateRmse(g, buffer);
-        return rmse + _armPenalty * g.Arms.Length;
+        return EvaluateRmse(g, buffer) * (1 + _armPenalty * g.Arms.Length);
     }
 
     public double EvaluateRmse(EpicycleChain g, CurveBuffer buffer)
@@ -208,12 +223,8 @@ public sealed partial class EpicycleProblem
 
         foreach (var arm in g.Arms)
         {
-            float r = arm.EffectiveRadius;
-            if (r < 1e-5f) continue;
-            int freq = arm.EffectiveFrequency(_maxHarmonic);
-            var (sinP, cosP) = MathF.SinCos(arm.EffectivePhase);
-            float a = r * cosP, b = r * sinP;
-            int row = (freq + _maxHarmonic) * n;
+            float a = Arm.Scale(arm.X), b = Arm.Scale(arm.Y);
+            int row = (arm.EffectiveFrequency(_maxHarmonic) + _maxHarmonic) * n;
             var cosRow = _cosTable.AsSpan(row, n);
             var sinRow = _sinTable.AsSpan(row, n);
             for (int m = 0; m < n; m++)
@@ -466,7 +477,7 @@ public sealed class EpicyclePage : DemoPage<EpicycleChain, EpicycleFrame>
     private readonly NumericUpDown _maxArms, _maxHarmonic, _armPenalty;
     private bool _suppressShapeChange;
 
-    public EpicyclePage() : base(new EngineDefaults(Population: 200, Tournament: 4, MutationRate: 0.08, GenerationsPerSecond: 60))
+    public EpicyclePage() : base(new EngineDefaults(Population: 200, Tournament: 4, MutationRate: 0.015, GenerationsPerSecond: 60))
     {
         _shape = new ComboBox
         {
@@ -474,9 +485,9 @@ public sealed class EpicyclePage : DemoPage<EpicycleChain, EpicycleFrame>
             SelectedIndex = 0,
         };
         AddParameter("Target shape", _shape);
-        _maxArms = AddNumber("Max arms", 2, 40, 16, 2);
-        _maxHarmonic = AddNumber("Max harmonic", 2, 20, 10, 1);
-        _armPenalty = AddNumber("Arm cost (‰)", 0, 20, 1, 0.5);
+        _maxArms = AddNumber("Max arms", 2, 40, 32, 2);
+        _maxHarmonic = AddNumber("Max harmonic", 2, Arm.HarmonicLimit, Arm.HarmonicLimit, 1);
+        _armPenalty = AddNumber("Arm cost (%)", 0, 10, 1, 0.25);
 
         _shape.SelectionChanged += (_, _) =>
         {
@@ -500,7 +511,7 @@ public sealed class EpicyclePage : DemoPage<EpicycleChain, EpicycleFrame>
     }
 
     protected override IProblem<EpicycleChain> CreateProblem() =>
-        new EpicycleProblem([.. _view.Target], ReadInt(_maxArms), ReadInt(_maxHarmonic), (float)(Read(_armPenalty) / 1000));
+        new EpicycleProblem([.. _view.Target], ReadInt(_maxArms), ReadInt(_maxHarmonic), (float)(Read(_armPenalty) / 100));
 
     protected override void SeedWarm(GeneticAlgorithm<EpicycleChain> ga, Solution<EpicycleChain> previous, int count)
     {
@@ -517,8 +528,9 @@ public sealed class EpicyclePage : DemoPage<EpicycleChain, EpicycleFrame>
         var arms = new List<DrawnArm>(best.Arms.Length);
         foreach (var arm in best.Arms)
         {
-            float r = arm.EffectiveRadius;
-            if (r >= 1e-4f) arms.Add(new DrawnArm(r, arm.EffectiveFrequency(problem.MaxHarmonic), arm.EffectivePhase));
+            var c = arm.Coefficient;
+            float r = c.Length();
+            if (r >= 1e-4f) arms.Add(new DrawnArm(r, arm.EffectiveFrequency(problem.MaxHarmonic), MathF.Atan2(c.Y, c.X)));
         }
         arms.Sort((a, b) => b.Radius.CompareTo(a.Radius)); // largest wheel at the center
 
