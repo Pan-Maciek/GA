@@ -156,34 +156,45 @@ public static class IntegerOperators
         gene = FromKey<T>(key);
     }
 
-    /// <summary>child = round(t*a + (1-t)*b) with one random t; the result stays between the parents.</summary>
+    /// <summary>
+    /// child = b + round(t·(a − b)) with one random t in [0, 1), in fixed point: t is u/2^32 (u/2^64 for 64- and 128-bit types).
+    /// The result stays between the parents.
+    /// </summary>
     public static void Arithmetic<T>(ReadOnlySpan<T> a, ReadOnlySpan<T> b, Span<T> child, ref Rng rng)
         where T : unmanaged, IBinaryInteger<T>
     {
-        double t = rng.NextDouble();
+        ulong u = rng.NextUInt64();
         if (Unsafe.SizeOf<T>() <= 4)
         {
-            // Every 8-, 16- and 32-bit integer difference fits losslessly in IEEE-754 double's 53-bit significand.
+            // |a − b| < 2^32, so dist·u + 2^31 fits 64 bits and rounds to at most dist. Branchless: the sign of a − b is random.
+            ulong u32 = u >> 32;
             int i = 0;
-            if (typeof(T) == typeof(int) && Avx.IsSupported && child.Length >= 4)
+            if (typeof(T) == typeof(int) && Avx2.IsSupported && child.Length >= 8)
             {
                 ReadOnlySpan<int> ia = MemoryMarshal.Cast<T, int>(a), ib = MemoryMarshal.Cast<T, int>(b);
                 Span<int> ic = MemoryMarshal.Cast<T, int>(child);
-                var vt = Vector256.Create(t);
-                for (; i <= ic.Length - 4; i += 4)
+                var vu = Vector256.Create(u32).AsUInt32(); // u in the even dwords, which vpmuludq multiplies
+                var half = Vector256.Create(1UL << 31);
+                for (; i <= ic.Length - 8; i += 8)
                 {
-                    var va = Avx.ConvertToVector256Double(Vector128.Create(ia.Slice(i, 4)));
-                    var vb = Avx.ConvertToVector256Double(Vector128.Create(ib.Slice(i, 4)));
-                    var vr = vb + Vector256.Round((va - vb) * vt);
-                    Avx.ConvertToVector128Int32WithTruncation(vr).CopyTo(ic.Slice(i, 4)); // already integral and between the parents
+                    var va = Vector256.Create(ia.Slice(i, 8));
+                    var vb = Vector256.Create(ib.Slice(i, 8));
+                    var dist = (Avx2.Max(va, vb) - Avx2.Min(va, vb)).AsUInt32(); // |a − b|, exact as unsigned
+                    // The high dword of dist·u + 2^31, for even elements and (shifted down) odd ones.
+                    var even = (Avx2.Multiply(dist, vu) + half) >>> 32;
+                    var odd = Avx2.Multiply((dist.AsUInt64() >>> 32).AsUInt32(), vu) + half;
+                    var off = Avx2.Blend(even.AsInt32(), odd.AsInt32(), 0b1010_1010);
+                    var neg = Avx2.CompareGreaterThan(vb, va); // all ones where a < b
+                    (vb + ((off ^ neg) - neg)).CopyTo(ic.Slice(i, 8));
                 }
             }
             for (; i < child.Length; i++)
             {
                 long va = IsSigned<T>() ? long.CreateTruncating(a[i]) : (long)ulong.CreateTruncating(a[i]);
                 long vb = IsSigned<T>() ? long.CreateTruncating(b[i]) : (long)ulong.CreateTruncating(b[i]);
-                long res = vb + (long)Math.Round((va - vb) * t);
-                child[i] = T.CreateTruncating(res);
+                long d = va - vb, neg = d >> 63;
+                long off = (long)(((ulong)((d ^ neg) - neg) * u32 + (1UL << 31)) >> 32);
+                child[i] = T.CreateTruncating(vb + ((off ^ neg) - neg));
             }
             return;
         }
@@ -192,20 +203,21 @@ public static class IntegerOperators
             for (int i = 0; i < child.Length; i++)
             {
                 ulong ka = ToKey64(a[i]), kb = ToKey64(b[i]);
-                ulong dist = ka >= kb ? ka - kb : kb - ka;
-                double scaled = Math.Round((double)dist * t);
-                ulong off = scaled >= (double)dist ? dist : (ulong)scaled;
-                child[i] = FromKey64<T>(ka >= kb ? kb + off : kb - off);
+                ulong neg = 0UL - (ka < kb ? 1UL : 0UL); // branchless: the order of the parents is random
+                ulong dist = ((ka - kb) ^ neg) - neg;
+                ulong off = Math.BigMul(dist, u, out ulong frac) + (frac >> 63); // round(dist·u / 2^64) ≤ dist
+                child[i] = FromKey64<T>(kb + ((off ^ neg) - neg));
             }
             return;
         }
         for (int i = 0; i < child.Length; i++)
         {
-            // b + t * (a - b), measured from b towards a in key space.
+            // b + t·(a − b), measured from b towards a in key space.
             UInt128 ka = ToKey(a[i]), kb = ToKey(b[i]);
             UInt128 dist = ka >= kb ? ka - kb : kb - ka;
-            double scaled = Math.Round((double)dist * t);
-            UInt128 off = scaled >= (double)dist ? dist : (UInt128)scaled; // double rounding may overshoot
+            // dist·u / 2^64 = upper·u + (lower·u) / 2^64; only the second part has a fraction. Below 2^128, at most dist.
+            ulong high = Math.BigMul((ulong)dist, u, out ulong frac);
+            UInt128 off = (UInt128)(ulong)(dist >> 64) * u + high + (frac >> 63);
             child[i] = FromKey<T>(ka >= kb ? kb + off : kb - off);
         }
     }

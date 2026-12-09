@@ -136,6 +136,7 @@ internal static class SelectionMath
             return;
         }
 
+        double weightScale = range > 0 ? slope / range : 0, violationScale = violationRange > 0 ? f / violationRange : 0;
         for (int i = 0; i < n; i++)
         {
             double s = scores[i];
@@ -143,14 +144,14 @@ internal static class SelectionMath
             {
                 double v = violations[i];
                 weights[i] = !double.IsFinite(v) ? 0
-                    : violationRange > 0 ? f * ((maxViolation - v) / violationRange)
+                    : violationRange > 0 ? (maxViolation - v) * violationScale
                     : f;
             }
             else
             {
                 weights[i] = f + (anyInfinite ? (double.IsPositiveInfinity(s) ? 1 : 0)
                     : !double.IsFinite(s) ? 0
-                    : range > 0 ? Math.Max(0, offset + slope * ((s * 0.5 - min * 0.5) / range))
+                    : range > 0 ? Math.Max(0, offset + (s * 0.5 - min * 0.5) * weightScale)
                     : 1);
             }
         }

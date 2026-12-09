@@ -62,23 +62,32 @@ public static class BitCodec
         return g;
     }
 
+    /// <remarks>
+    /// Inlined, so with the constant bit count and bounds of a generated accessor the scale folds into one constant: decoding is
+    /// a multiply, not a division.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static T DecodeReal<T>(ReadOnlySpan<ulong> bits, int offset, int count, T min, T max, bool gray)
         where T : unmanaged, IBinaryFloatingPointIeee754<T>
     {
         ulong raw = Read(bits, offset, count);
         if (gray) raw = FromGray(raw);
-        double t = raw / (double)MaxValue(count);
+        double t = ToDouble(raw, count) * (1.0 / MaxValue(count)); // may round to just above 1 for the last code: ToDomain clamps
         return RealOperators.ToDomain(RealOperators.Lerp(double.CreateTruncating(min), double.CreateTruncating(max), t), min, max);
     }
 
+    /// <summary>Writes the code nearest to <paramref name="value"/>, clamped to [min, max]; NaN encodes as min.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void EncodeReal<T>(Span<ulong> bits, int offset, int count, T min, T max, bool gray, T value)
         where T : unmanaged, IBinaryFloatingPointIeee754<T>
     {
         double lo = double.CreateTruncating(min), hi = double.CreateTruncating(max), v = double.CreateTruncating(value);
-        // Halved so the width cannot overflow. The comparison is false for an empty domain and NaN bounds; a NaN value encodes as min.
-        double t = hi > lo ? (v * 0.5 - lo * 0.5) / (hi * 0.5 - lo * 0.5) : 0;
-        t = Math.Min(double.MaxNumber(t, 0), 1);
-        ulong raw = (ulong)Math.Round(t * MaxValue(count));
+        double top = MaxValue(count);
+        // Halved so the width cannot overflow. The comparison is false for an empty domain and NaN bounds.
+        double code = hi > lo ? (v * 0.5 - lo * 0.5) * (top / (hi * 0.5 - lo * 0.5)) : 0;
+        code = Math.Min(double.MaxNumber(code, 0), top); // MaxNumber: NaN becomes 0
+        code = Math.Round(code);
+        ulong raw = count < 64 ? (ulong)(long)code : (ulong)code;
         Write(bits, offset, count, gray ? ToGray(raw) : raw);
     }
 
@@ -87,6 +96,7 @@ public static class BitCodec
     /// most one, so random bits give every value (almost) the same chance. With fewer codes than values, some values
     /// (always including max) are unreachable.
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static T DecodeInteger<T>(ReadOnlySpan<ulong> bits, int offset, int count, T min, T max, bool gray)
         where T : unmanaged, IBinaryInteger<T>
     {
@@ -98,18 +108,41 @@ public static class BitCodec
     }
 
     /// <summary>Writes the first code of the value's run; see <see cref="DecodeInteger"/>.</summary>
+    /// <remarks>
+    /// The first code is ⌈step·2^count / values⌉. A power-of-two number of values makes it a shift. Otherwise, when
+    /// step·2^count fits 64 bits, it is a 64-bit division by the constant number of values of a generated setter, which the
+    /// JIT turns into a multiply; only wider codes of wide ranges divide 128-bit numbers.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void EncodeInteger<T>(Span<ulong> bits, int offset, int count, T min, T max, bool gray, T value)
         where T : unmanaged, IBinaryInteger<T>
     {
         ulong raw = 0;
         if (max > min)
         {
-            UInt128 width = Distance(min, max), step = Distance(min, T.Clamp(value, min, max));
-            UInt128 first = ((step << count) + width) / (width + 1); // step * 2^count / values, rounded up
-            raw = (ulong)UInt128.Min(first, MaxValue(count)); // only exceeded with fewer codes than values
+            ulong width = Distance(min, max), step = Distance(min, T.Clamp(value, min, max)), values = width + 1; // 0: 2^64
+            if ((values & width) == 0)
+            {
+                int log = values == 0 ? 64 : BitOperations.TrailingZeroCount(values);
+                if (count >= log) raw = step << (count - log);
+                else
+                {
+                    int shift = log - count; // ⌈step / 2^shift⌉ without overflowing step + 2^shift − 1
+                    raw = (step >> shift) + ((step & ((1UL << shift) - 1)) != 0 ? 1UL : 0);
+                }
+            }
+            else if (count < BitOperations.LeadingZeroCount(width))
+                raw = ((step << count) + width) / values; // step ≤ width < 2^(63 − count): no overflow
+            else
+                raw = (ulong)UInt128.Min((((UInt128)step << count) + width) / values, MaxValue(count));
+            raw = Math.Min(raw, MaxValue(count)); // only exceeded with fewer codes than values
         }
         Write(bits, offset, count, gray ? ToGray(raw) : raw);
     }
+
+    /// <summary><paramref name="raw"/> as a double: one instruction below 2^63, where the signed conversion is exact.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double ToDouble(ulong raw, int count) => count < 64 ? (long)raw : (double)raw;
 
     /// <summary>to - from for from &lt;= to, also when it overflows a signed type.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
