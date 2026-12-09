@@ -1,3 +1,4 @@
+using System.Runtime.Intrinsics.X86;
 
 namespace GA;
 
@@ -162,21 +163,17 @@ public static class IntegerOperators
         {
             // Every 8-, 16- and 32-bit integer difference fits losslessly in IEEE-754 double's 53-bit significand.
             int i = 0;
-            if (typeof(T) == typeof(int) && Vector256.IsHardwareAccelerated && child.Length >= 4)
+            if (typeof(T) == typeof(int) && Avx.IsSupported && child.Length >= 4)
             {
-                ReadOnlySpan<int> ia = MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<T, int>(ref MemoryMarshal.GetReference(a)), child.Length);
-                ReadOnlySpan<int> ib = MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<T, int>(ref MemoryMarshal.GetReference(b)), child.Length);
-                Span<int> ic = MemoryMarshal.CreateSpan(ref Unsafe.As<T, int>(ref MemoryMarshal.GetReference(child)), child.Length);
+                ReadOnlySpan<int> ia = MemoryMarshal.Cast<T, int>(a), ib = MemoryMarshal.Cast<T, int>(b);
+                Span<int> ic = MemoryMarshal.Cast<T, int>(child);
                 var vt = Vector256.Create(t);
                 for (; i <= ic.Length - 4; i += 4)
                 {
-                    var va = Vector256.Create((double)ia[i], ia[i + 1], ia[i + 2], ia[i + 3]);
-                    var vb = Vector256.Create((double)ib[i], ib[i + 1], ib[i + 2], ib[i + 3]);
+                    var va = Avx.ConvertToVector256Double(Vector128.Create(ia.Slice(i, 4)));
+                    var vb = Avx.ConvertToVector256Double(Vector128.Create(ib.Slice(i, 4)));
                     var vr = vb + Vector256.Round((va - vb) * vt);
-                    ic[i] = (int)vr[0];
-                    ic[i + 1] = (int)vr[1];
-                    ic[i + 2] = (int)vr[2];
-                    ic[i + 3] = (int)vr[3];
+                    Avx.ConvertToVector128Int32WithTruncation(vr).CopyTo(ic.Slice(i, 4)); // already integral and between the parents
                 }
             }
             for (; i < child.Length; i++)
@@ -254,12 +251,7 @@ public static class IntegerOperators
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static UInt128 NextUInt128(ref Rng rng, UInt128 width)
     {
-        if (width <= ulong.MaxValue)
-        {
-            ulong w = (ulong)width;
-            if (w == ulong.MaxValue) return rng.NextUInt64();
-            return Math.BigMul(rng.NextUInt64(), w + 1, out _);
-        }
+        if (width <= ulong.MaxValue) return NextUInt64Range(ref rng, (ulong)width);
         // Only reachable for 128-bit element types: rejection sampling on the smallest covering mask.
         UInt128 mask = UInt128.MaxValue >> (int)UInt128.LeadingZeroCount(width);
         while (true)

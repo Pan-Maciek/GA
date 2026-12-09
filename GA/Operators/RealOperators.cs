@@ -22,33 +22,27 @@ public static class RealOperators
             {
                 if (typeof(T) == typeof(float) && float.IsFinite((float)width))
                 {
-                    Span<float> dst = MemoryMarshal.CreateSpan(ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(genes)), genes.Length);
+                    Span<float> dst = MemoryMarshal.Cast<T, float>(genes);
                     float fMin = (float)lo, fMax = (float)hi, fWidth = (float)width;
                     var vMin = Vector256.Create(fMin);
                     var vMax = Vector256.Create(fMax);
                     var vWidth = Vector256.Create(fWidth);
-                    var vExp = Vector256.Create(0x3F80_0000u);
-                    var vOne = Vector256<float>.One;
                     for (; i <= dst.Length - 8; i += 8)
                     {
-                        var raw = Vector256.Create(r.NextUInt64(), r.NextUInt64(), r.NextUInt64(), r.NextUInt64()).AsUInt32();
-                        var u = ((raw >>> 9) | vExp).AsSingle() - vOne;
-                        Vector256.Max(vMin, Vector256.Min(vMax, vMin + vWidth * u)).CopyTo(dst.Slice(i, 8));
+                        var u = r.NextUnitVector256Single();
+                        Vector256.MaxNative(vMin, Vector256.MinNative(vMax, vMin + vWidth * u)).CopyTo(dst.Slice(i, 8));
                     }
                 }
                 else if (typeof(T) == typeof(double))
                 {
-                    Span<double> dst = MemoryMarshal.CreateSpan(ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(genes)), genes.Length);
+                    Span<double> dst = MemoryMarshal.Cast<T, double>(genes);
                     var vMin = Vector256.Create(lo);
                     var vMax = Vector256.Create(hi);
                     var vWidth = Vector256.Create(width);
-                    var vExp = Vector256.Create(0x3FF0_0000_0000_0000UL);
-                    var vOne = Vector256<double>.One;
                     for (; i <= dst.Length - 4; i += 4)
                     {
-                        var raw = Vector256.Create(r.NextUInt64(), r.NextUInt64(), r.NextUInt64(), r.NextUInt64());
-                        var u = ((raw >>> 12) | vExp).AsDouble() - vOne;
-                        Vector256.Max(vMin, Vector256.Min(vMax, vMin + vWidth * u)).CopyTo(dst.Slice(i, 4));
+                        var u = r.NextUnitVector256Double();
+                        Vector256.MaxNative(vMin, Vector256.MinNative(vMax, vMin + vWidth * u)).CopyTo(dst.Slice(i, 4));
                     }
                 }
             }
@@ -221,35 +215,35 @@ public static class RealOperators
             if (typeof(T) == typeof(float) && child.Length >= Vector<float>.Count)
             {
                 int w = Vector<float>.Count;
-                ReadOnlySpan<float> fa = MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(a)), child.Length);
-                ReadOnlySpan<float> fb = MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(b)), child.Length);
-                Span<float> fc = MemoryMarshal.CreateSpan(ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(child)), child.Length);
+                ReadOnlySpan<float> fa = MemoryMarshal.Cast<T, float>(a);
+                ReadOnlySpan<float> fb = MemoryMarshal.Cast<T, float>(b);
+                Span<float> fc = MemoryMarshal.Cast<T, float>(child);
                 var vt = new Vector<float>(float.CreateTruncating(t));
                 var vs = new Vector<float>(float.CreateTruncating(s));
                 for (; i <= fc.Length - w; i += w)
                 {
                     var vx = new Vector<float>(fa.Slice(i, w));
                     var vy = new Vector<float>(fb.Slice(i, w));
-                    var vlo = Vector.Min(vx, vy);
-                    var vhi = Vector.Max(vx, vy);
-                    Vector.Max(vlo, Vector.Min(vhi, vt * vx + vs * vy)).CopyTo(fc.Slice(i, w));
+                    var vlo = Vector.MinNative(vx, vy);
+                    var vhi = Vector.MaxNative(vy, vx);
+                    Vector.MaxNative(vlo, Vector.MinNative(vhi, vt * vx + vs * vy)).CopyTo(fc.Slice(i, w));
                 }
             }
             else if (typeof(T) == typeof(double) && child.Length >= Vector<double>.Count)
             {
                 int w = Vector<double>.Count;
-                ReadOnlySpan<double> da = MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(a)), child.Length);
-                ReadOnlySpan<double> db = MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(b)), child.Length);
-                Span<double> dc = MemoryMarshal.CreateSpan(ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(child)), child.Length);
+                ReadOnlySpan<double> da = MemoryMarshal.Cast<T, double>(a);
+                ReadOnlySpan<double> db = MemoryMarshal.Cast<T, double>(b);
+                Span<double> dc = MemoryMarshal.Cast<T, double>(child);
                 var vt = new Vector<double>(double.CreateTruncating(t));
                 var vs = new Vector<double>(double.CreateTruncating(s));
                 for (; i <= dc.Length - w; i += w)
                 {
                     var vx = new Vector<double>(da.Slice(i, w));
                     var vy = new Vector<double>(db.Slice(i, w));
-                    var vlo = Vector.Min(vx, vy);
-                    var vhi = Vector.Max(vx, vy);
-                    Vector.Max(vlo, Vector.Min(vhi, vt * vx + vs * vy)).CopyTo(dc.Slice(i, w));
+                    var vlo = Vector.MinNative(vx, vy);
+                    var vhi = Vector.MaxNative(vy, vx);
+                    Vector.MaxNative(vlo, Vector.MinNative(vhi, vt * vx + vs * vy)).CopyTo(dc.Slice(i, w));
                 }
             }
         }
@@ -295,46 +289,40 @@ public static class RealOperators
         {
             if (typeof(T) == typeof(float) && float.IsFinite((float)((dMax - dMin) * spanFactor)))
             {
-                ReadOnlySpan<float> fa = MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(a)), child.Length);
-                ReadOnlySpan<float> fb = MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(b)), child.Length);
-                Span<float> fc = MemoryMarshal.CreateSpan(ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(child)), child.Length);
+                ReadOnlySpan<float> fa = MemoryMarshal.Cast<T, float>(a);
+                ReadOnlySpan<float> fb = MemoryMarshal.Cast<T, float>(b);
+                Span<float> fc = MemoryMarshal.Cast<T, float>(child);
                 var vMin = Vector256.Create((float)dMin);
                 var vMax = Vector256.Create((float)dMax);
                 var vAl = Vector256.Create((float)al);
                 var vSpan = Vector256.Create((float)spanFactor);
-                var vExp = Vector256.Create(0x3F80_0000u);
-                var vOne = Vector256<float>.One;
                 for (; i <= fc.Length - 8; i += 8)
                 {
                     var vx = Vector256.Create<float>(fa.Slice(i, 8));
                     var vy = Vector256.Create<float>(fb.Slice(i, 8));
-                    var raw = Vector256.Create(r.NextUInt64(), r.NextUInt64(), r.NextUInt64(), r.NextUInt64()).AsUInt32();
-                    var t = (((raw >>> 9) | vExp).AsSingle() - vOne) * vSpan - vAl;
-                    var vlo = Vector256.Min(vx, vy);
-                    var vhi = Vector256.Max(vx, vy);
-                    Vector256.Max(vMin, Vector256.Min(vMax, vlo + (vhi - vlo) * t)).CopyTo(fc.Slice(i, 8));
+                    var t = r.NextUnitVector256Single() * vSpan - vAl;
+                    var vlo = Vector256.MinNative(vx, vy);
+                    var vhi = Vector256.MaxNative(vy, vx);
+                    Vector256.MaxNative(vMin, Vector256.MinNative(vMax, vlo + (vhi - vlo) * t)).CopyTo(fc.Slice(i, 8));
                 }
             }
             else if (typeof(T) == typeof(double))
             {
-                ReadOnlySpan<double> da = MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(a)), child.Length);
-                ReadOnlySpan<double> db = MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(b)), child.Length);
-                Span<double> dc = MemoryMarshal.CreateSpan(ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(child)), child.Length);
+                ReadOnlySpan<double> da = MemoryMarshal.Cast<T, double>(a);
+                ReadOnlySpan<double> db = MemoryMarshal.Cast<T, double>(b);
+                Span<double> dc = MemoryMarshal.Cast<T, double>(child);
                 var vMin = Vector256.Create(dMin);
                 var vMax = Vector256.Create(dMax);
                 var vAl = Vector256.Create(al);
                 var vSpan = Vector256.Create(spanFactor);
-                var vExp = Vector256.Create(0x3FF0_0000_0000_0000UL);
-                var vOne = Vector256<double>.One;
                 for (; i <= dc.Length - 4; i += 4)
                 {
                     var vx = Vector256.Create<double>(da.Slice(i, 4));
                     var vy = Vector256.Create<double>(db.Slice(i, 4));
-                    var raw = Vector256.Create(r.NextUInt64(), r.NextUInt64(), r.NextUInt64(), r.NextUInt64());
-                    var t = (((raw >>> 12) | vExp).AsDouble() - vOne) * vSpan - vAl;
-                    var vlo = Vector256.Min(vx, vy);
-                    var vhi = Vector256.Max(vx, vy);
-                    Vector256.Max(vMin, Vector256.Min(vMax, vlo + (vhi - vlo) * t)).CopyTo(dc.Slice(i, 4));
+                    var t = r.NextUnitVector256Double() * vSpan - vAl;
+                    var vlo = Vector256.MinNative(vx, vy);
+                    var vhi = Vector256.MaxNative(vy, vx);
+                    Vector256.MaxNative(vMin, Vector256.MinNative(vMax, vlo + (vhi - vlo) * t)).CopyTo(dc.Slice(i, 4));
                 }
             }
         }

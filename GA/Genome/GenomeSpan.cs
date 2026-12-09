@@ -35,6 +35,7 @@ public readonly ref struct GenomeSpan<TGenome>
     /// <summary>A view over genome <paramref name="index"/>. Throws <see cref="IndexOutOfRangeException"/> when it is outside [0, <see cref="Length"/>).</summary>
     public TGenome this[int index]
     {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         get
         {
             if ((uint)index >= (uint)Length) ThrowIndex();
@@ -59,7 +60,7 @@ public readonly ref struct GenomeSpan<TGenome>
             _index = -1;
         }
 
-        public readonly TGenome Current => _span[_index];
+        public readonly TGenome Current => TGenome.Create(ref Unsafe.Add(ref _span._data, (nint)_index * TGenome.RecordSize)); // MoveNext bounded the index
 
         public bool MoveNext() => ++_index < _span.Length;
     }

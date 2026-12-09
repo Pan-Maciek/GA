@@ -114,7 +114,7 @@ public sealed unsafe class PopulationStorage
         where TGenome : IGenome<TGenome>, allows ref struct
     {
         CheckGenome<TGenome>();
-        return TGenome.IsSized ? TGenome.Create(ref Record(i), _shape) : TGenome.Create(ref Record(i));
+        return TGenome.Create(ref Record(i), _shape); // the default overload ignores the shape when not sized
     }
 
     /// <summary>Copies individual <paramref name="from"/> into <paramref name="target"/>[<paramref name="to"/>]: one block copy of the record.</summary>

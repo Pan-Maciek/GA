@@ -22,13 +22,7 @@ public static class PermutationOperators
     public static void Randomize(Span<int> genes, ref Rng rng)
     {
         for (int i = 0; i < genes.Length; i++) genes[i] = i;
-        Rng r = rng;
-        for (int i = genes.Length - 1; i > 0; i--)
-        {
-            int j = r.NextInt(i + 1);
-            (genes[i], genes[j]) = (genes[j], genes[i]);
-        }
-        rng = r;
+        SelectionMath.Shuffle(genes, ref rng);
     }
 
     /// <summary>
@@ -303,9 +297,12 @@ public static class PermutationOperators
     /// <summary>Number of distinct unvisited values among the four neighbours.</summary>
     private static int OpenNeighbours(ReadOnlySpan<int> near, ReadOnlySpan<int> place)
     {
+        int n0 = near[0], n1 = near[1], n2 = near[2], n3 = near[3];
         int count = 0;
-        for (int k = 0; k < 4; k++)
-            if (place[near[k] - 1] >= 0 && !near[..k].Contains(near[k])) count++;
+        if (place[n0 - 1] >= 0) count++;
+        if (n1 != n0 && place[n1 - 1] >= 0) count++;
+        if (n2 != n0 && n2 != n1 && place[n2 - 1] >= 0) count++;
+        if (n3 != n0 && n3 != n1 && n3 != n2 && place[n3 - 1] >= 0) count++;
         return count;
     }
 

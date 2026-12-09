@@ -19,9 +19,7 @@ public sealed class Solution<TGenome>
     }
 
     /// <summary>View of the genes. Writing through it changes this solution only.</summary>
-    public TGenome Genome => TGenome.IsSized
-        ? TGenome.Create(ref MemoryMarshal.GetArrayDataReference(_record), _shape)
-        : TGenome.Create(ref MemoryMarshal.GetArrayDataReference(_record));
+    public TGenome Genome => TGenome.Create(ref MemoryMarshal.GetArrayDataReference(_record), _shape);
 
     /// <summary>Fitness as returned by the [Fitness] method.</summary>
     public double Fitness { get; }

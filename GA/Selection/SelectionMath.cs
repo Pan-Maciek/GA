@@ -37,9 +37,6 @@ internal static class SelectionMath
     /// individuals weigh f + scaled score and infeasible ones f * closeness to feasibility. No infeasible individual outweighs a
     /// feasible one, and the weights change smoothly as f goes to 0.
     /// </remarks>
-    public static void FillByScore(ReadOnlySpan<double> scores, ReadOnlySpan<double> violations, Span<double> weights, double? deviations)
-        => FillByScore(scores, violations, constrained: true, weights, deviations);
-
     public static void FillByScore(ReadOnlySpan<double> scores, ReadOnlySpan<double> violations, bool constrained, Span<double> weights, double? deviations)
     {
         int n = scores.Length;
@@ -127,7 +124,7 @@ internal static class SelectionMath
                 {
                     var s = new Vector<double>(scores.Slice(i, width));
                     var finite = Vector.Equals(s - s, vZero); // true iff s is finite (neither Inf nor NaN)
-                    var w = Vector.Max(vZero, vOffset + (s * vHalf - vHalfMin) * vScale);
+                    var w = Vector.MaxNative(vZero, vOffset + (s * vHalf - vHalfMin) * vScale);
                     Vector.ConditionalSelect(finite, w, vZero).CopyTo(weights.Slice(i, width));
                 }
             }
@@ -205,7 +202,8 @@ internal static class SelectionMath
         }
     }
 
-    public static void Shuffle(Span<int> items, ref Rng rng)
+    /// <summary>Fisher-Yates.</summary>
+    public static void Shuffle<T>(Span<T> items, ref Rng rng)
     {
         Rng r = rng;
         for (int i = items.Length - 1; i > 0; i--)
@@ -235,9 +233,6 @@ internal static class SelectionMath
     }
 
     /// <summary>Quickselect: moves the <paramref name="count"/> best individuals to the front of <paramref name="indices"/>, in no particular order.</summary>
-    public static void PartitionBest(ReadOnlySpan<double> scores, ReadOnlySpan<double> violations, int[] indices, int count, ref Rng rng)
-        => PartitionBest(scores, violations, constrained: true, indices, count, ref rng);
-
     public static void PartitionBest(ReadOnlySpan<double> scores, ReadOnlySpan<double> violations, bool constrained, int[] indices, int count, ref Rng rng)
     {
         for (int i = 0; i < indices.Length; i++) indices[i] = i;

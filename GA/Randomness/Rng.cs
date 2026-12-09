@@ -47,6 +47,22 @@ public struct Rng
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int NextInt(int exclusiveMax) => (int)Math.BigMul(NextUInt64(), (ulong)exclusiveMax, out _);
 
+    /// <summary>Eight floats uniform in [0, 1), from four draws.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public Vector256<float> NextUnitVector256Single()
+    {
+        var raw = Vector256.Create(NextUInt64(), NextUInt64(), NextUInt64(), NextUInt64()).AsUInt32();
+        return ((raw >>> 9) | Vector256.Create(0x3F80_0000u)).AsSingle() - Vector256<float>.One;
+    }
+
+    /// <summary>Four doubles uniform in [0, 1), from four draws.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public Vector256<double> NextUnitVector256Double()
+    {
+        var raw = Vector256.Create(NextUInt64(), NextUInt64(), NextUInt64(), NextUInt64());
+        return ((raw >>> 12) | Vector256.Create(0x3FF0_0000_0000_0000UL)).AsDouble() - Vector256<double>.One;
+    }
+
     /// <summary>Uniform in [min, max] (both inclusive).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public long NextInt64(long min, long max)

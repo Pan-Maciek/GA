@@ -82,9 +82,7 @@ public partial class GeneticAlgorithm<TGenome>
             int width = Vector<double>.Count;
             var maxVals = new Vector<double>(bestScore);
             var maxIdx = Vector<long>.Zero;
-            Span<long> seq = stackalloc long[Vector<long>.Count];
-            for (int l = 0; l < width; l++) seq[l] = l;
-            var curIdx = new Vector<long>(seq);
+            var curIdx = Vector<long>.Indices;
             var step = new Vector<long>(width);
 
             for (i = 0; i <= scores.Length - width; i += width)
