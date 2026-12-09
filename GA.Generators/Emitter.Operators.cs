@@ -172,10 +172,60 @@ internal static partial class Emitter
     /// plain rate, so that a span of such genomes can be mutated with one skip over the units of all of them (MutateSpan).
     /// </summary>
     internal static bool CanMutateUnits(EquatableArray<GeneModel> genes, EquatableArray<NestedModel> nested) =>
-        nested.Length == 0 && genes.Length > 0 && genes.All(g =>
-            g.MutationRateFactor == 1 && g.Variable is null && !g.Runtime && !g.ResetsItems && g.Mutation.Mix.Length == 0 &&
-            g.Kind is GeneKind.Real or GeneKind.Integer or GeneKind.Binary or GeneKind.Bool or GeneKind.Enum or GeneKind.EnumSpan &&
-            g.Mutation.Kind is OpKind.Gaussian or OpKind.Polynomial or OpKind.RandomReset or OpKind.Creep or OpKind.BitFlip);
+        nested.Length == 0 && genes.Length > 0 && genes.All(g => g.MutationRateFactor == 1 && MutatesUnits(g));
+
+    /// <summary>Whether each unit of the gene is mutated on its own, independently, with the gene's rate (see <see cref="UnitCall"/>).</summary>
+    private static bool MutatesUnits(GeneModel g) =>
+        g.Variable is null && !g.Runtime && !g.ResetsItems && g.Mutation.Mix.Length == 0 &&
+        g.Kind is GeneKind.Real or GeneKind.Integer or GeneKind.Binary or GeneKind.Bool or GeneKind.Enum or GeneKind.EnumSpan &&
+        g.Mutation.Kind is OpKind.Gaussian or OpKind.Polynomial or OpKind.RandomReset or OpKind.Creep or OpKind.BitFlip;
+
+    /// <summary>
+    /// Genes mutated unit by unit with the same rate factor, at least two of them with at least
+    /// <see cref="BernoulliThreshold"/> units in all: their units form one index space that a single skip walks, so a
+    /// genome costs random numbers per mutation rather than per gene. Each unit is still mutated independently with
+    /// the same probability. Keyed by the group's first gene.
+    /// </summary>
+    private static Dictionary<Placed, List<Placed>> SharedSkipGroups(List<Placed> placed, out HashSet<Placed> covered)
+    {
+        var groups = new Dictionary<Placed, List<Placed>>(PlacedByReference.Instance);
+        covered = new HashSet<Placed>(PlacedByReference.Instance);
+        foreach (var byFactor in placed.Where(p => p.Gene.MutationRateFactor != 0 && MutatesUnits(p.Gene)).GroupBy(p => p.Gene.MutationRateFactor))
+        {
+            var genes = byFactor.ToList();
+            if (genes.Count < 2 || genes.Sum(p => (long)UnitsOf(p.Gene)) < BernoulliThreshold || IsOneBitRun(genes)) continue;
+            groups[genes[0]] = genes;
+            foreach (var p in genes) covered.Add(p);
+        }
+        return groups;
+    }
+
+    /// <summary>Bit-flip genes back to back in the bit block: one <c>BitOperators.Flip</c> pass covers them, in a tighter loop.</summary>
+    private static bool IsOneBitRun(List<Placed> genes)
+    {
+        for (int i = 0; i < genes.Count; i++)
+        {
+            if (!genes[i].InBits || genes[i].Gene.Mutation.Kind != OpKind.BitFlip) return false;
+            if (i > 0 && genes[i].Offset != genes[i - 1].Offset + genes[i - 1].Gene.Count) return false;
+        }
+        return true;
+    }
+
+    /// <summary>One skip over the units of a <see cref="SharedSkipGroups"/> group; <c>u</c> is the unit index within it.</summary>
+    private static string SharedSkipCall(List<Placed> genes, string skip)
+    {
+        int total = genes.Sum(p => UnitsOf(p.Gene));
+        var call = new StringBuilder($"for (int u = {skip}.Next(ref rng); u < {total}; u += 1 + {skip}.Next(ref rng)) {{ ");
+        int start = 0;
+        for (int i = 0; i < genes.Count; i++)
+        {
+            int count = UnitsOf(genes[i].Gene);
+            string unit = UnitCall(genes[i], start);
+            call.Append(i == genes.Count - 1 ? unit : $"if (u < {start + count}) {{ {unit} continue; }} ");
+            start += count;
+        }
+        return call.Append(" }").ToString();
+    }
 
     /// <summary>The mutable units of a gene that is mutated unit by unit: one per enum gene, else one per scalar, bit or item.</summary>
     private static int UnitsOf(GeneModel g) => g.Kind == GeneKind.Enum ? 1 : g.Count;
@@ -245,25 +295,33 @@ internal static partial class Emitter
         w.Close();
     }
 
-    /// <summary>Mutates unit <c>u</c> of a record (counted from <paramref name="unitStart"/>, the gene's first unit) for sure.</summary>
+    /// <summary>
+    /// Mutates unit <c>u</c> of a record (counted from <paramref name="unitStart"/>, the gene's first unit) for sure, with the
+    /// operator's single-element body: no rate check and no draw for it.
+    /// </summary>
     private static string UnitCall(Placed f, int unitStart)
     {
         var g = f.Gene;
-        string idx = UnitsOf(g) == 1 ? "" : (unitStart == 0 ? "u" : $"u - {unitStart}");
+        string idx = UnitsOf(g) == 1 ? "0" : (unitStart == 0 ? "u" : $"u - {unitStart}");
         if (g.Kind == GeneKind.Enum)
-            return $"global::GA.EnumOperators.Reset(genome.__bits, {f.Offset}, {g.Count}, {g.EnumMembers.Length}, 1f, ref rng);";
+            return $"global::GA.EnumOperators.ResetSingle(genome.__bits, {f.Offset}, {g.Count}, {g.EnumMembers.Length}, ref rng);";
         if (g.Kind is GeneKind.Binary or GeneKind.Bool)
             return g.Count == 1
                 ? $"genome.__bits[{f.Offset >> 6}] ^= 1UL << {f.Offset & 63};"
                 : $"{{ int bit = {f.Offset} + {idx}; genome.__bits[bit >> 6] ^= 1UL << (bit & 63); }}";
         if (g.Kind == GeneKind.EnumSpan)
-        {
-            string span = g.Count == 1 ? f.ItemsOf("genome") : $"{f.ItemsOf("genome")}.Slice({idx}, 1)";
-            return $"global::GA.EnumOperators.Reset<{g.ElementType}>({span}, {MembersField(f)}, 1f, ref rng);";
-        }
-        string scalarSpan = g.Count == 1 ? f.ScalarsOf("genome") : $"{f.ScalarsOf("genome")}.Slice({idx}, 1)";
-        return ScalarMutationCall(g, f.Scalar, scalarSpan, "1f");
+            return $"global::GA.EnumOperators.ResetSingle<{g.ElementType}>(ref {f.ItemsOf("genome")}[{idx}], {MembersField(f)}, ref rng);";
+        return SingleMutationCall(g, f.Scalar, $"ref {f.ScalarsOf("genome")}[{idx}]");
     }
+
+    /// <summary>The single-element body of a Gaussian, polynomial, creep or (otherwise) random-reset mutation.</summary>
+    private static string SingleMutationCall(GeneModel g, string t, string gene) => g.Mutation.Kind switch
+    {
+        OpKind.Gaussian => $"global::GA.RealOperators.GaussianSingle<{t}>({gene}, {Bounds(g)}, {Literal(g.Mutation.Parameter, t)}, ref rng);",
+        OpKind.Polynomial => $"global::GA.RealOperators.PolynomialSingle<{t}>({gene}, {Bounds(g)}, {Literal(g.Mutation.Parameter, t)}, ref rng);",
+        OpKind.Creep => $"global::GA.IntegerOperators.CreepSingle<{t}>({gene}, {Bounds(g)}, {Long(g.Mutation.Parameter)}, ref rng);",
+        _ => $"global::GA.{Family(g)}.RandomResetSingle<{t}>({gene}, {Bounds(g)}, ref rng);",
+    };
 
     /// <summary>The operators class of a real or integer gene.</summary>
     private static string Family(GeneModel g) => g.Kind == GeneKind.Integer ? "IntegerOperators" : "RealOperators";
@@ -556,10 +614,11 @@ internal static partial class Emitter
 
     private static List<MutationStep> BuildMutationSteps(List<Placed> placed, List<PlacedNested> nested, List<double> factors)
     {
+        var shared = SharedSkipGroups(placed, out var coveredShared);
         // Group contiguous bit-flip (binary) genes in the bit block so a whole run flips in a single pass.
         GroupBitRuns(
             placed,
-            static p => p.Gene.Mutation.Kind == OpKind.BitFlip && p.Gene.MutationRateFactor != 0,
+            p => p.Gene.Mutation.Kind == OpKind.BitFlip && p.Gene.MutationRateFactor != 0 && !coveredShared.Contains(p),
             static (first, p) => p.Gene.MutationRateFactor == first.Gene.MutationRateFactor,
             out var bitFlipRuns,
             out var coveredBitFlip);
@@ -573,7 +632,18 @@ internal static partial class Emitter
         var steps = new List<MutationStep>();
         foreach (var p in placed)
         {
-            if (coveredBitFlip.Contains(p)) continue;
+            if (shared.TryGetValue(p, out var group))
+            {
+                double groupFactor = p.Gene.MutationRateFactor;
+                Register(groupFactor);
+                int units = group.Sum(x => UnitsOf(x.Gene));
+                steps.Add(new MutationStep(
+                    $"// {string.Join(", ", group.Select(x => x.Gene.Name))}: one skip over their {units} units{FactorSuffix(groupFactor)}.",
+                    SharedSkipCall(group, SkipName(factors, groupFactor)),
+                    true, groupFactor));
+                continue;
+            }
+            if (coveredShared.Contains(p) || coveredBitFlip.Contains(p)) continue;
             if (bitFlipRuns.TryGetValue(p, out var run))
             {
                 int offset = run[0].Offset;

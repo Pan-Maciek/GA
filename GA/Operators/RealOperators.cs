@@ -91,6 +91,34 @@ public static class RealOperators
         rng = r;
     }
 
+    /// <summary>Mutates one gene for sure: what the span overloads do to each element they pick. For generated code.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void GaussianSingle<T>(ref T gene, T min, T max, T sigma, ref Rng rng)
+        where T : unmanaged, IBinaryFloatingPointIeee754<T>
+    {
+        double lo = double.CreateTruncating(min), hi = double.CreateTruncating(max);
+        GaussianOne(ref gene, min, max, double.CreateTruncating(sigma) * (hi * 0.5 - lo * 0.5), ref rng);
+    }
+
+    /// <inheritdoc cref="GaussianSingle"/>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void PolynomialSingle<T>(ref T gene, T min, T max, T eta, ref Rng rng)
+        where T : unmanaged, IBinaryFloatingPointIeee754<T>
+        => PolynomialOne(ref gene, min, max, double.CreateTruncating(eta) + 1.0, ref rng);
+
+    /// <inheritdoc cref="GaussianSingle"/>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void RandomResetSingle<T>(ref T gene, T min, T max, ref Rng rng)
+        where T : unmanaged, IBinaryFloatingPointIeee754<T>
+    {
+        double lo = double.CreateTruncating(min), hi = double.CreateTruncating(max);
+        double width = hi - lo, t = rng.NextDouble();
+        gene = ToDomain(double.IsFinite(width) ? lo + width * t : lo * (1.0 - t) + hi * t, min, max);
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void GaussianOne<T>(ref T gene, T min, T max, double halfScale, ref Rng rng)
         where T : unmanaged, IBinaryFloatingPointIeee754<T>

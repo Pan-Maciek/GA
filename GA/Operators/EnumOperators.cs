@@ -16,10 +16,27 @@ public static class EnumOperators
     public static void Reset(Span<ulong> bits, int offset, int bitCount, int count, float rate, ref Rng rng)
     {
         if (count < 2 || rng.NextDouble() >= rate) return;
+        ResetSingle(bits, offset, bitCount, count, ref rng);
+    }
+
+    /// <summary>Replaces the value with a different one chosen uniformly, for sure. For generated code.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void ResetSingle(Span<ulong> bits, int offset, int bitCount, int count, ref Rng rng)
+    {
+        if (count < 2) return;
         int current = (int)BitCodec.Read(bits, offset, bitCount);
         int next = rng.NextInt(count - 1);
         if (next >= current) next++; // skip the current value: a mutation always changes the gene
         BitCodec.Write(bits, offset, bitCount, (ulong)next);
+    }
+
+    /// <summary>Replaces one item with a different declared value chosen uniformly, for sure. For generated code.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void ResetSingle<T>(ref T gene, ReadOnlySpan<T> values, ref Rng rng) where T : unmanaged
+    {
+        if (values.Length >= 2) gene = Other(gene, values, ref rng);
     }
 
     /// <summary>The child takes the whole value of a random parent (never a mix of their bits).</summary>

@@ -156,8 +156,24 @@ public class GeneratorTests
     }
 
     [Fact]
-    public void Contiguous_binary_genes_coalesce_into_single_bit_flip_and_separated_ones_do_not()
+    public void Contiguous_binary_genes_coalesce_into_single_bit_flip_and_mixed_genes_share_one_skip()
     {
+        var runs = Run("""
+            [Genome]
+            public readonly ref partial struct G
+            {
+                [Binary(Bits = 12), Gene, Domain(0, 1)] public partial float B1 { get; set; }
+                [Gene(MutationRateFactor = 2)] public partial float MiddleFloat { get; set; }
+                [Binary(Bits = 20), Gene, Domain(0, 1)] public partial float B2 { get; set; }
+            }
+            """);
+        Assert.Empty(runs.CompilationErrors);
+        string onlyBits = runs.Sources.Single();
+        // The genes of factor 1 are B1 [0, 12) and B2 [12, 32), contiguous in the bit block even with a float gene between
+        // them: one Flip pass, not the shared skip.
+        Assert.Contains("// B1, B2: bits [0, 32), bit flip.", onlyBits);
+        Assert.Contains("global::GA.BitOperators.Flip(genome.__bits, 0, 32, skip, ref rng);", onlyBits);
+
         var result = Run("""
             public enum Mode { A, B, C }
             [Genome]
@@ -174,12 +190,10 @@ public class GeneratorTests
         Assert.Empty(result.CompilationErrors);
         string genome = result.Sources.Single();
 
-        // B1 [0, 12) and B2 [12, 32) are contiguous in the bit block even with a float gene between them.
-        Assert.Contains("// B1, B2: bits [0, 32), bit flip.", genome);
-        Assert.Contains("global::GA.BitOperators.Flip(genome.__bits, 0, 32, skip, ref rng);", genome);
-        // Mode M sits at bits [32, 34), so B3 at [34, 44) flips separately without touching M's bits.
-        Assert.Contains("// B3: bits [34, 44), bit flip.", genome);
-        Assert.Contains("global::GA.BitOperators.Flip(genome.__bits, 34, 10, skip, ref rng);", genome);
+        // All five genes mutate unit by unit with the same rate: one skip walks their 12 + 1 + 20 + 1 + 10 units.
+        Assert.Contains("// B1, MiddleFloat, B2, M, B3: one skip over their 44 units.", genome);
+        Assert.DoesNotContain("BitOperators.Flip", genome);
+        Assert.Contains("global::GA.EnumOperators.ResetSingle(genome.__bits, 32, 2, 3, ref rng);", genome);
     }
 
     public static TheoryData<string, string> InvalidSources => new()
@@ -317,8 +331,7 @@ public class GeneratorTests
         Assert.Empty(plain.CompilationErrors);
         Assert.Equal(plain.Sources, one.Sources);
         string g = plain.Sources.Single();
-        Assert.Contains("global::GA.BitOperators.Flip(genome.__bits, 0, 20, skip, ref rng);", g);
-        Assert.Contains("float rate = skip.Rate;", g);
+        Assert.Contains("// S, B, M: one skip over their 41 units.", g);
         Assert.DoesNotContain("MutationRateFactor", g);
     }
 
@@ -342,7 +355,8 @@ public class GeneratorTests
         string g = result.Sources.Single();
         // S and T share a factor: one scaled rate and one scaled skip.
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(g, @"var skip1 = "));
-        Assert.Contains("rate, ref rng)", g.Replace("skip1", "rate")); // sanity
+        Assert.Contains("// S, T: one skip over their 40 units, rate × 0.5.", g);
+        Assert.Contains("skip1.Next(ref rng)", g);
         Assert.Contains("// B1: bits [0, 20), bit flip, rate × 2.", g);   // different factors: not merged
         Assert.Contains("// B2: bits [20, 40), bit flip, rate × 3.", g);
         Assert.Contains("// Frozen: bits [40, 42), random reset, never mutated (MutationRateFactor = 0).", g);

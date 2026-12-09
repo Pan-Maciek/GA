@@ -130,6 +130,41 @@ public static class IntegerOperators
         rng = r;
     }
 
+    /// <summary>Mutates one gene for sure: what the span overloads do to each element they pick. For generated code.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void CreepSingle<T>(ref T gene, T min, T max, int step, ref Rng rng)
+        where T : unmanaged, IBinaryInteger<T>
+    {
+        step = Math.Max(step, 1);
+        if (Unsafe.SizeOf<T>() <= 8)
+        {
+            ulong lo64 = ToKey64(min), hi64 = ToKey64(max);
+            Width64(lo64, hi64);
+            CreepOne64(ref gene, lo64, hi64, step, ref rng);
+            return;
+        }
+        UInt128 lo = ToKey(min), hi = ToKey(max);
+        Width(lo, hi);
+        CreepOne(ref gene, lo, hi, step, ref rng);
+    }
+
+    /// <inheritdoc cref="CreepSingle"/>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void RandomResetSingle<T>(ref T gene, T min, T max, ref Rng rng)
+        where T : unmanaged, IBinaryInteger<T>
+    {
+        if (Unsafe.SizeOf<T>() <= 8)
+        {
+            ulong lo64 = ToKey64(min), width64 = Width64(lo64, ToKey64(max));
+            gene = FromKey64<T>(lo64 + NextUInt64Range(ref rng, width64));
+            return;
+        }
+        UInt128 lo = ToKey(min), width = Width(lo, ToKey(max));
+        gene = FromKey<T>(lo + NextUInt128(ref rng, width));
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void CreepOne64<T>(ref T gene, ulong lo, ulong hi, int step, ref Rng rng)
         where T : unmanaged, IBinaryInteger<T>

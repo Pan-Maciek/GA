@@ -149,8 +149,8 @@ public class PermutationGeneratorTests
         Assert.Contains("global::GA.SequenceOperators.Displacement<int>(", g);
         Assert.Contains("global::GA.SequenceOperators.OrOpt<int>(", g);
         Assert.Contains("global::GA.SequenceOperators.Displacement<global::Pt>(", g);
-        Assert.Contains("global::GA.RealOperators.Polynomial<double>(", g);
-        Assert.Contains("global::GA.RealOperators.Polynomial<float>(", g);
+        Assert.Contains("global::GA.RealOperators.PolynomialSingle<double>(", g); // E and F share one skip
+        Assert.Contains("global::GA.RealOperators.PolynomialSingle<float>(", g); // E and F share one skip
     }
 
     [Fact]
