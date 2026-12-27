@@ -12,6 +12,13 @@ internal sealed class PopulationRanking(bool hasConstraints)
     /// <summary>Called when a new generation is about to be selected from.</summary>
     public void Invalidate() => _valid = false;
 
+    /// <summary>Pre-allocates internal ranking buffers for up to <paramref name="capacity"/> individuals.</summary>
+    internal void EnsureCapacity(int capacity)
+    {
+        if (_order.Length < capacity)
+            (_order, _keys) = (new int[capacity], new double[capacity]);
+    }
+
     public ReadOnlySpan<int> Get(ReadOnlySpan<double> scores, ReadOnlySpan<double> violations)
         => GetOrderArray(scores, violations);
 

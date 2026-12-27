@@ -227,6 +227,8 @@ public sealed class DifferentialEvolution<TGenome> : IEvolutionEngine, IEngineLo
             _successKind = [];
         }
         _ranking = new PopulationRanking(_constrained);
+        if (Options.Strategy == DeStrategy.CurrentToPBest1 || _minPopulationSize < popSize)
+            _ranking.EnsureCapacity(popSize);
         _runner = EngineHelpers.CreateRunner(Options.Parallel, Options.MaxDegreeOfParallelism);
 
         if (_runner is not null && (long)popSize * _current.RecordSize >= ParallelCopyBytes)
