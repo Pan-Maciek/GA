@@ -1,3 +1,4 @@
+﻿using System.Runtime.Intrinsics.X86;
 
 namespace GA;
 
@@ -148,6 +149,15 @@ public partial class GeneticAlgorithm<TGenome>
         public void Record(int childIndex, int pa, int pb) => (parentA[childIndex], parentB[childIndex]) = (pa, pb);
     }
 
+    /// <summary>
+    /// <c>s &gt; best ? s : best</c> without a branch: which contender wins is close to random, so a branch mispredicts often.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double Better(double s, double best)
+        => Sse2.IsSupported
+            ? Sse2.MaxScalar(Vector128.CreateScalarUnsafe(s), Vector128.CreateScalarUnsafe(best)).ToScalar() // best if unordered
+            : s > best ? s : best;
+
     private readonly ref struct TournamentPicker(double[] scores, int size) : IParentPicker
     {
         private readonly ref double _scores = ref MemoryMarshal.GetArrayDataReference(scores);
@@ -165,11 +175,8 @@ public partial class GeneticAlgorithm<TGenome>
             {
                 int c = r.NextInt(n);
                 double s = Unsafe.Add(ref _scores, (nint)(uint)c);
-                if (s > bestScore)
-                {
-                    first = c;
-                    bestScore = s;
-                }
+                first ^= (first ^ c) & -Unsafe.BitCast<bool, byte>(s > bestScore); // first = s > bestScore ? c : first
+                bestScore = Better(s, bestScore);
             }
             if (n == 1)
             {
@@ -185,11 +192,8 @@ public partial class GeneticAlgorithm<TGenome>
                 int c = r.NextInt(m);
                 c += (uint)c >= (uint)first ? 1 : 0;
                 double s = Unsafe.Add(ref _scores, (nint)(uint)c);
-                if (s > bestScore)
-                {
-                    second = c;
-                    bestScore = s;
-                }
+                second ^= (second ^ c) & -Unsafe.BitCast<bool, byte>(s > bestScore); // second = s > bestScore ? c : second
+                bestScore = Better(s, bestScore);
             }
             rng = r;
             return new(first, second);
