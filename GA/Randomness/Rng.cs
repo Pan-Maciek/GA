@@ -28,12 +28,14 @@ public struct Rng
     }
 
     /// <summary>Pre-mixes the loop-invariant seed and stream for <see cref="FromStreamKey"/>.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static ulong StreamKey(ulong seed, ulong stream) => Mix(seed) ^ Mix(stream + 0x632BE59BD9B4E019UL);
+    public static ulong StreamKey(ulong seed, ulong stream) => Mix(seed) ^ Mix(stream + 0x632BE59BD9B4E019UL);
 
     /// <summary>Equivalent to <c>new Rng(seed, stream, index)</c> with a precomputed <see cref="StreamKey"/>.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static Rng FromStreamKey(ulong streamKey, ulong index) => new(streamKey, index);
+    public static Rng FromStreamKey(ulong streamKey, ulong index) => new(streamKey, index);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ulong NextUInt64()

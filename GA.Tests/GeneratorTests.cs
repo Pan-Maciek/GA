@@ -193,7 +193,7 @@ public class GeneratorTests
         // All five genes mutate unit by unit with the same rate: one skip walks their 12 + 1 + 20 + 1 + 10 units.
         Assert.Contains("// B1, MiddleFloat, B2, M, B3: one skip over their 44 units.", genome);
         Assert.DoesNotContain("BitOperators.Flip", genome);
-        Assert.Contains("global::GA.EnumOperators.ResetSingle(genome.__bits, 32, 2, 3, ref rng);", genome);
+        Assert.Contains("global::GA.EnumOperators.ResetSingle(genome.__bits, 32, 2, 3, ref __rng);", genome);
     }
 
     public static TheoryData<string, string> InvalidSources => new()
@@ -215,6 +215,9 @@ public class GeneratorTests
         { "GA016", "[Genome] public readonly ref partial struct G { [Gene] public partial ref float X { get; } [Fitness] public int F() => 0; }" },
         { "GA017", "[Genome] public ref partial struct G { [Gene] public partial ref float X { get; } [Fitness] public float F() => X; }" },
         { "GA018", "[Genome] public ref partial struct G { [Gene] public partial ref float X { get; } public void Mutate() { } }" },
+        { "GA018", "[Genome] public ref partial struct G { [Gene] public partial ref float X { get; } public void DifferentialRecombine() { } }" },
+        { "GA018", "[Genome] public ref partial struct G { [Gene] public partial ref float X { get; } public void MutateSpan() { } }" },
+        { "GA029", "public record struct GenericPair<T>(int Id, T Val); [Genome] public ref partial struct G { [Gene(Length = 4)] public partial Span<GenericPair<float>> X { get; } }" },
         { "GA019", "[Genome] public ref partial struct G { }" },
         { "GA020", "[Problem] public partial struct P { }" },
         { "GA021", "[Genome] public ref partial struct G { [Gene] public partial ref float X { get; } } [Problem] public partial class P { [Fitness] public float F(G g) => 0; }" },
@@ -356,7 +359,7 @@ public class GeneratorTests
         // S and T share a factor: one scaled rate and one scaled skip.
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(g, @"var skip1 = "));
         Assert.Contains("// S, T: one skip over their 40 units, rate × 0.5.", g);
-        Assert.Contains("skip1.Next(ref rng)", g);
+        Assert.Contains("skip1.Next(ref __rng)", g);
         Assert.Contains("// B1: bits [0, 20), bit flip, rate × 2.", g);   // different factors: not merged
         Assert.Contains("// B2: bits [20, 40), bit flip, rate × 3.", g);
         Assert.Contains("// Frozen: bits [40, 42), random reset, never mutated (MutationRateFactor = 0).", g);

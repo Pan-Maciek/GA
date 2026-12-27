@@ -189,7 +189,7 @@ internal static partial class Emitter
                 private readonly global::System.Span<ulong> __bits => {{MemoryMarshal}}.CreateSpan(ref {{Unsafe}}.As<byte, ulong>(ref this.__data), {{words}});
                 """);
         }
-        if (placed.Any(p => !p.InBits || p.Gene.Shape == GeneShape.BitSet) || nested.Any(n => n.Nested.Struct is not null))
+        if (placed.Any(p => !p.InBits || p.Gene.Shape == GeneShape.BitSet || p.Gene.Kind == GeneKind.Bool) || nested.Any(n => n.Nested.Struct is not null))
             EmitReferenceHelpers(w);
 
         // ---- gene accessors ---------------------------------------------------------------

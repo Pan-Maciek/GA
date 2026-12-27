@@ -4,6 +4,7 @@ namespace GA;
 /// <summary>Encodes scalar values as fixed-point (optionally Gray-coded) bit strings.</summary>
 public static class BitCodec
 {
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ulong Read(ReadOnlySpan<ulong> bits, int offset, int count)
     {
         int w = offset >> 6, sh = offset & 63;
@@ -12,6 +13,7 @@ public static class BitCodec
         return v & MaxValue(count);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void Write(Span<ulong> bits, int offset, int count, ulong value)
     {
         int w = offset >> 6, sh = offset & 63;
@@ -87,7 +89,7 @@ public static class BitCodec
         double code = hi > lo ? (v * 0.5 - lo * 0.5) * (top / (hi * 0.5 - lo * 0.5)) : 0;
         code = Math.Min(double.MaxNumber(code, 0), top); // MaxNumber: NaN becomes 0
         code = Math.Round(code);
-        ulong raw = count < 64 ? (ulong)(long)code : (ulong)code;
+        ulong raw = count < 64 ? (ulong)(long)code : code >= top ? ulong.MaxValue : (ulong)code;
         Write(bits, offset, count, gray ? ToGray(raw) : raw);
     }
 

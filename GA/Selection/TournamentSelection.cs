@@ -65,11 +65,14 @@ internal sealed record TournamentSelection : Selection
         return best;
     }
 
-    private sealed class RandomDraw(double size, bool constrained) : Selector
+    internal sealed class RandomDraw(double size, bool constrained) : Selector
     {
         private readonly bool _constrained = constrained;
         private readonly int _size = (int)size;
         private readonly ulong _extraChance = Rng.ChanceThreshold(size - (int)size); // of one more individual
+
+        internal bool IsFastUnconstrained => !_constrained && _extraChance == 0;
+        internal int BaseSize => _size;
 
         public override Parents Select(in SelectionContext population, int child, ref Rng rng)
         {

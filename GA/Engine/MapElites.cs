@@ -11,16 +11,9 @@ namespace GA;
 /// them, and inserts improvements into the archive in deterministic batch order. Seeded runs are bit-identical
 /// sequentially and in parallel, and a steady-state serial step allocates nothing.
 /// </remarks>
-public sealed class MapElites<TGenome>
+public sealed class MapElites<TGenome> : IEngineLoop
     where TGenome : IGenome<TGenome>, allows ref struct
 {
-    private const ulong RandomizeStream = ulong.MaxValue;
-    private const ulong InitializeStream = 1UL << 63;
-
-    private static ulong RepairStream(int generation) => ulong.MaxValue - 1 - (ulong)generation;
-    private static ulong FallbackRandomStream(int generation) => (1UL << 62) + (ulong)generation;
-    private static ulong InjectStream(int generation, int count) => (1UL << 61) + ((ulong)generation << 20) + (ulong)count;
-
     private readonly IQualityDiversityProblem<TGenome> _problem;
     private readonly GenomeShape? _shape;
     private readonly bool _minimize;
@@ -105,8 +98,7 @@ public sealed class MapElites<TGenome>
         if (Options.Bins is { } overrideBins && overrideBins.Length != d)
             throw new ArgumentException($"Options.Bins has length {overrideBins.Length}, but problem has {d} descriptors.", nameof(MapElitesOptions.Bins));
 
-        if (!(Options.CrossoverRate >= 0f && Options.CrossoverRate <= 1f))
-            throw new ArgumentOutOfRangeException(nameof(MapElitesOptions.CrossoverRate), Options.CrossoverRate, "Must be in [0, 1].");
+        EngineHelpers.ThrowIfNotProbability(Options.CrossoverRate, nameof(MapElitesOptions.CrossoverRate));
         if (Options.MaxGenerations is int maxGen)
             ArgumentOutOfRangeException.ThrowIfNegative(maxGen, nameof(MapElitesOptions.MaxGenerations));
         if (Options.MaxDuration is TimeSpan maxDur)
@@ -131,7 +123,9 @@ public sealed class MapElites<TGenome>
             _descriptors[i] = axis;
             _mins[i] = axis.Min;
             _maxs[i] = axis.Max;
-            _invWidths[i] = 1.0 / (axis.Max - axis.Min);
+            double width = axis.Max - axis.Min;
+            double scale = double.IsFinite(width) ? bins / width : 0.0;
+            _invWidths[i] = double.IsNormal(scale) ? scale : 0.0;
             _bins[i] = bins;
             totalCells *= bins;
             if (totalCells > int.MaxValue / 2)
@@ -171,10 +165,7 @@ public sealed class MapElites<TGenome>
 
         _defaultMaxGenerations = Options.MaxGenerations ?? gaDefaults.MaxGenerations;
         _geneCount = _shape?.GeneCount ?? TGenome.GeneCount;
-        _rate = Options.MutationRate
-            ?? gaDefaults.MutationRate
-            ?? (_shape?.RecommendedOptions ?? TGenome.RecommendedOptions).MutationRate
-            ?? Rate.Fixed(1f / Math.Max(1, _geneCount));
+        _rate = EngineHelpers.ResolveMutationRate<TGenome>(Options.MutationRate, gaDefaults.MutationRate, _shape, _geneCount);
         _mutationRate = float.NaN;
         UpdateMutationRate();
 
@@ -195,12 +186,7 @@ public sealed class MapElites<TGenome>
         _injectViolation = _constrained ? new double[1] : [];
 
         _bestStore = PopulationStorage.For<TGenome>(1, _shape);
-
-        int effectiveDegree = Options.Parallel
-            ? Math.Min(Options.MaxDegreeOfParallelism ?? Environment.ProcessorCount, Environment.ProcessorCount)
-            : 1;
-        if (effectiveDegree > 1)
-            _runner = new ParallelChunkRunner(effectiveDegree - 1);
+        _runner = EngineHelpers.CreateRunner(Options.Parallel, Options.MaxDegreeOfParallelism);
 
         _breedRange = BreedRange;
         _fallbackRange = FallbackRange;
@@ -318,8 +304,12 @@ public sealed class MapElites<TGenome>
             else if (v >= max) bin = bins - 1;
             else
             {
-                bin = (int)((v - min) * _invWidths[d] * bins);
-                if (bin >= bins) bin = bins - 1;
+                double scale = _invWidths[d];
+                double scaled = scale > 0.0
+                    ? (v - min) * scale
+                    : ((v * 0.5 - min * 0.5) / (max * 0.5 - min * 0.5)) * bins;
+                bin = (int)scaled;
+                if ((uint)bin >= (uint)bins) bin = scaled >= bins ? bins - 1 : 0;
             }
             cell += bin * _strides[d];
         }
@@ -361,8 +351,7 @@ public sealed class MapElites<TGenome>
     public EliteSolution<TGenome> SnapshotCell(int cellIndex)
     {
         CheckOccupied(cellIndex);
-        var record = new byte[_archive.RecordSize];
-        _archive.RecordBytes(cellIndex).CopyTo(record);
+        var record = _archive.CopyRecordBytes(cellIndex);
         var desc = new double[_descriptorCount];
         _archiveDescriptors.AsSpan(cellIndex * _descriptorCount, _descriptorCount).CopyTo(desc);
         return new EliteSolution<TGenome>(record, _shape, GetFitness(cellIndex), GetViolation(cellIndex), cellIndex, desc);
@@ -388,12 +377,14 @@ public sealed class MapElites<TGenome>
     /// </summary>
     public bool Inject(TGenome genome)
     {
+        long start = Stopwatch.GetTimestamp();
         TGenome.Copy(genome, _injectStore.ViewUnchecked<TGenome>(0));
-        _problem.Repair(_injectStore, 0, 1, _seed, InjectStream(Generation, _injectCount++));
+        _problem.Repair(_injectStore, 0, 1, _seed, RngStreams.Inject(Generation, _injectCount++));
         _problem.Evaluate(_injectStore, _injectScore, _injectDescriptor, _injectViolation, 0, 1);
         Evaluations++;
         bool accepted = TryInsert(_injectStore, 0, _injectScore[0], _injectDescriptor, _constrained ? _injectViolation[0] : 0.0, Generation);
         if (accepted) _lastArchiveChangeGeneration = Generation;
+        _elapsedTicks += Stopwatch.GetElapsedTime(start).Ticks;
         return accepted;
     }
 
@@ -442,29 +433,15 @@ public sealed class MapElites<TGenome>
         return RunCore(maxGenerations, stop, cancellationToken);
     }
 
-    private StopReason RunCore(int generations, Func<MapElites<TGenome>, bool>? stop, CancellationToken cancellationToken)
-    {
-        for (int i = 0; ; i++)
-        {
-            if (stop is not null && stop(this)) return StopReason.Condition;
-            if (cancellationToken.IsCancellationRequested) return StopReason.Canceled;
-            if (OutOfTime()) return StopReason.MaxDuration;
-            if (i >= generations) return StopReason.MaxGenerations;
-            Step();
-        }
-    }
+    TimeSpan? IEngineLoop.MaxDuration => Options.MaxDuration;
+    long IEngineLoop.ElapsedTicks => _elapsedTicks;
 
-    private bool OutOfTime() => Options.MaxDuration is TimeSpan max && _elapsedTicks >= max.Ticks;
+    private StopReason RunCore(int generations, Func<MapElites<TGenome>, bool>? stop, CancellationToken cancellationToken)
+        => EngineHelpers.Run(this, generations, stop, cancellationToken);
 
     private void UpdateMutationRate()
-    {
-        float rate = _rate.Get(new RateContext(Generation, _defaultMaxGenerations, StagnantGenerations, _geneCount));
-        if (!(rate >= 0f && rate <= 1f))
-            throw new ArgumentOutOfRangeException(nameof(MapElitesOptions.MutationRate), rate, "Must be a probability in [0, 1].");
-        if (rate == _mutationRate) return;
-        _mutationRate = rate;
-        _mutationSkip = new GeometricSkip(rate);
-    }
+        => EngineHelpers.UpdateMutationRate(_rate, new RateContext(Generation, _defaultMaxGenerations, StagnantGenerations, _geneCount),
+            nameof(MapElitesOptions.MutationRate), ref _mutationRate, ref _mutationSkip);
 
     private void InitializeArchive(int initialCount)
     {
@@ -477,9 +454,9 @@ public sealed class MapElites<TGenome>
 
         ForRange(0, initialCount, (start, end) =>
         {
-            _problem.Randomize(storage, start, end, _seed, RandomizeStream);
-            _problem.Initialize(storage, start, end, _seed, InitializeStream);
-            _problem.Repair(storage, start, end, _seed, RepairStream(0));
+            _problem.Randomize(storage, start, end, _seed, RngStreams.Randomize);
+            _problem.Initialize(storage, start, end, _seed, RngStreams.Initialize);
+            _problem.Repair(storage, start, end, _seed, RngStreams.Repair(0));
             _problem.Evaluate(storage, scores, descriptors, violations, start, end);
         }, ref _ticksPerIndividual);
 
@@ -494,18 +471,7 @@ public sealed class MapElites<TGenome>
     }
 
     private void ForRange(int start, int end, Action<int, int> body, ref double ticksPerIndividual)
-    {
-        int count = end - start;
-        if (count <= 0) return;
-        if (_runner is null)
-        {
-            body(start, end);
-            return;
-        }
-        int chunkSize = GeneticAlgorithm<TGenome>.ChunkSize(count, _runner.Degree, ticksPerIndividual);
-        long busy = _runner.Run(start, end, chunkSize, body);
-        ticksPerIndividual = Math.Max((double)busy / count, double.Epsilon);
-    }
+        => EngineHelpers.ForRange(_runner, start, end, body, ref ticksPerIndividual);
 
     private void BreedRange(int start, int end)
     {
@@ -517,37 +483,57 @@ public sealed class MapElites<TGenome>
         GeometricSkip mutationSkip = _mutationSkip;
         ulong streamKey = Rng.StreamKey(_seed, (ulong)Generation);
 
+        var nextRng = Rng.FromStreamKey(streamKey, (ulong)start);
+        PrepareBreed(filled, cells, crossoverRate, ref nextRng, out int nextCellA, out int nextCellB);
         for (int i = start; i < end; i++)
         {
-            var rng = Rng.FromStreamKey(streamKey, (ulong)i);
-            int idxA = rng.NextInt(filled);
-            int cellA = cells[idxA];
-            TGenome child = batch.ViewUnchecked<TGenome>(i);
+            var rng = nextRng;
+            int cellA = nextCellA, cellB = nextCellB;
+            if (i + 1 < end)
+            {
+                nextRng = Rng.FromStreamKey(streamKey, (ulong)(i + 1));
+                PrepareBreed(filled, cells, crossoverRate, ref nextRng, out nextCellA, out nextCellB);
+                archive.Prefetch<TGenome>(nextCellA);
+                if (nextCellB >= 0) archive.Prefetch<TGenome>(nextCellB);
+            }
 
-            if (filled >= 2 && rng.NextFloat() < crossoverRate)
-            {
-                int idxB = rng.NextInt(filled - 1);
-                if (idxB >= idxA) idxB++;
-                int cellB = cells[idxB];
+            TGenome child = batch.ViewUnchecked<TGenome>(i);
+            if (cellB >= 0)
                 TGenome.Crossover(archive.ViewUnchecked<TGenome>(cellA), archive.ViewUnchecked<TGenome>(cellB), child, ref rng);
-            }
             else
-            {
                 archive.CopyToUnchecked<TGenome>(cellA, batch, i);
-            }
 
             TGenome.Mutate(child, mutationSkip, ref rng);
         }
 
-        _problem.Repair(batch, start, end, _seed, RepairStream(Generation + 1));
+        _problem.Repair(batch, start, end, _seed, RngStreams.Repair(Generation + 1));
         _problem.Evaluate(batch, _batchScores, _batchDescriptors, _batchViolations, start, end);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void PrepareBreed(int filled, int[] cells, float crossoverRate, ref Rng rng, out int cellA, out int cellB)
+    {
+        Rng r = rng;
+        int idxA = r.NextInt(filled);
+        cellA = cells[idxA];
+        if (filled >= 2 && r.NextFloat() < crossoverRate)
+        {
+            int idxB = r.NextInt(filled - 1);
+            if (idxB >= idxA) idxB++;
+            cellB = cells[idxB];
+        }
+        else
+        {
+            cellB = -1;
+        }
+        rng = r;
     }
 
     private void FallbackRange(int start, int end)
     {
         if (start >= end) return;
-        _problem.Randomize(_batch, start, end, _seed, FallbackRandomStream(Generation));
-        _problem.Repair(_batch, start, end, _seed, RepairStream(Generation + 1));
+        _problem.Randomize(_batch, start, end, _seed, RngStreams.FallbackRandom(Generation));
+        _problem.Repair(_batch, start, end, _seed, RngStreams.Repair(Generation + 1));
         _problem.Evaluate(_batch, _batchScores, _batchDescriptors, _batchViolations, start, end);
     }
 
@@ -564,8 +550,7 @@ public sealed class MapElites<TGenome>
         else
         {
             double cv = _constrained ? _violations[cell] : 0.0;
-            bool better = violation != cv ? violation < cv : score > _scores[cell];
-            if (!better) return false;
+            if (!SelectionMath.IsBetterPair(score, violation, _scores[cell], cv)) return false;
         }
 
         source.CopyToUnchecked<TGenome>(sourceIndex, _archive, cell);
@@ -573,7 +558,7 @@ public sealed class MapElites<TGenome>
         if (_constrained) _violations[cell] = violation;
         descriptors.CopyTo(_archiveDescriptors.AsSpan(cell * _descriptorCount, _descriptorCount));
 
-        if (!_hasBest || (violation != _bestViolation ? violation < _bestViolation : score > _bestScore))
+        if (!_hasBest || SelectionMath.IsBetterPair(score, violation, _bestScore, _bestViolation))
         {
             _archive.CopyToUnchecked<TGenome>(cell, _bestStore, 0);
             _bestCellIndex = cell;

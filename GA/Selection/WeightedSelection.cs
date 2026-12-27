@@ -31,11 +31,14 @@ internal sealed record WeightedSelection : Selection
         }
     }
 
-    private sealed class Universal(IWeighting weighting, int population, int children) : Selector
+    internal sealed class Universal(IWeighting weighting, int population, int children) : Selector
     {
         private readonly double[] _wheel = new double[population];
         private readonly int[] _first = new int[children];
         private readonly int[] _second = new int[children];
+
+        internal int[] FirstParents => _first;
+        internal int[] SecondParents => _second;
 
         public override void Prepare(in SelectionContext population, ref Rng rng)
         {

@@ -1,6 +1,7 @@
 global using System.Buffers;
 global using System.ComponentModel;
 global using System.Diagnostics;
+global using System.Diagnostics.CodeAnalysis;
 global using System.Globalization;
 global using System.IO.Hashing;
 global using System.Numerics;

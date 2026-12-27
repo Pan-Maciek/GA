@@ -27,10 +27,13 @@ internal sealed record TruncationSelection : Selection
         return new BestOnly(setup.Population, count);
     }
 
-    private sealed class BestOnly(int population, int count) : Selector
+    internal sealed class BestOnly(int population, int count) : Selector
     {
         private readonly int[] _indices = new int[population]; // the best _count come first
         private readonly int _count = count;
+
+        internal int[] PoolIndices => _indices;
+        internal int PoolCount => _count;
 
         public override void Prepare(in SelectionContext population, ref Rng rng)
             => SelectionMath.PartitionBest(population.Scores, population.Violations, population.HasConstraints, _indices, _count, ref rng);

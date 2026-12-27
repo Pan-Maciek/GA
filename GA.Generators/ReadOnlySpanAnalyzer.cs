@@ -160,7 +160,7 @@ public sealed class ReadOnlySpanAnalyzer : DiagnosticAnalyzer
     private static bool HasGeneAttribute(IPropertySymbol property)
     {
         foreach (var a in property.GetAttributes())
-            if (a.AttributeClass is { Name: "GeneAttribute" }) return true;
+            if (a.AttributeClass is { Name: "GeneAttribute", ContainingNamespace: { Name: "GA", ContainingNamespace.IsGlobalNamespace: true } }) return true;
         return false;
     }
 

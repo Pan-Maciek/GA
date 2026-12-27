@@ -39,7 +39,7 @@ public static class IslandModel
 /// per-generation thread barriers. Seeded runs produce bit-identical results sequentially and in parallel, and a
 /// steady-state serial generation (including migration) allocates nothing.
 /// </remarks>
-public sealed class IslandModel<TGenome>
+public sealed class IslandModel<TGenome> : IEngineLoop
     where TGenome : IGenome<TGenome>, allows ref struct
 {
     private const ulong MigrationStream = ulong.MaxValue - 1;
@@ -112,7 +112,9 @@ public sealed class IslandModel<TGenome>
         for (int i = 0; i < count; i++)
         {
             ulong islandSeed = Rng.StreamKey(_seed, (ulong)i + 1);
-            GaOptions seeded = baseOptions with { Seed = islandSeed, Parallel = false };
+            GaOptions seeded = count == 1
+                ? baseOptions with { Seed = islandSeed, Parallel = Options.Parallel, MaxDegreeOfParallelism = Options.MaxDegreeOfParallelism }
+                : baseOptions with { Seed = islandSeed, Parallel = false };
             GaOptions configured = configureIsland is null
                 ? seeded
                 : configureIsland(i, seeded) ?? throw new ArgumentException("The configureIsland delegate returned null.", nameof(configureIsland));
@@ -127,11 +129,7 @@ public sealed class IslandModel<TGenome>
         }
         TotalPopulationSize = totalPop;
 
-        int effectiveDegree = Options.Parallel
-            ? Math.Min(Math.Min(Options.MaxDegreeOfParallelism ?? Environment.ProcessorCount, Environment.ProcessorCount), count)
-            : 1;
-        if (effectiveDegree > 1)
-            _runner = new ParallelChunkRunner(effectiveDegree - 1);
+        _runner = EngineHelpers.CreateRunner(Options.Parallel, Options.MaxDegreeOfParallelism, count);
 
         _islands = new GeneticAlgorithm<TGenome>[count];
         long start = Stopwatch.GetTimestamp();
@@ -211,11 +209,7 @@ public sealed class IslandModel<TGenome>
 
     /// <summary>Copies global <see cref="Best"/> into an immutable <see cref="Solution{TGenome}"/>. Allocates.</summary>
     public Solution<TGenome> SnapshotBest()
-    {
-        var record = new byte[_bestStore.RecordSize];
-        _bestStore.RecordBytes(0).CopyTo(record);
-        return new Solution<TGenome>(record, _shape, BestFitness, _bestViolation);
-    }
+        => new(_bestStore.CopyRecordBytes(0), _shape, BestFitness, _bestViolation);
 
     /// <summary>Advances every island by one generation and triggers migration when due.</summary>
     public void Step()
@@ -305,17 +299,11 @@ public sealed class IslandModel<TGenome>
             return StopReason.MaxGenerations;
         }
 
-        for (int i = 0; ; i++)
-        {
-            if (stop is not null && stop(this)) return StopReason.Condition;
-            if (cancellationToken.IsCancellationRequested) return StopReason.Canceled;
-            if (OutOfTime()) return StopReason.MaxDuration;
-            if (i >= generations) return StopReason.MaxGenerations;
-            Step();
-        }
+        return EngineHelpers.Run(this, generations, stop, cancellationToken);
     }
 
-    private bool OutOfTime() => Options.MaxDuration is TimeSpan max && _elapsedTicks >= max.Ticks;
+    TimeSpan? IEngineLoop.MaxDuration => Options.MaxDuration;
+    long IEngineLoop.ElapsedTicks => _elapsedTicks;
 
     private void StepIslands(int steps)
     {
@@ -438,7 +426,7 @@ public sealed class IslandModel<TGenome>
             double s = island.BestCanonicalScore;
             double v = island.BestViolation;
             int g = island.BestGeneration;
-            if (!hasBest || IsStrictlyBetter(s, v, bestScore, bestViolation))
+            if (!hasBest || SelectionMath.IsBetterPair(s, v, bestScore, bestViolation))
             {
                 bestIdx = i;
                 bestScore = s;
@@ -459,10 +447,6 @@ public sealed class IslandModel<TGenome>
         (_bestIslandIndex, _bestScore, _bestViolation, _bestGeneration, _hasBest) = (bestIdx, bestScore, bestViolation, bestGen, true);
         return true;
     }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool IsStrictlyBetter(double score, double violation, double otherScore, double otherViolation)
-        => violation != otherViolation ? violation < otherViolation : score > otherScore;
 
     private static int IncomingLinksPerIsland(int count, MigrationTopology topology) => count <= 1 ? 0 : topology switch
     {

@@ -35,6 +35,12 @@ public sealed unsafe class PopulationStorage
         Size = size;
         _recordSize = recordSize;
         _shape = shape;
+        if (size == 0 || recordSize == 0)
+        {
+            _buffer = [];
+            _base = null;
+            return;
+        }
         _buffer = GC.AllocateArray<byte>(checked(recordSize * size + CacheLine - 1), pinned: true);
         byte* raw = (byte*)Unsafe.AsPointer(ref _buffer[0]);
         _base = (byte*)(((nint)raw + (CacheLine - 1)) & ~(nint)(CacheLine - 1));
@@ -153,6 +159,14 @@ public sealed unsafe class PopulationStorage
 
     /// <summary>All bytes of individual <paramref name="i"/>'s record.</summary>
     public Span<byte> RecordBytes(int i) => new(Unsafe.AsPointer(ref Record(i)), _recordSize);
+
+    /// <summary>Copies individual <paramref name="i"/>'s record into a new regular-heap byte array for immutable snapshots.</summary>
+    internal byte[] CopyRecordBytes(int i)
+    {
+        var copy = new byte[_recordSize];
+        RecordBytes(i).CopyTo(copy);
+        return copy;
+    }
 
     /// <summary>All bytes of individual <paramref name="i"/>'s record, specialised with a JIT-constant stride when fixed-size.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

@@ -9,7 +9,7 @@ namespace GA;
 /// The engine is generic only over the genome (a value type, so the JIT specialises everything
 /// that touches genes). The problem is called through <see cref="IProblem{TGenome}"/> once per chunk.
 /// </remarks>
-public partial class GeneticAlgorithm<TGenome>
+public partial class GeneticAlgorithm<TGenome> : IEngineLoop
     where TGenome : IGenome<TGenome>, allows ref struct
 {
 
@@ -91,7 +91,7 @@ public partial class GeneticAlgorithm<TGenome>
         ArgumentNullException.ThrowIfNull(Options.Selection, nameof(GaOptions.Selection));
         if (Options.MaxDuration is TimeSpan maxDuration)
             ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(maxDuration, TimeSpan.Zero, nameof(GaOptions.MaxDuration));
-        ThrowIfNotProbability(Options.CrossoverRate, nameof(GaOptions.CrossoverRate));
+        EngineHelpers.ThrowIfNotProbability(Options.CrossoverRate, nameof(GaOptions.CrossoverRate));
         if (Options.MaxDegreeOfParallelism is int maxDegree)
             ArgumentOutOfRangeException.ThrowIfLessThan(maxDegree, 1, nameof(GaOptions.MaxDegreeOfParallelism));
 
@@ -101,7 +101,7 @@ public partial class GeneticAlgorithm<TGenome>
         if (checkpoint is not null) CheckCompatible(checkpoint.Info);
         _seed = Options.Seed ?? checkpoint?.Info.Seed ?? (ulong)Random.Shared.NextInt64();
         _geneCount = _shape?.GeneCount ?? TGenome.GeneCount;
-        _rate = Options.MutationRate ?? (_shape?.RecommendedOptions ?? TGenome.RecommendedOptions).MutationRate ?? Rate.Fixed(1f / Math.Max(1, _geneCount));
+        _rate = EngineHelpers.ResolveMutationRate<TGenome>(Options.MutationRate, null, _shape, _geneCount);
         _mutationRate = float.NaN; // differs from every valid rate
         UpdateMutationRate();
         _elite = new int[Options.EliteCount];
@@ -127,11 +127,7 @@ public partial class GeneticAlgorithm<TGenome>
         _hashes = Options.MutateDuplicates ? new ulong[n] : [];
         _duplicateOf = Options.MutateDuplicates ? new int[n] : [];
         _hashTable = Options.MutateDuplicates ? new int[BitOperations.RoundUpToPowerOf2((uint)n * 2)] : [];
-        int effectiveDegree = Options.Parallel
-            ? Math.Min(Options.MaxDegreeOfParallelism ?? Environment.ProcessorCount, Environment.ProcessorCount)
-            : 1;
-        if (effectiveDegree > 1)
-            _runner = new ParallelChunkRunner(effectiveDegree - 1);
+        _runner = EngineHelpers.CreateRunner(Options.Parallel, Options.MaxDegreeOfParallelism);
 
         if (checkpoint is not null)
         {
@@ -216,11 +212,7 @@ public partial class GeneticAlgorithm<TGenome>
 
     /// <summary>Copies <see cref="Best"/> into a <see cref="Solution{TGenome}"/> that never changes afterwards. Allocates.</summary>
     public Solution<TGenome> SnapshotBest()
-    {
-        var record = new byte[_bestStore.RecordSize];
-        _bestStore.RecordBytes(0).CopyTo(record);
-        return new Solution<TGenome>(record, _shape, BestFitness, _bestViolation);
-    }
+        => new(_bestStore.CopyRecordBytes(0), _shape, BestFitness, _bestViolation);
 
     /// <summary>
     /// View of individual <paramref name="index"/>; valid until the next <see cref="Step"/>. Genes written through a view

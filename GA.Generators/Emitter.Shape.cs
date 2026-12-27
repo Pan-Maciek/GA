@@ -35,7 +35,7 @@ internal static partial class Emitter
             /// <summary>Copies every gene to <paramref name="destination"/>{{(hasNested ? ", including those of nested genomes" : "")}}, which must have the same shape.</summary>
             public readonly void CopyTo({{name}} destination)
             {
-                if (destination.__shape.RecordSize != this.__shape.RecordSize)
+                if (!ReferenceEquals(destination.__shape, this.__shape) && destination.__shape.LayoutHash != this.__shape.LayoutHash)
                     throw new global::System.ArgumentException("The destination has another shape.", nameof(destination));
                 {{MemoryMarshal}}.CreateReadOnlySpan(ref this.__data, this.__shape.RecordSize).CopyTo({{MemoryMarshal}}.CreateSpan(ref destination.__data, this.__shape.RecordSize));
             }

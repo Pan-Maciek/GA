@@ -12,15 +12,9 @@ namespace GA;
 /// (ordered by canonical objective 0 descending). Seeded runs are bit-identical sequentially and in parallel, and a
 /// steady-state serial generation allocates nothing.
 /// </remarks>
-public sealed class Nsga2<TGenome>
+public sealed class Nsga2<TGenome> : IEngineLoop
     where TGenome : IGenome<TGenome>, allows ref struct
 {
-    private const ulong RandomizeStream = ulong.MaxValue;
-    private const ulong InitializeStream = 1UL << 63;
-
-    private static ulong RepairStream(int generation) => ulong.MaxValue - 1 - (ulong)generation;
-    private static ulong InjectStream(int generation) => (1UL << 61) + (ulong)generation;
-
     private readonly IMultiObjectiveProblem<TGenome> _problem;
     private readonly GenomeShape? _shape;
     private readonly int _objectiveCount;
@@ -93,8 +87,7 @@ public sealed class Nsga2<TGenome>
         var namesSpan = problem.ObjectiveNames;
         _objectiveNames = namesSpan.Length == m ? namesSpan.ToArray() : [];
 
-        if (!(Options.CrossoverRate >= 0f && Options.CrossoverRate <= 1f))
-            throw new ArgumentOutOfRangeException(nameof(Nsga2Options.CrossoverRate), Options.CrossoverRate, "Must be in [0, 1].");
+        EngineHelpers.ThrowIfNotProbability(Options.CrossoverRate, nameof(Nsga2Options.CrossoverRate));
         if (Options.MaxGenerations is int maxGen)
             ArgumentOutOfRangeException.ThrowIfNegative(maxGen, nameof(Nsga2Options.MaxGenerations));
         if (Options.MaxDuration is TimeSpan maxDur)
@@ -122,10 +115,7 @@ public sealed class Nsga2<TGenome>
         _defaultMaxGenerations = Options.MaxGenerations ?? gaDefaults.MaxGenerations;
 
         _geneCount = _shape?.GeneCount ?? TGenome.GeneCount;
-        _rate = Options.MutationRate
-            ?? gaDefaults.MutationRate
-            ?? (_shape?.RecommendedOptions ?? TGenome.RecommendedOptions).MutationRate
-            ?? Rate.Fixed(1f / Math.Max(1, _geneCount));
+        _rate = EngineHelpers.ResolveMutationRate<TGenome>(Options.MutationRate, gaDefaults.MutationRate, _shape, _geneCount);
         _mutationRate = float.NaN;
         UpdateMutationRate();
 
@@ -151,12 +141,7 @@ public sealed class Nsga2<TGenome>
         _ranks = new int[popSize];
         _crowding = new double[popSize];
         _sorter = new NonDominatedSorter(2 * popSize, m);
-
-        int effectiveDegree = Options.Parallel
-            ? Math.Min(Options.MaxDegreeOfParallelism ?? Environment.ProcessorCount, Environment.ProcessorCount)
-            : 1;
-        if (effectiveDegree > 1)
-            _runner = new ParallelChunkRunner(effectiveDegree - 1);
+        _runner = EngineHelpers.CreateRunner(Options.Parallel, Options.MaxDegreeOfParallelism);
 
         _initRange = InitRange;
         _breedRange = BreedRange;
@@ -260,8 +245,7 @@ public sealed class Nsga2<TGenome>
     {
         if ((uint)index >= (uint)PopulationSize)
             throw new ArgumentOutOfRangeException(nameof(index), index, $"Must be in [0, {PopulationSize}).");
-        var record = new byte[_current.RecordSize];
-        _current.RecordBytes(index).CopyTo(record);
+        var record = _current.CopyRecordBytes(index);
         var objectives = new double[_objectiveCount];
         GetObjectives(index, objectives);
         return new ParetoSolution<TGenome>(record, _shape, objectives, GetViolation(index), _ranks[index], _crowding[index]);
@@ -351,7 +335,7 @@ public sealed class Nsga2<TGenome>
     }
 
     /// <summary>
-    /// Replaces the <paramref name="count"/> worst-ranked individuals (at the tail of the current population) with
+    /// Replaces the <paramref name="count"/> worst individuals (highest rank first, then lowest crowding distance) with
     /// <paramref name="genome"/> (repaired and evaluated once), then updates ranks and crowding distances.
     /// </summary>
     public void Inject(TGenome genome, int count = 1)
@@ -359,24 +343,32 @@ public sealed class Nsga2<TGenome>
         ArgumentOutOfRangeException.ThrowIfLessThan(count, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(count, PopulationSize);
 
-        int first = PopulationSize - count;
-        TGenome.Copy(genome, _current.ViewUnchecked<TGenome>(first));
-        _problem.Repair(_current, first, first + 1, _seed, InjectStream(Generation));
-        _problem.Evaluate(_current, _combinedScores.AsSpan(0, PopulationSize * _objectiveCount),
-            _constrained ? _combinedViolations.AsSpan(0, PopulationSize) : default, first, first + 1);
-
+        long start = Stopwatch.GetTimestamp();
+        int n = PopulationSize;
         int m = _objectiveCount;
-        var srcScores = _combinedScores.AsSpan(first * m, m);
-        double violation = _constrained ? _combinedViolations[first] : 0.0;
-        for (int i = first + 1; i < PopulationSize; i++)
+
+        // Stage in _offspring[0] first so Inject is aliasing-safe and exception-safe.
+        TGenome.Copy(genome, _offspring.ViewUnchecked<TGenome>(0));
+        _problem.Repair(_offspring, 0, 1, _seed, RngStreams.Inject(Generation));
+        _problem.Evaluate(_offspring, _combinedScores.AsSpan(n * m, m),
+            _constrained ? _combinedViolations.AsSpan(n, 1) : default, 0, 1);
+
+        Span<int> worst = count <= 64 ? stackalloc int[count] : new int[count];
+        SelectWorst(worst);
+
+        var srcScores = _combinedScores.AsSpan(n * m, m);
+        double violation = _constrained ? _combinedViolations[n] : 0.0;
+        for (int k = 0; k < count; k++)
         {
-            _current.CopyToUnchecked<TGenome>(first, _current, i);
-            srcScores.CopyTo(_combinedScores.AsSpan(i * m, m));
-            if (_constrained) _combinedViolations[i] = violation;
+            int dst = worst[k];
+            _offspring.CopyToUnchecked<TGenome>(0, _current, dst);
+            srcScores.CopyTo(_combinedScores.AsSpan(dst * m, m));
+            if (_constrained) _combinedViolations[dst] = violation;
         }
 
-        SelectSurvivors(PopulationSize);
+        SelectSurvivors(n);
         _frontHash = ComputeFrontHash();
+        _elapsedTicks += Stopwatch.GetElapsedTime(start).Ticks;
     }
 
     /// <summary>Replaces individual <paramref name="index"/> with <paramref name="genome"/> (repaired and evaluated), then updates ranks and crowding distances.</summary>
@@ -384,58 +376,71 @@ public sealed class Nsga2<TGenome>
     {
         if ((uint)index >= (uint)PopulationSize)
             throw new ArgumentOutOfRangeException(nameof(index), index, $"Must be in [0, {PopulationSize}).");
-        TGenome.Copy(genome, _current.ViewUnchecked<TGenome>(index));
-        _problem.Repair(_current, index, index + 1, _seed, InjectStream(Generation));
-        _problem.Evaluate(_current, _combinedScores.AsSpan(0, PopulationSize * _objectiveCount),
-            _constrained ? _combinedViolations.AsSpan(0, PopulationSize) : default, index, index + 1);
+        long start = Stopwatch.GetTimestamp();
+        int n = PopulationSize;
+        int m = _objectiveCount;
 
-        SelectSurvivors(PopulationSize);
+        // Stage in _offspring[0] first so Replace is aliasing-safe and exception-safe.
+        TGenome.Copy(genome, _offspring.ViewUnchecked<TGenome>(0));
+        _problem.Repair(_offspring, 0, 1, _seed, RngStreams.Inject(Generation));
+        _problem.Evaluate(_offspring, _combinedScores.AsSpan(n * m, m),
+            _constrained ? _combinedViolations.AsSpan(n, 1) : default, 0, 1);
+
+        _offspring.CopyToUnchecked<TGenome>(0, _current, index);
+        _combinedScores.AsSpan(n * m, m).CopyTo(_combinedScores.AsSpan(index * m, m));
+        if (_constrained) _combinedViolations[index] = _combinedViolations[n];
+
+        SelectSurvivors(n);
         _frontHash = ComputeFrontHash();
+        _elapsedTicks += Stopwatch.GetElapsedTime(start).Ticks;
     }
+
+    /// <summary>Fills <paramref name="worst"/> with the worst individuals (highest rank, then lowest crowding distance).</summary>
+    private void SelectWorst(Span<int> worst)
+    {
+        int k = worst.Length;
+        int filled = 0;
+        for (int i = PopulationSize - 1; i >= 0; i--)
+        {
+            if (filled == k && !IsWorse(i, worst[k - 1])) continue;
+            int pos = filled < k ? filled++ : k - 1;
+            while (pos > 0 && IsWorse(i, worst[pos - 1]))
+            {
+                worst[pos] = worst[pos - 1];
+                pos--;
+            }
+            worst[pos] = i;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool IsWorse(int a, int b)
+    {
+        int ra = _ranks[a], rb = _ranks[b];
+        if (ra != rb) return ra > rb;
+        double ca = _crowding[a], cb = _crowding[b];
+        if (ca != cb) return ca < cb;
+        return a > b;
+    }
+
+    TimeSpan? IEngineLoop.MaxDuration => Options.MaxDuration;
+    long IEngineLoop.ElapsedTicks => _elapsedTicks;
 
     private StopReason RunCore(int generations, Func<Nsga2<TGenome>, bool>? stop, CancellationToken cancellationToken)
-    {
-        for (int i = 0; ; i++)
-        {
-            if (stop is not null && stop(this)) return StopReason.Condition;
-            if (cancellationToken.IsCancellationRequested) return StopReason.Canceled;
-            if (OutOfTime()) return StopReason.MaxDuration;
-            if (i >= generations) return StopReason.MaxGenerations;
-            Step();
-        }
-    }
-
-    private bool OutOfTime() => Options.MaxDuration is TimeSpan max && _elapsedTicks >= max.Ticks;
+        => EngineHelpers.Run(this, generations, stop, cancellationToken);
 
     private void UpdateMutationRate()
-    {
-        float rate = _rate.Get(new RateContext(Generation, _defaultMaxGenerations, StagnantGenerations, _geneCount));
-        if (!(rate >= 0f && rate <= 1f))
-            throw new ArgumentOutOfRangeException(nameof(Nsga2Options.MutationRate), rate, "Must be a probability in [0, 1].");
-        if (rate == _mutationRate) return;
-        _mutationRate = rate;
-        _mutationSkip = new GeometricSkip(rate);
-    }
+        => EngineHelpers.UpdateMutationRate(_rate, new RateContext(Generation, _defaultMaxGenerations, StagnantGenerations, _geneCount),
+            nameof(Nsga2Options.MutationRate), ref _mutationRate, ref _mutationSkip);
 
     private void ForRange(int start, int end, Action<int, int> body, ref double ticksPerIndividual)
-    {
-        int count = end - start;
-        if (count <= 0) return;
-        if (_runner is null)
-        {
-            body(start, end);
-            return;
-        }
-        int chunkSize = GeneticAlgorithm<TGenome>.ChunkSize(count, _runner.Degree, ticksPerIndividual);
-        long busy = _runner.Run(start, end, chunkSize, body);
-        ticksPerIndividual = Math.Max((double)busy / count, double.Epsilon);
-    }
+        => EngineHelpers.ForRange(_runner, start, end, body, ref ticksPerIndividual);
 
     private void InitRange(int start, int end)
     {
-        _problem.Randomize(_current, start, end, _seed, RandomizeStream);
-        _problem.Initialize(_current, start, end, _seed, InitializeStream);
-        _problem.Repair(_current, start, end, _seed, RepairStream(0));
+        _problem.Randomize(_current, start, end, _seed, RngStreams.Randomize);
+        _problem.Initialize(_current, start, end, _seed, RngStreams.Initialize);
+        _problem.Repair(_current, start, end, _seed, RngStreams.Repair(0));
         _problem.Evaluate(_current, _combinedScores.AsSpan(0, PopulationSize * _objectiveCount),
             _constrained ? _combinedViolations.AsSpan(0, PopulationSize) : default, start, end);
     }
@@ -450,13 +455,19 @@ public sealed class Nsga2<TGenome>
         GeometricSkip mutationSkip = _mutationSkip;
         ulong streamKey = Rng.StreamKey(_seed, (ulong)Generation);
 
+        var nextRng = Rng.FromStreamKey(streamKey, (ulong)start);
+        var (nextA, nextB) = SelectParents(n, ref nextRng);
         for (int i = start; i < end; i++)
         {
-            var rng = Rng.FromStreamKey(streamKey, (ulong)i);
-            int pa = CrowdedTournament(n, ref rng);
-            int pb = CrowdedTournament(n, ref rng);
-            if (pb == pa && n > 1)
-                pb = CrowdedTournament(n, ref rng);
+            var rng = nextRng;
+            int pa = nextA, pb = nextB;
+            if (i + 1 < end)
+            {
+                nextRng = Rng.FromStreamKey(streamKey, (ulong)(i + 1));
+                (nextA, nextB) = SelectParents(n, ref nextRng);
+                current.Prefetch<TGenome>(nextA);
+                current.Prefetch<TGenome>(nextB);
+            }
 
             TGenome child = offspring.ViewUnchecked<TGenome>(i);
             if (rng.NextFloat() < crossoverRate)
@@ -467,9 +478,21 @@ public sealed class Nsga2<TGenome>
             TGenome.Mutate(child, mutationSkip, ref rng);
         }
 
-        _problem.Repair(offspring, start, end, _seed, RepairStream(Generation + 1));
+        _problem.Repair(offspring, start, end, _seed, RngStreams.Repair(Generation + 1));
         _problem.Evaluate(offspring, _combinedScores.AsSpan(n * m, n * m),
             _constrained ? _combinedViolations.AsSpan(n, n) : default, start, end);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private (int Pa, int Pb) SelectParents(int n, ref Rng rng)
+    {
+        Rng r = rng;
+        int pa = CrowdedTournament(n, ref r);
+        int pb = CrowdedTournament(n, ref r);
+        if (pb == pa && n > 1)
+            pb = CrowdedTournament(n, ref r);
+        rng = r;
+        return (pa, pb);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -496,10 +519,15 @@ public sealed class Nsga2<TGenome>
         int written = 0;
         int paretoCount = 0;
 
+        bool biObjectiveFeasible = m == 2 && HasFeasible;
         for (int f = 0; f < frontCount && written < n; f++)
         {
             Span<int> front = _sorter.GetFrontMutable(f);
-            _sorter.ComputeCrowdingDistance(front, _combinedScores, _combinedCrowding);
+            bool alreadySorted2D = biObjectiveFeasible && written < feasibleCount;
+            if (alreadySorted2D)
+                _sorter.ComputeCrowdingDistance2DSorted(front, _combinedScores, _combinedCrowding);
+            else
+                _sorter.ComputeCrowdingDistance(front, _combinedScores, _combinedCrowding);
 
             int take = Math.Min(front.Length, n - written);
             if (take < front.Length || f > 0)
@@ -508,7 +536,8 @@ public sealed class Nsga2<TGenome>
             Span<int> chosen = front[..take];
             if (f == 0)
             {
-                chosen.Sort(new NonDominatedSorter.CanonicalObjective0DescComparer(_combinedScores, m));
+                if (!alreadySorted2D || take < front.Length)
+                    chosen.Sort(new NonDominatedSorter.CanonicalObjective0DescComparer(_combinedScores, m));
                 paretoCount = take;
             }
 

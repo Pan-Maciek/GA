@@ -45,57 +45,73 @@ public partial class GeneticAlgorithm<TGenome>
 
     /// <summary>Asks for the rate of the generation about to be bred; the skip sampler is only rebuilt when it changes.</summary>
     private void UpdateMutationRate()
-    {
-        float rate = _rate.Get(new RateContext(Generation, Options.MaxGenerations, StagnantGenerations, _geneCount));
-        ThrowIfNotProbability(rate, nameof(GaOptions.MutationRate));
-        if (rate == _mutationRate) return;
-        _mutationRate = rate;
-        _mutationSkip = new GeometricSkip(rate);
-    }
-
-    private static void ThrowIfNotProbability(float value, string paramName)
-    {
-        if (!(value >= 0f && value <= 1f)) // also rejects NaN
-            throw new ArgumentOutOfRangeException(paramName, value, "Must be a probability in [0, 1].");
-    }
+        => EngineHelpers.UpdateMutationRate(_rate, new RateContext(Generation, Options.MaxGenerations, StagnantGenerations, _geneCount),
+            nameof(GaOptions.MutationRate), ref _mutationRate, ref _mutationSkip);
 
     private void InitRange(int start, int end)
-    {
-        _problem.Randomize(_current, start, end, _seed, RandomizeStream);
-        _problem.Initialize(_current, start, end, _seed, InitializeStream);
-        _problem.Repair(_current, start, end, _seed, RepairStream(0));
-        _problem.Evaluate(_current, _scores, _violations, start, end);
-    }
+        => EngineHelpers.InitRange(_problem, _current, _scores, _violations, start, end, _seed);
 
     private void BreedRange(int start, int end)
     {
         if (start >= end) return;
         float crossoverRate = Options.CrossoverRate;
         var selector = _selector;
-        var population = CreateSelectionContext();
         int elite = _elite.Length;
         bool skipUnchanged = _parentA.Length > 0;
         PopulationStorage current = _current, next = _next;
         GeometricSkip mutationSkip = _mutationSkip;
         ulong streamKey = Rng.StreamKey(_seed, (ulong)Generation);
+
+        if (!skipUnchanged)
+        {
+            if (selector is TournamentSelection.RandomDraw { IsFastUnconstrained: true } tournament)
+                BreedLoop(start, end, elite, new TournamentPicker(_scores, tournament.BaseSize), crossoverRate, current, next, mutationSkip, streamKey, default(NoTrack));
+            else if (selector is WeightedSelection.Universal universal)
+                BreedLoop(start, end, elite, new UniversalPicker(universal.FirstParents, universal.SecondParents), crossoverRate, current, next, mutationSkip, streamKey, default(NoTrack));
+            else if (selector is TruncationSelection.BestOnly bestOnly)
+                BreedLoop(start, end, elite, new TruncationPicker(bestOnly.PoolIndices, bestOnly.PoolCount), crossoverRate, current, next, mutationSkip, streamKey, default(NoTrack));
+            else
+                BreedLoop(start, end, elite, new GenericPicker(selector, CreateSelectionContext()), crossoverRate, current, next, mutationSkip, streamKey, default(NoTrack));
+        }
+        else
+        {
+            BreedLoop(start, end, elite, new GenericPicker(selector, CreateSelectionContext()), crossoverRate, current, next, mutationSkip, streamKey, new TrackParents(_parentA, _parentB));
+        }
+
+        // Repair and evaluate the chunk while it is still hot in cache.
+        _problem.Repair(next, start, end, _seed, RngStreams.Repair(Generation + 1));
+        if (_hashes.Length == 0)
+        {
+            EvaluateChildren(start, end);
+            return;
+        }
+        for (int i = start; i < end; i++) _hashes[i] = XxHash3.HashToUInt64(next.RecordBytes<TGenome>(i));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void BreedLoop<TPicker, TTracker>(
+        int start, int end, int elite, TPicker picker, float crossoverRate,
+        PopulationStorage current, PopulationStorage next, GeometricSkip mutationSkip, ulong streamKey, TTracker tracker)
+        where TPicker : IParentPicker, allows ref struct
+        where TTracker : struct, IParentTracker
+    {
         // Selection runs one child ahead and prefetches the parents it picked, so their records (random rows of the
         // population) are on their way into cache while the current child is bred. Each child has its own generator and
         // selectors are stateless per child, so the results are the same as selecting just in time.
         var nextRng = Rng.FromStreamKey(streamKey, (ulong)start);
-        var (nextA, nextB) = selector.Select(in population, start - elite, ref nextRng);
+        var (nextA, nextB) = picker.Pick(start - elite, ref nextRng);
         for (int i = start; i < end; i++)
         {
             var rng = nextRng;
-            var (pa, pb) = (nextA, nextB);
+            int pa = nextA, pb = nextB;
             if (i + 1 < end)
             {
                 nextRng = Rng.FromStreamKey(streamKey, (ulong)(i + 1));
-                (nextA, nextB) = selector.Select(in population, i + 1 - elite, ref nextRng);
+                (nextA, nextB) = picker.Pick(i + 1 - elite, ref nextRng);
                 current.Prefetch<TGenome>(nextA);
                 current.Prefetch<TGenome>(nextB);
             }
             TGenome child = next.ViewUnchecked<TGenome>(i);
-
             if (rng.NextFloat() < crossoverRate)
             {
                 TGenome.Crossover(current.ViewUnchecked<TGenome>(pa), current.ViewUnchecked<TGenome>(pb), child, ref rng);
@@ -105,18 +121,122 @@ public partial class GeneticAlgorithm<TGenome>
                 pb = pa;
                 current.CopyToUnchecked<TGenome>(pa, next, i);
             }
-
             TGenome.Mutate(child, mutationSkip, ref rng);
-            if (skipUnchanged) (_parentA[i], _parentB[i]) = (pa, pb);
+            tracker.Record(i, pa, pb);
         }
-        // Repair and evaluate the chunk while it is still hot in cache.
-        _problem.Repair(next, start, end, _seed, RepairStream(Generation + 1));
-        if (_hashes.Length == 0)
+    }
+
+    private interface IParentPicker
+    {
+        Parents Pick(int child, ref Rng rng);
+    }
+
+    private interface IParentTracker
+    {
+        void Record(int childIndex, int pa, int pb);
+    }
+
+    private readonly struct NoTrack : IParentTracker
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Record(int childIndex, int pa, int pb) { }
+    }
+
+    private readonly struct TrackParents(int[] parentA, int[] parentB) : IParentTracker
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Record(int childIndex, int pa, int pb) => (parentA[childIndex], parentB[childIndex]) = (pa, pb);
+    }
+
+    private readonly ref struct TournamentPicker(double[] scores, int size) : IParentPicker
+    {
+        private readonly ref double _scores = ref MemoryMarshal.GetArrayDataReference(scores);
+        private readonly int _n = scores.Length;
+        private readonly int _size = size;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public Parents Pick(int child, ref Rng rng)
         {
-            EvaluateChildren(start, end);
-            return;
+            Rng r = rng;
+            int n = _n, size = _size;
+            int first = r.NextInt(n);
+            double bestScore = Unsafe.Add(ref _scores, (nint)(uint)first);
+            for (int k = 1; k < size; k++)
+            {
+                int c = r.NextInt(n);
+                double s = Unsafe.Add(ref _scores, (nint)(uint)c);
+                if (s > bestScore)
+                {
+                    first = c;
+                    bestScore = s;
+                }
+            }
+            if (n == 1)
+            {
+                rng = r;
+                return new(first, first);
+            }
+            int m = n - 1;
+            int second = r.NextInt(m);
+            second += (uint)second >= (uint)first ? 1 : 0;
+            bestScore = Unsafe.Add(ref _scores, (nint)(uint)second);
+            for (int k = 1; k < size; k++)
+            {
+                int c = r.NextInt(m);
+                c += (uint)c >= (uint)first ? 1 : 0;
+                double s = Unsafe.Add(ref _scores, (nint)(uint)c);
+                if (s > bestScore)
+                {
+                    second = c;
+                    bestScore = s;
+                }
+            }
+            rng = r;
+            return new(first, second);
         }
-        for (int i = start; i < end; i++) _hashes[i] = XxHash3.HashToUInt64(next.RecordBytes<TGenome>(i));
+    }
+
+    private readonly ref struct UniversalPicker(int[] first, int[] second) : IParentPicker
+    {
+        private readonly ref int _first = ref MemoryMarshal.GetArrayDataReference(first);
+        private readonly ref int _second = ref MemoryMarshal.GetArrayDataReference(second);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public Parents Pick(int child, ref Rng rng)
+            => new(Unsafe.Add(ref _first, (nint)(uint)child), Unsafe.Add(ref _second, (nint)(uint)child));
+    }
+
+    private readonly ref struct TruncationPicker(int[] indices, int count) : IParentPicker
+    {
+        private readonly ref int _indices = ref MemoryMarshal.GetArrayDataReference(indices);
+        private readonly int _count = count;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public Parents Pick(int child, ref Rng rng)
+        {
+            Rng r = rng;
+            int count = _count;
+            int first = r.NextInt(count);
+            if (count == 1)
+            {
+                rng = r;
+                int only = _indices;
+                return new(only, only);
+            }
+            int second = r.NextInt(count - 1);
+            rng = r;
+            if (second >= first) second++;
+            return new(Unsafe.Add(ref _indices, (nint)(uint)first), Unsafe.Add(ref _indices, (nint)(uint)second));
+        }
+    }
+
+    private readonly ref struct GenericPicker(Selector selector, SelectionContext population) : IParentPicker
+    {
+        private readonly Selector _selector = selector;
+        private readonly SelectionContext _population = population;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public Parents Pick(int child, ref Rng rng) => _selector.Select(in _population, child, ref rng);
     }
 
     /// <summary>Scores bred and repaired children, except unchanged ones when those are skipped.</summary>

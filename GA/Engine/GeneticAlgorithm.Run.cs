@@ -41,17 +41,9 @@ public partial class GeneticAlgorithm<TGenome>
     }
 
 
-    private StopReason RunCore(int generations, Func<GeneticAlgorithm<TGenome>, bool>? stop, CancellationToken cancellationToken)
-    {
-        for (int i = 0; ; i++)
-        {
-            if (stop is not null && stop(this)) return StopReason.Condition;
-            if (cancellationToken.IsCancellationRequested) return StopReason.Canceled;
-            if (OutOfTime()) return StopReason.MaxDuration;
-            if (i >= generations) return StopReason.MaxGenerations;
-            Step();
-        }
-    }
+    TimeSpan? IEngineLoop.MaxDuration => Options.MaxDuration;
+    long IEngineLoop.ElapsedTicks => _elapsedTicks;
 
-    private bool OutOfTime() => Options.MaxDuration is TimeSpan max && _elapsedTicks >= max.Ticks;
+    private StopReason RunCore(int generations, Func<GeneticAlgorithm<TGenome>, bool>? stop, CancellationToken cancellationToken)
+        => EngineHelpers.Run(this, generations, stop, cancellationToken);
 }

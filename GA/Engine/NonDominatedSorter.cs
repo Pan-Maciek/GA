@@ -5,10 +5,10 @@ namespace GA;
 /// calculator for <see cref="Nsga2{TGenome}"/>.
 /// </summary>
 /// <remarks>
-/// Uses an <c>O(K log K)</c> sweep-line binary-search algorithm for 2-objective feasible sets and a bitset-accelerated
-/// <c>O(M K^2)</c> front-peeling algorithm for 3+ objectives, stopping as soon as <c>targetCount</c> individuals have
-/// been placed (completing the critical front). Infeasible individuals are partitioned directly by ascending violation
-/// in <c>O(K_inf log K_inf)</c> per Deb's constrained domination rules.
+/// Uses an <c>O(K log K)</c> sweep-line binary-search algorithm for 2-objective feasible sets and Efficient Non-Dominated
+/// Sort with Binary Search (ENS-BS, Zhang et al. 2015) with O(K) front linked lists for 3+ objectives, keeping only fronts
+/// up to <c>targetCount</c> (completing the critical front). Infeasible individuals are partitioned directly by ascending
+/// violation in <c>O(K_inf log K_inf)</c> per Deb's constrained domination rules.
 /// </remarks>
 internal sealed class NonDominatedSorter
 {
@@ -19,17 +19,17 @@ internal sealed class NonDominatedSorter
     private readonly int[] _frontOffsets;
     private readonly int[] _sortBuf;
 
-    // 2-objective O(K log K) buffers
-    private readonly double[] _tailS1;
+    // Shared front-assignment buffers (O(K) memory for both 2D and 3+D)
     private readonly int[] _assignedFront;
     private readonly int[] _frontCounts;
     private readonly int[] _writePos;
 
-    // 3+-objective bitset front-peeling buffers
-    private readonly ulong[] _domBits;
-    private readonly int[] _domCount;
-    private int[] _currentFront;
-    private int[] _nextFront;
+    // 2-objective O(K log K) buffer
+    private readonly double[] _tailS1;
+
+    // 3+-objective ENS-BS per-front reverse linked lists (O(K) memory, no O(K^2) bitset matrix)
+    private readonly int[] _frontHead;
+    private readonly int[] _nextInFront;
 
     public NonDominatedSorter(int maxCount, int objectiveCount)
     {
@@ -39,29 +39,21 @@ internal sealed class NonDominatedSorter
         _frontMembers = new int[maxCount];
         _frontOffsets = new int[maxCount + 1];
         _sortBuf = new int[maxCount];
+        _assignedFront = new int[maxCount];
+        _frontCounts = new int[maxCount];
+        _writePos = new int[maxCount];
 
         if (objectiveCount == 2)
         {
             _tailS1 = new double[maxCount];
-            _assignedFront = new int[maxCount];
-            _frontCounts = new int[maxCount];
-            _writePos = new int[maxCount];
-            _domBits = [];
-            _domCount = [];
-            _currentFront = [];
-            _nextFront = [];
+            _frontHead = [];
+            _nextInFront = [];
         }
         else
         {
-            int maxWordStride = (maxCount + 63) >> 6;
-            _domBits = new ulong[maxCount * maxWordStride];
-            _domCount = new int[maxCount];
-            _currentFront = new int[maxCount];
-            _nextFront = new int[maxCount];
             _tailS1 = [];
-            _assignedFront = [];
-            _frontCounts = [];
-            _writePos = [];
+            _frontHead = new int[maxCount];
+            _nextInFront = new int[maxCount];
         }
     }
 
@@ -113,7 +105,8 @@ internal sealed class NonDominatedSorter
             while (k < iCount && written < targetCount)
             {
                 double v = violations[infSpan[k]];
-                while (k < iCount && violations[infSpan[k]] == v)
+                bool vNaN = double.IsNaN(v);
+                while (k < iCount && (vNaN ? double.IsNaN(violations[infSpan[k]]) : violations[infSpan[k]] == v))
                     _frontMembers[written++] = infSpan[k++];
                 numFronts++;
                 _frontOffsets[numFronts] = written;
@@ -137,6 +130,8 @@ internal sealed class NonDominatedSorter
             int idx = feasSpan[k];
             double s0 = scores[idx * 2];
             double s1 = scores[idx * 2 + 1];
+            if (double.IsNaN(s0)) s0 = double.NegativeInfinity;
+            if (double.IsNaN(s1)) s1 = double.NegativeInfinity;
 
             int front;
             if (k > 0 && s0 == prevS0 && s1 == prevS1)
@@ -148,7 +143,7 @@ internal sealed class NonDominatedSorter
                 int lo = 0, hi = numFronts;
                 while (lo < hi)
                 {
-                    int mid = (lo + hi) >> 1;
+                    int mid = (lo + hi) >>> 1;
                     if (_tailS1[mid] >= s1) lo = mid + 1;
                     else hi = mid;
                 }
@@ -164,6 +159,69 @@ internal sealed class NonDominatedSorter
             prevFront = front;
         }
 
+        return ScatterFronts(feasSpan, numFronts, targetCount, out written);
+    }
+
+    private int SortGeneralFeasible(double[] scores, int fCount, int targetCount, out int written)
+    {
+        int m = _objectiveCount;
+        var feasSpan = _feasible.AsSpan(0, fCount);
+        feasSpan.Sort(new CanonicalObjective0DescComparer(scores, m));
+
+        int numFronts = 0;
+        int prevOff = -1;
+        int prevFront = 0;
+
+        for (int k = 0; k < fCount; k++)
+        {
+            int id = feasSpan[k];
+            int qOff = id * m;
+
+            int front;
+            if (k > 0 && EqualObjectives(scores, prevOff, qOff, m))
+            {
+                front = prevFront;
+            }
+            else
+            {
+                bool qHasNaN = HasNaN(scores, qOff, m);
+                int lo = 0, hi = numFronts;
+                if (m == 3 && !qHasNaN)
+                {
+                    double q1 = scores[qOff + 1], q2 = scores[qOff + 2];
+                    while (lo < hi)
+                    {
+                        int mid = (lo + hi) >>> 1;
+                        if (DominatedByFront3(scores, mid, q1, q2)) lo = mid + 1;
+                        else hi = mid;
+                    }
+                }
+                else
+                {
+                    while (lo < hi)
+                    {
+                        int mid = (lo + hi) >>> 1;
+                        if (DominatedByFront(scores, m, mid, qOff, qHasNaN)) lo = mid + 1;
+                        else hi = mid;
+                    }
+                }
+                front = lo;
+                if (front == numFronts) _frontHead[numFronts++] = -1;
+            }
+
+            _nextInFront[k] = _frontHead[front];
+            _frontHead[front] = k;
+            _assignedFront[k] = front;
+            _frontCounts[front]++;
+            prevOff = qOff;
+            prevFront = front;
+        }
+
+        return ScatterFronts(feasSpan, numFronts, targetCount, out written);
+    }
+
+    private int ScatterFronts(ReadOnlySpan<int> feasSpan, int numFronts, int targetCount, out int written)
+    {
         int keptFronts = 0;
         int total = 0;
         _frontOffsets[0] = 0;
@@ -180,7 +238,7 @@ internal sealed class NonDominatedSorter
             }
         }
 
-        for (int k = 0; k < fCount; k++)
+        for (int k = 0; k < feasSpan.Length; k++)
         {
             int f = _assignedFront[k];
             if (f < keptFronts)
@@ -191,90 +249,126 @@ internal sealed class NonDominatedSorter
         return keptFronts;
     }
 
-    private int SortGeneralFeasible(double[] scores, int fCount, int targetCount, out int written)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool DominatedByFront3(double[] scores, int front, double q1, double q2)
     {
-        int m = _objectiveCount;
-        int wordStride = (fCount + 63) >> 6;
-        _domCount.AsSpan(0, fCount).Clear();
-        _domBits.AsSpan(0, fCount * wordStride).Clear();
-
-        for (int a = 0; a < fCount; a++)
+        ref double sRef = ref MemoryMarshal.GetArrayDataReference(scores);
+        ref int feasRef = ref MemoryMarshal.GetArrayDataReference(_feasible);
+        ref int nextRef = ref MemoryMarshal.GetArrayDataReference(_nextInFront);
+        // Earlier points in the lexicographic descending sort already satisfy p0 >= q0 and are distinct from q,
+        // so p1 >= q1 && p2 >= q2 guarantees p dominates q.
+        for (int idx = _frontHead[front]; idx >= 0; idx = Unsafe.Add(ref nextRef, (nint)(uint)idx))
         {
-            int offA = _feasible[a] * m;
-            int rowA = a * wordStride;
-            for (int b = a + 1; b < fCount; b++)
-            {
-                int offB = _feasible[b] * m;
-                bool aBetter = false, bBetter = false;
-                for (int o = 0; o < m; o++)
-                {
-                    double sa = scores[offA + o];
-                    double sb = scores[offB + o];
-                    if (sa > sb) aBetter = true;
-                    else if (sb > sa) bBetter = true;
-                    if (aBetter & bBetter) break;
-                }
-
-                if (aBetter & !bBetter)
-                {
-                    _domBits[rowA + (b >> 6)] |= 1UL << (b & 63);
-                    _domCount[b]++;
-                }
-                else if (bBetter & !aBetter)
-                {
-                    _domBits[b * wordStride + (a >> 6)] |= 1UL << (a & 63);
-                    _domCount[a]++;
-                }
-            }
+            nint pOff = (nint)(uint)Unsafe.Add(ref feasRef, (nint)(uint)idx) * 3;
+            if (Unsafe.Add(ref sRef, pOff + 1) >= q1 && Unsafe.Add(ref sRef, pOff + 2) >= q2)
+                return true;
         }
+        return false;
+    }
 
-        int curLen = 0;
-        written = 0;
-        _frontOffsets[0] = 0;
-        for (int a = 0; a < fCount; a++)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool DominatedByFront(double[] scores, int m, int front, int qOff, bool qHasNaN)
+    {
+        ref double sRef = ref MemoryMarshal.GetArrayDataReference(scores);
+        ref int feasRef = ref MemoryMarshal.GetArrayDataReference(_feasible);
+        ref int nextRef = ref MemoryMarshal.GetArrayDataReference(_nextInFront);
+        for (int idx = _frontHead[front]; idx >= 0; idx = Unsafe.Add(ref nextRef, (nint)(uint)idx))
         {
-            if (_domCount[a] == 0)
+            nint pOff = (nint)(uint)Unsafe.Add(ref feasRef, (nint)(uint)idx) * m;
+            bool dominated = true;
+            if (!qHasNaN)
             {
-                _currentFront[curLen++] = a;
-                _frontMembers[written++] = _feasible[a];
-            }
-        }
-
-        int numFronts = 1;
-        _frontOffsets[1] = written;
-
-        while (curLen > 0 && written < targetCount)
-        {
-            int nextLen = 0;
-            for (int k = 0; k < curLen; k++)
-            {
-                int p = _currentFront[k];
-                int rowOff = p * wordStride;
-                for (int w = 0; w < wordStride; w++)
+                for (int o = 1; o < m; o++)
                 {
-                    ulong bits = _domBits[rowOff + w];
-                    while (bits != 0)
+                    if (!(Unsafe.Add(ref sRef, pOff + o) >= Unsafe.Add(ref sRef, (nint)(uint)(qOff + o))))
                     {
-                        int bit = BitOperations.TrailingZeroCount(bits);
-                        bits &= bits - 1;
-                        int q = (w << 6) + bit;
-                        if (--_domCount[q] == 0)
-                            _nextFront[nextLen++] = q;
+                        dominated = false;
+                        break;
                     }
                 }
             }
+            else
+            {
+                bool strictlyBetter = false;
+                for (int o = 0; o < m; o++)
+                {
+                    double po = Unsafe.Add(ref sRef, pOff + o);
+                    double qo = Unsafe.Add(ref sRef, (nint)(uint)(qOff + o));
+                    if (double.IsNaN(po)) po = double.NegativeInfinity;
+                    if (double.IsNaN(qo)) qo = double.NegativeInfinity;
+                    if (po < qo) { dominated = false; break; }
+                    if (po > qo) strictlyBetter = true;
+                }
+                dominated &= strictlyBetter;
+            }
+            if (dominated) return true;
+        }
+        return false;
+    }
 
-            if (nextLen == 0) break;
-            for (int k = 0; k < nextLen; k++)
-                _frontMembers[written++] = _feasible[_nextFront[k]];
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool EqualObjectives(double[] scores, int offA, int offB, int m)
+    {
+        for (int o = 0; o < m; o++)
+        {
+            double a = scores[offA + o], b = scores[offB + o];
+            if (a != b && !(double.IsNaN(a) && double.IsNaN(b))) return false;
+        }
+        return true;
+    }
 
-            numFronts++;
-            _frontOffsets[numFronts] = written;
-            (_currentFront, _nextFront) = (_nextFront, _currentFront);
-            curLen = nextLen;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool HasNaN(double[] scores, int off, int m)
+    {
+        for (int o = 0; o < m; o++)
+            if (double.IsNaN(scores[off + o])) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// Fast O(L) crowding distance for a 2-objective non-dominated front that is already sorted by objective 0 descending
+    /// (and therefore objective 1 ascending). Zero copies and zero sorts.
+    /// </summary>
+    public void ComputeCrowdingDistance2DSorted(ReadOnlySpan<int> front, double[] scores, double[] crowding)
+    {
+        int len = front.Length;
+        if (len == 0) return;
+        if (len <= 2)
+        {
+            for (int k = 0; k < len; k++) crowding[front[k]] = double.PositiveInfinity;
+            return;
         }
 
-        return numFronts;
+        // Objective 0 is descending (front[0] has max s0, front[^1] has min s0); objective 1 is ascending.
+        double max0 = scores[front[0] * 2], min0 = scores[front[len - 1] * 2];
+        double min1 = scores[front[0] * 2 + 1], max1 = scores[front[len - 1] * 2 + 1];
+        double range0 = max0 - min0, range1 = max1 - min1;
+        bool valid0 = range0 > 0.0 && double.IsFinite(range0);
+        bool valid1 = range1 > 0.0 && double.IsFinite(range1);
+        double inv0 = valid0 ? 1.0 / range0 : 0.0;
+        double inv1 = valid1 ? 1.0 / range1 : 0.0;
+
+        crowding[front[0]] = double.PositiveInfinity;
+        crowding[front[len - 1]] = double.PositiveInfinity;
+
+        for (int k = 1; k < len - 1; k++)
+        {
+            int prev = front[k - 1], next = front[k + 1];
+            double dist = 0.0;
+            if (valid0)
+            {
+                double d0 = scores[prev * 2] - scores[next * 2];
+                if (double.IsFinite(d0)) dist += d0 * inv0;
+                else { crowding[front[k]] = double.PositiveInfinity; continue; }
+            }
+            if (valid1)
+            {
+                double d1 = scores[next * 2 + 1] - scores[prev * 2 + 1];
+                if (double.IsFinite(d1)) dist += d1 * inv1;
+                else { crowding[front[k]] = double.PositiveInfinity; continue; }
+            }
+            crowding[front[k]] = dist;
+        }
     }
 
     /// <summary>Computes NSGA-II crowding distances for <paramref name="front"/> into <paramref name="crowding"/>.</summary>
@@ -322,10 +416,10 @@ internal sealed class NonDominatedSorter
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int Compare(int a, int b)
         {
-            double a0 = scores[a * 2], b0 = scores[b * 2];
-            if (a0 != b0) return a0 > b0 ? -1 : 1;
-            double a1 = scores[a * 2 + 1], b1 = scores[b * 2 + 1];
-            if (a1 != b1) return a1 > b1 ? -1 : 1;
+            int cmp = scores[b * 2].CompareTo(scores[a * 2]);
+            if (cmp != 0) return cmp;
+            cmp = scores[b * 2 + 1].CompareTo(scores[a * 2 + 1]);
+            if (cmp != 0) return cmp;
             return a.CompareTo(b);
         }
     }
@@ -338,8 +432,8 @@ internal sealed class NonDominatedSorter
             int offA = a * stride, offB = b * stride;
             for (int m = 0; m < stride; m++)
             {
-                double sa = scores[offA + m], sb = scores[offB + m];
-                if (sa != sb) return sa > sb ? -1 : 1;
+                int cmp = scores[offB + m].CompareTo(scores[offA + m]);
+                if (cmp != 0) return cmp;
             }
             return a.CompareTo(b);
         }
@@ -350,9 +444,8 @@ internal sealed class NonDominatedSorter
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int Compare(int a, int b)
         {
-            double ca = crowding[a], cb = crowding[b];
-            if (ca != cb) return ca > cb ? -1 : 1;
-            return a.CompareTo(b);
+            int cmp = crowding[b].CompareTo(crowding[a]);
+            return cmp != 0 ? cmp : a.CompareTo(b);
         }
     }
 
@@ -361,10 +454,8 @@ internal sealed class NonDominatedSorter
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int Compare(int a, int b)
         {
-            double sa = scores[a * stride + objective];
-            double sb = scores[b * stride + objective];
-            if (sa != sb) return sa < sb ? -1 : 1;
-            return a.CompareTo(b);
+            int cmp = scores[a * stride + objective].CompareTo(scores[b * stride + objective]);
+            return cmp != 0 ? cmp : a.CompareTo(b);
         }
     }
 
@@ -373,9 +464,12 @@ internal sealed class NonDominatedSorter
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int Compare(int a, int b)
         {
+            // NaN violations are infinitely bad (placed last, after finite violations).
             double va = violations[a], vb = violations[b];
-            if (va != vb) return va < vb ? -1 : 1;
-            return a.CompareTo(b);
+            bool aNaN = double.IsNaN(va), bNaN = double.IsNaN(vb);
+            if (aNaN | bNaN) return aNaN == bNaN ? a.CompareTo(b) : (aNaN ? 1 : -1);
+            int cmp = va.CompareTo(vb);
+            return cmp != 0 ? cmp : a.CompareTo(b);
         }
     }
 }

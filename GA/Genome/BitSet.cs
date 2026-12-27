@@ -88,7 +88,7 @@ public readonly ref struct BitSet
     /// <summary>One character per flag, flag 0 first, e.g. <c>0110</c>.</summary>
     public override string ToString()
     {
-        var text = new char[_length];
+        Span<char> text = _length <= 256 ? stackalloc char[_length] : new char[_length];
         for (int i = 0; i < text.Length; i++) text[i] = this[i] ? '1' : '0';
         return new string(text);
     }
@@ -107,10 +107,16 @@ public readonly ref struct BitSet
         if (other._length != _length) throw new ArgumentException($"The sets differ in length: {_length} and {other._length}.", nameof(other));
         Span<ulong> a = Storage;
         ReadOnlySpan<ulong> b = other.Storage;
-        int i = 0;
-        for (; i <= a.Length - Vector<ulong>.Count; i += Vector<ulong>.Count)
-            TOperation.Apply(new Vector<ulong>(a[i..]), new Vector<ulong>(b[i..])).CopyTo(a[i..]);
-        for (; i < a.Length; i++) a[i] = TOperation.Apply(a[i], b[i]);
+        int i = 0, len = a.Length;
+        if (Vector.IsHardwareAccelerated && len >= Vector<ulong>.Count)
+        {
+            int width = Vector<ulong>.Count;
+            ref ulong ra = ref MemoryMarshal.GetReference(a);
+            ref ulong rb = ref MemoryMarshal.GetReference(b);
+            for (; i <= len - width; i += width)
+                TOperation.Apply(Vector.LoadUnsafe(ref ra, (nuint)i), Vector.LoadUnsafe(ref rb, (nuint)i)).StoreUnsafe(ref ra, (nuint)i);
+        }
+        for (; i < len; i++) a[i] = TOperation.Apply(a[i], b[i]);
     }
 
     private interface IOperation

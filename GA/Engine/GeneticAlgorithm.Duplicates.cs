@@ -36,7 +36,7 @@ public partial class GeneticAlgorithm<TGenome>
 
     private void MutateDuplicatesRange(int start, int end)
     {
-        ulong stream = DuplicateStream(Generation, _duplicateRound);
+        ulong stream = RngStreams.Duplicate(Generation, _duplicateRound, DuplicateRounds);
         for (int i = start; i < end; i++)
         {
             int same = _duplicateOf[i]; // not a duplicate itself, so no thread writes it

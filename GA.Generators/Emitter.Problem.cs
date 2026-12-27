@@ -144,11 +144,11 @@ internal static partial class Emitter
             void {{iface}}.Evaluate(global::GA.PopulationStorage population, global::System.Span<double> scores, global::System.Span<double> descriptors, global::System.Span<double> violations, int start, int end)
             """);
         w.Open();
-        OpenLoop(w, genomeType, workspaces, sized);
-        EmitScore(w, f, "this");
-        w.Line($"int descRow = i * {f.Descriptors.Length};");
+        OpenLoop(w, genomeType, workspaces, sized, scoreSpan: "scores", violationSpan: hasConstraints ? "violations" : null, rowSpan: ("descriptors", f.Descriptors.Length));
+        EmitScore(w, f, "this", "__scores[__k]");
+        w.Line($"int descRow = __k * {f.Descriptors.Length};");
         for (int d = 0; d < f.Descriptors.Length; d++)
-            w.Line($"descriptors[descRow + {d}] = (double)result.{f.Descriptors[d].MemberName};");
+            w.Line($"__descriptors[descRow + {d}] = (double)result.{f.Descriptors[d].MemberName};");
         if (hasConstraints)
         {
             w.Line("double total = 0;");
@@ -156,7 +156,7 @@ internal static partial class Emitter
                 w.Line($"total += __Violation(result.{member});");
             foreach (var c in constraints)
                 w.Line($"total += __Violation(this.{c.MethodName}({c.ArgumentPrefix}genome{c.Extra.Text}));");
-            w.Line("violations[i] = total;");
+            w.Line("__violations[__k] = total;");
         }
         w.Close();
         w.Close();
@@ -198,7 +198,7 @@ internal static partial class Emitter
             void {{iface}}.Evaluate(global::GA.PopulationStorage population, global::System.Span<double> scores, int start, int end)
             """);
         w.Open();
-        OpenLoop(w, genomeType, f.Extra.Workspaces, sized);
+        OpenLoop(w, genomeType, f.Extra.Workspaces, sized, rowSpan: ("scores", f.Objectives.Length));
         w.Line("// The genome is a view over the population storage: nothing is copied.");
         EmitMultiScores(w, f);
         w.Close();
@@ -208,13 +208,13 @@ internal static partial class Emitter
     private static void EmitMultiScores(CodeWriter w, FitnessModel f)
     {
         w.Line($"var result = this.{f.MethodName}({f.ArgumentPrefix}genome{f.Extra.Text});");
-        w.Line($"int row = i * {f.Objectives.Length};");
+        w.Line($"int row = __k * {f.Objectives.Length};");
         for (int m = 0; m < f.Objectives.Length; m++)
         {
             var o = f.Objectives[m];
             string value = o.Minimize ? $"-(double)result.{o.MemberName}" : $"(double)result.{o.MemberName}";
             w.Line($"double obj{m} = {value};");
-            w.Line($"scores[row + {m}] = double.IsNaN(obj{m}) ? double.NegativeInfinity : obj{m};");
+            w.Line($"__scores[row + {m}] = double.IsNaN(obj{m}) ? double.NegativeInfinity : obj{m};");
         }
     }
 
@@ -251,27 +251,39 @@ internal static partial class Emitter
             {{modifier}}void {{evaluateName}}(global::GA.PopulationStorage population, global::System.Span<double> scores, int start, int end)
             """);
         w.Open();
-        OpenLoop(w, genomeType, f.Extra.Workspaces, sized);
+        OpenLoop(w, genomeType, f.Extra.Workspaces, sized, scoreSpan: "scores");
         w.Line("// The genome is a view over the population storage: nothing is copied.");
-        EmitScore(w, f, receiver);
+        EmitScore(w, f, receiver, "__scores[__k]");
         w.Close();
         w.Close();
     }
 
-    /// <summary>Emits the loop over a chunk; the thread's workspaces are looked up once, before it.</summary>
+    /// <summary>Emits the loop over a chunk; workspaces and sliced output spans are prepared once, before it.</summary>
     /// <param name="sized">The genome has genes sized at run time: the stride and the shape of the views come from the population.</param>
-    private static void OpenLoop(CodeWriter w, string genomeType, IEnumerable<string> workspaces, bool sized)
+    private static void OpenLoop(
+        CodeWriter w, string genomeType, IEnumerable<string> workspaces, bool sized,
+        string? scoreSpan = null, string? violationSpan = null, (string Name, int Stride)? rowSpan = null,
+        bool indexed = false)
     {
+        w.Line($"ref byte __record = ref population.RecordRange<{genomeType}>(start, end);");
+        w.Line("int __count = end - start;");
+        w.Line("if (__count == 0) return;");
         foreach (string workspace in workspaces.Distinct())
             w.Line($"var {WorkspaceModel.Local(workspace)} = this.{WorkspaceModel.Property(workspace)};");
-        w.Line($"ref byte __record = ref population.RecordRange<{genomeType}>(start, end);");
+        if (scoreSpan is not null) w.Line($"var __{scoreSpan} = {scoreSpan}.Slice(start, __count);");
+        if (violationSpan is not null) w.Line($"var __{violationSpan} = {violationSpan}.Slice(start, __count);");
+        if (rowSpan is { } row) w.Line($"var __{row.Name} = {row.Name}.Slice(start * {row.Stride}, __count * {row.Stride});");
         if (sized)
         {
             w.Line("// The records are laid out by the population's shape, which every view carries.");
             w.Line("var __shape = population.Shape;");
             w.Line("int __stride = population.RecordSize;");
         }
-        w.Line($"for (int i = start; i < end; i++, __record = ref {Unsafe}.Add(ref __record, {(sized ? "__stride" : $"{genomeType}.RecordSize")}))");
+        string strideExpr = sized ? "__stride" : $"{genomeType}.RecordSize";
+        if (indexed)
+            w.Line($"for (int i = start; i < end; i++, __record = ref {Unsafe}.Add(ref __record, {strideExpr}))");
+        else
+            w.Line($"for (int __k = 0; __k < __count; __k++, __record = ref {Unsafe}.Add(ref __record, {strideExpr}))");
         w.Open();
         w.Line(sized ? $"var genome = {genomeType}.Create(ref __record, __shape);" : $"var genome = {genomeType}.Create(ref __record);");
     }
@@ -292,7 +304,7 @@ internal static partial class Emitter
     }
 
     /// <summary>Calls the [Fitness] or [Evaluate] method (whose <c>result</c> stays in scope) and stores the canonical score.</summary>
-    private static void EmitScore(CodeWriter w, FitnessModel f, string? receiver)
+    private static void EmitScore(CodeWriter w, FitnessModel f, string? receiver, string target = "scores[i]")
     {
         // The genome is a local, so 'in' and 'ref readonly' parameters get a variable (CS9193).
         string call = receiver is null
@@ -304,32 +316,43 @@ internal static partial class Emitter
             call = $"(double)result.{f.FitnessMember}"; // before negating: an int has no -int.MinValue
         }
         w.Line($"double score = {(f.Minimize ? "-" : "")}{call};");
-        w.Line("scores[i] = double.IsNaN(score) ? double.NegativeInfinity : score;");
+        w.Line($"{target} = double.IsNaN(score) ? double.NegativeInfinity : score;");
     }
 
     /// <summary>The thread's object of a [Workspace] method.</summary>
     private static void EmitWorkspace(CodeWriter w, WorkspaceModel workspace)
     {
         string type = $"global::System.Threading.ThreadLocal<{workspace.Type}>";
-        string property = WorkspaceModel.Property(workspace.MethodName), field = property + "_threads";
+        string property = WorkspaceModel.Property(workspace.MethodName), field = property + "_threads", init = property + "_Init";
         w.Block($$"""
 
             private {{type}}? {{field}};
 
             /// <summary>The object that <c>{{workspace.MethodName}}()</c> created for this thread and problem; created when first needed.</summary>
             private {{workspace.Type}} {{property}}
-                => ({{field}} ?? global::System.Threading.Interlocked.CompareExchange(ref {{field}}, new {{type}}({{workspace.MethodName}}), null) ?? {{field}}).Value!;
+                => (global::System.Threading.Volatile.Read(ref {{field}}) ?? {{init}}()).Value!;
+
+            [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+            private {{type}} {{init}}()
+            {
+                var created = new {{type}}({{workspace.MethodName}});
+                var existing = global::System.Threading.Interlocked.CompareExchange(ref {{field}}, created, null);
+                if (existing is null) return created;
+                created.Dispose();
+                return existing;
+            }
             """);
     }
 
     /// <summary>HasConstraints and the batched EvaluateConstraints loop, summing every [Constraint] method of the genome.</summary>
-    /// <remarks>With an [Evaluate] method that has constraints, also the loop that gets scores and violations from one call.</remarks>
+    /// <remarks>Also emits a fused Evaluate(scores, violations) pass so records stay hot in cache.</remarks>
     private static void EmitConstraintMembers(CodeWriter w, string iface, string genomeType, FitnessModel f, List<ConstraintModel> constraints, bool sized)
     {
         if (constraints.Count == 0 && f.ConstraintMembers.Length == 0) return;
         string names = string.Join(", ", f.ConstraintMembers.Select(c => $"<c>{f.MethodName}().{c}</c>").Concat(constraints.Select(c => $"<c>{c.MethodName}</c>")));
-        var workspaces = constraints.SelectMany(c => c.Extra.Workspaces).ToList();
-        if (f.ConstraintMembers.Length > 0) workspaces.InsertRange(0, f.Extra.Workspaces);
+        var constraintWorkspaces = constraints.SelectMany(c => c.Extra.Workspaces).ToList();
+        if (f.ConstraintMembers.Length > 0) constraintWorkspaces.InsertRange(0, f.Extra.Workspaces);
+        var fusedWorkspaces = f.Extra.Workspaces.Concat(constraints.SelectMany(c => c.Extra.Workspaces)).ToList();
 
         w.Block($$"""
 
@@ -344,22 +367,28 @@ internal static partial class Emitter
             void {{iface}}.EvaluateConstraints(global::GA.PopulationStorage population, global::System.Span<double> violations, int start, int end)
             """);
         w.Open();
-        OpenLoop(w, genomeType, workspaces, sized);
+        OpenLoop(w, genomeType, constraintWorkspaces, sized, violationSpan: "violations");
         if (f.ConstraintMembers.Length > 0) w.Line($"var result = this.{f.MethodName}({f.ArgumentPrefix}genome{f.Extra.Text});");
         EmitViolation();
         w.Close();
         w.Close();
 
-        if (f.ConstraintMembers.Length == 0) return;
         w.Block($$"""
 
-            /// <summary>Scores and violations of individuals [<paramref name="start"/>, <paramref name="end"/>) with one call of <c>{{f.MethodName}}</c> each. This is what the engine calls.</summary>
+            /// <summary>Scores and violations of individuals [<paramref name="start"/>, <paramref name="end"/>) in one pass over each record. This is what the engine calls.</summary>
             void {{iface}}.Evaluate(global::GA.PopulationStorage population, global::System.Span<double> scores, global::System.Span<double> violations, int start, int end)
             """);
         w.Open();
-        OpenLoop(w, genomeType, workspaces, sized);
-        if (f.IsMultiObjective) EmitMultiScores(w, f);
-        else EmitScore(w, f, "this");
+        if (f.IsMultiObjective)
+        {
+            OpenLoop(w, genomeType, fusedWorkspaces, sized, violationSpan: "violations", rowSpan: ("scores", f.Objectives.Length));
+            EmitMultiScores(w, f);
+        }
+        else
+        {
+            OpenLoop(w, genomeType, fusedWorkspaces, sized, scoreSpan: "scores", violationSpan: "violations");
+            EmitScore(w, f, "this", "__scores[__k]");
+        }
         EmitViolation();
         w.Close();
         w.Close();
@@ -371,7 +400,7 @@ internal static partial class Emitter
                 w.Line($"total += __Violation(result.{member});");
             foreach (var c in constraints)
                 w.Line($"total += __Violation(this.{c.MethodName}({c.ArgumentPrefix}genome{c.Extra.Text}));");
-            w.Line("violations[i] = total;");
+            w.Line("__violations[__k] = total;");
         }
     }
 
@@ -383,12 +412,13 @@ internal static partial class Emitter
             void {{iface}}.{{member}}(global::GA.PopulationStorage population, int start, int end, ulong seed, ulong stream)
             """);
         w.Open();
-        OpenLoop(w, genomeType, r.Extra.Workspaces, sized);
+        if (r.Extra.TakesRng) w.Line("ulong __streamKey = global::GA.Rng.StreamKey(seed, stream);");
+        OpenLoop(w, genomeType, r.Extra.Workspaces, sized, indexed: r.Extra.TakesRng);
         if (r.Extra.TakesRng)
         {
             w.Block("""
                 // One generator per individual: results don't depend on how chunks are split between threads.
-                var rng = new global::GA.Rng(seed, stream, (ulong)i);
+                var rng = global::GA.Rng.FromStreamKey(__streamKey, (ulong)i);
                 """);
         }
         w.Line($"this.{r.MethodName}({r.ArgumentPrefix}genome{r.Extra.Text});");
@@ -404,8 +434,9 @@ internal static partial class Emitter
             void {{iface}}.Initialize(global::GA.PopulationStorage population, int start, int end, ulong seed, ulong stream)
             """);
         w.Open();
-        OpenLoop(w, genomeType, [], sized);
-        if (r.TakesRng) w.Line("var rng = new global::GA.Rng(seed, stream, (ulong)i);");
+        if (r.TakesRng) w.Line("ulong __streamKey = global::GA.Rng.StreamKey(seed, stream);");
+        OpenLoop(w, genomeType, [], sized, indexed: r.TakesIndex || r.TakesRng);
+        if (r.TakesRng) w.Line("var rng = global::GA.Rng.FromStreamKey(__streamKey, (ulong)i);");
         w.Line($"this.{r.MethodName}({r.ArgumentPrefix}genome{(r.TakesIndex ? ", i" : "")}{(r.TakesRng ? ", ref rng" : "")});");
         w.Close();
         w.Close();

@@ -266,7 +266,7 @@ public class FastPathTests
                 }
                 int expected = 0;
                 for (int i = 1; i < len; i++)
-                    if (scores[i] > scores[expected]) expected = i;
+                    if (scores[i] > scores[expected] || (double.IsNaN(scores[expected]) && !double.IsNaN(scores[i]))) expected = i;
 
                 Assert.Equal(expected, GeneticAlgorithm<Sphere>.IndexOfMax(scores));
             }

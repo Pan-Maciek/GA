@@ -69,10 +69,15 @@ public interface IProblem<TGenome>
     /// </summary>
     void Randomize(PopulationStorage population, int start, int end, ulong seed, ulong stream)
     {
-        for (int i = start; i < end; i++)
+        if (start >= end) return;
+        ref byte record = ref population.RecordRange<TGenome>(start, end);
+        int stride = population.Stride<TGenome>();
+        var shape = population.Shape;
+        ulong streamKey = Rng.StreamKey(seed, stream);
+        for (int i = start; i < end; i++, record = ref Unsafe.Add(ref record, stride))
         {
-            var rng = new Rng(seed, stream, (ulong)i);
-            TGenome.Randomize(population.View<TGenome>(i), ref rng);
+            var rng = Rng.FromStreamKey(streamKey, (ulong)i);
+            TGenome.Randomize(TGenome.Create(ref record, shape), ref rng);
         }
     }
 

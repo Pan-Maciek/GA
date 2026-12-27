@@ -93,8 +93,16 @@ public static class EnumOperators
     public static void BinomialBits(
         ReadOnlySpan<ulong> target, ReadOnlySpan<ulong> donor, Span<ulong> trial,
         int offset, int bitCount, float crossoverRate, bool force, ref Rng rng)
+        => BinomialBits(target, donor, trial, offset, bitCount, Rng.ChanceThreshold(crossoverRate), force, ref rng);
+
+    /// <summary>Binomial crossover for a single bit-packed enum gene with precomputed threshold.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void BinomialBits(
+        ReadOnlySpan<ulong> target, ReadOnlySpan<ulong> donor, Span<ulong> trial,
+        int offset, int bitCount, ulong crThreshold, bool force, ref Rng rng)
     {
-        ulong value = (force || rng.Chance(Rng.ChanceThreshold(crossoverRate)))
+        ulong value = (force || rng.Chance(crThreshold))
             ? BitCodec.Read(donor, offset, bitCount)
             : BitCodec.Read(target, offset, bitCount);
         BitCodec.Write(trial, offset, bitCount, value);

@@ -51,17 +51,31 @@ public readonly ref struct GenomeSpan<TGenome>
     /// <summary>Enumerator for <c>foreach</c>; a ref struct, so it never allocates.</summary>
     public ref struct Enumerator
     {
-        private readonly GenomeSpan<TGenome> _span;
-        private int _index;
+        private ref byte _current;
+        private int _remaining;
+        private bool _started;
 
         internal Enumerator(GenomeSpan<TGenome> span)
         {
-            _span = span;
-            _index = -1;
+            _current = ref span._data;
+            _remaining = span.Length;
+            _started = false;
         }
 
-        public readonly TGenome Current => TGenome.Create(ref Unsafe.Add(ref _span._data, (nint)_index * TGenome.RecordSize)); // MoveNext bounded the index
+        public readonly TGenome Current
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => TGenome.Create(ref _current);
+        }
 
-        public bool MoveNext() => ++_index < _span.Length;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool MoveNext()
+        {
+            if (_remaining <= 0) return false;
+            if (_started) _current = ref Unsafe.Add(ref _current, TGenome.RecordSize);
+            else _started = true;
+            _remaining--;
+            return true;
+        }
     }
 }

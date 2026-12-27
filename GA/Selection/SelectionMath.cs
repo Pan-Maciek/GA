@@ -14,6 +14,136 @@ internal static class SelectionMath
         return va != vb ? va < vb : scores[a] > scores[b];
     }
 
+    /// <summary>Higher score wins; any non-NaN score beats NaN.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool IsBetterScore(double a, double b)
+        => a > b || (double.IsNaN(b) && !double.IsNaN(a));
+
+    /// <summary>Deb's feasibility rules with NaN treated as worse than any non-NaN value.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool IsBetterPair(double scoreA, double violationA, double scoreB, double violationB)
+    {
+        if (violationA != violationB)
+            return violationA < violationB || (double.IsNaN(violationB) && !double.IsNaN(violationA));
+        return IsBetterScore(scoreA, scoreB);
+    }
+
+    /// <summary>Index of the highest score, breaking ties towards the lowest index. Non-NaN beats NaN.</summary>
+    public static int IndexOfMax(ReadOnlySpan<double> scores)
+    {
+        int best = 0;
+        double bestScore = scores[0];
+        int i = 1;
+        if (Vector.IsHardwareAccelerated && scores.Length >= Vector<double>.Count * 2 && !double.IsNaN(bestScore))
+        {
+            int width = Vector<double>.Count;
+            ref double rs = ref MemoryMarshal.GetReference(scores);
+            var maxVals = new Vector<double>(bestScore);
+            var maxIdx = Vector<long>.Zero;
+            var curIdx = Vector<long>.Indices;
+            var step = new Vector<long>(width);
+
+            for (i = 0; i <= scores.Length - width; i += width)
+            {
+                var v = Vector.LoadUnsafe(ref rs, (nuint)i);
+                var gt = Vector.GreaterThan(v, maxVals);
+                maxVals = Vector.ConditionalSelect(gt, v, maxVals);
+                maxIdx = Vector.ConditionalSelect(gt, curIdx, maxIdx);
+                curIdx += step;
+            }
+            for (int l = 0; l < width; l++)
+            {
+                double val = maxVals[l];
+                int idx = (int)maxIdx[l];
+                if (val > bestScore || (val == bestScore && idx < best))
+                {
+                    bestScore = val;
+                    best = idx;
+                }
+            }
+        }
+        for (; i < scores.Length; i++)
+        {
+            double s = scores[i];
+            if (IsBetterScore(s, bestScore))
+            {
+                bestScore = s;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    /// <summary>Fills <paramref name="top"/> with the indices of the best individuals, best first.</summary>
+    public static void SelectTop(ReadOnlySpan<double> scores, ReadOnlySpan<double> violations, bool constrained, Span<int> top)
+    {
+        int k = top.Length;
+        int filled = 0;
+        if (!constrained)
+        {
+            for (int i = 0; i < scores.Length; i++)
+            {
+                double s = scores[i];
+                if (filled == k && !IsBetterScore(s, scores[top[k - 1]])) continue;
+                int pos = filled < k ? filled++ : k - 1;
+                while (pos > 0 && IsBetterScore(s, scores[top[pos - 1]]))
+                {
+                    top[pos] = top[pos - 1];
+                    pos--;
+                }
+                top[pos] = i;
+            }
+            return;
+        }
+        for (int i = 0; i < scores.Length; i++)
+        {
+            double s = scores[i], v = violations[i];
+            if (filled == k && !IsBetterPair(s, v, scores[top[k - 1]], violations[top[k - 1]])) continue;
+            int pos = filled < k ? filled++ : k - 1;
+            while (pos > 0 && IsBetterPair(s, v, scores[top[pos - 1]], violations[top[pos - 1]]))
+            {
+                top[pos] = top[pos - 1];
+                pos--;
+            }
+            top[pos] = i;
+        }
+    }
+
+    /// <summary>Fills <paramref name="worst"/> with the indices of the worst individuals, worst first. Of equal ones the last are taken.</summary>
+    public static void SelectWorst(ReadOnlySpan<double> scores, ReadOnlySpan<double> violations, bool constrained, Span<int> worst)
+    {
+        int k = worst.Length;
+        int filled = 0;
+        if (!constrained)
+        {
+            for (int i = scores.Length - 1; i >= 0; i--)
+            {
+                double s = scores[i];
+                if (filled == k && !IsBetterScore(scores[worst[k - 1]], s)) continue;
+                int pos = filled < k ? filled++ : k - 1;
+                while (pos > 0 && IsBetterScore(scores[worst[pos - 1]], s))
+                {
+                    worst[pos] = worst[pos - 1];
+                    pos--;
+                }
+                worst[pos] = i;
+            }
+            return;
+        }
+        for (int i = scores.Length - 1; i >= 0; i--)
+        {
+            double s = scores[i], v = violations[i];
+            if (filled == k && !IsBetterPair(scores[worst[k - 1]], violations[worst[k - 1]], s, v)) continue;
+            int pos = filled < k ? filled++ : k - 1;
+            while (pos > 0 && IsBetterPair(scores[worst[pos - 1]], violations[worst[pos - 1]], s, v))
+            {
+                worst[pos] = worst[pos - 1];
+                pos--;
+            }
+            worst[pos] = i;
+        }
+    }
+
     /// <summary>Fills <paramref name="wheel"/> with the cumulative weights of <paramref name="weighting"/>; the last entry is the (always positive) total.</summary>
     public static void BuildWheel(IWeighting weighting, in SelectionContext population, double[] wheel)
     {
@@ -119,7 +249,7 @@ internal static class SelectionMath
                 var vHalf = new Vector<double>(0.5);
                 var vHalfMin = new Vector<double>(halfMin);
                 var vScale = new Vector<double>(scale);
-                var vOffset = new Vector<double>(f + offset);
+                var vOffset = new Vector<double>(offset);
                 var vZero = Vector<double>.Zero;
                 for (; i <= n - width; i += width)
                 {

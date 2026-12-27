@@ -13,6 +13,9 @@ internal sealed class PopulationRanking(bool hasConstraints)
     public void Invalidate() => _valid = false;
 
     public ReadOnlySpan<int> Get(ReadOnlySpan<double> scores, ReadOnlySpan<double> violations)
+        => GetOrderArray(scores, violations);
+
+    internal int[] GetOrderArray(ReadOnlySpan<double> scores, ReadOnlySpan<double> violations)
     {
         if (_valid) return _order;
         lock (_lock)
@@ -42,8 +45,11 @@ internal sealed class PopulationRanking(bool hasConstraints)
         {
             int q = p + 1;
             while (q < n && _keys[q] == _keys[p]) q++;
-            for (int k = p; k < q; k++) _keys[k] = scores[_order[k]];
-            _keys.AsSpan(p, q - p).Sort(_order.AsSpan(p, q - p));
+            if (q - p > 1)
+            {
+                for (int k = p; k < q; k++) _keys[k] = scores[_order[k]];
+                _keys.AsSpan(p, q - p).Sort(_order.AsSpan(p, q - p));
+            }
             p = q;
         }
     }

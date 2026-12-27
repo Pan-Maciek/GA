@@ -311,6 +311,8 @@ internal static partial class Parser
     /// </summary>
     private static string? LayoutProblem(ITypeSymbol type)
     {
+        if (type is INamedTypeSymbol { IsGenericType: true })
+            return "it is a generic struct (the runtime forces LayoutKind.Auto and may reorder its fields)";
         foreach (var attribute in type.GetAttributes())
         {
             switch (FullName(attribute.AttributeClass))

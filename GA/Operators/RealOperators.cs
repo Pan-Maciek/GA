@@ -18,31 +18,31 @@ public static class RealOperators
         int i = 0;
         if (double.IsFinite(width))
         {
-            if (Vector256.IsHardwareAccelerated && genes.Length >= 8)
+            if (Vector256.IsHardwareAccelerated)
             {
-                if (typeof(T) == typeof(float) && float.IsFinite((float)width))
+                if (typeof(T) == typeof(float) && genes.Length >= 8 && float.IsFinite((float)width))
                 {
-                    Span<float> dst = MemoryMarshal.Cast<T, float>(genes);
+                    ref float rDst = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, float>(genes));
                     float fMin = (float)lo, fMax = (float)hi, fWidth = (float)width;
                     var vMin = Vector256.Create(fMin);
                     var vMax = Vector256.Create(fMax);
                     var vWidth = Vector256.Create(fWidth);
-                    for (; i <= dst.Length - 8; i += 8)
+                    for (; i <= genes.Length - 8; i += 8)
                     {
                         var u = r.NextUnitVector256Single();
-                        Vector256.MaxNative(vMin, Vector256.MinNative(vMax, vMin + vWidth * u)).CopyTo(dst.Slice(i, 8));
+                        Vector256.MaxNative(vMin, Vector256.MinNative(vMax, vMin + vWidth * u)).StoreUnsafe(ref rDst, (nuint)i);
                     }
                 }
-                else if (typeof(T) == typeof(double))
+                else if (typeof(T) == typeof(double) && genes.Length >= 8)
                 {
-                    Span<double> dst = MemoryMarshal.Cast<T, double>(genes);
+                    ref double rDst = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, double>(genes));
                     var vMin = Vector256.Create(lo);
                     var vMax = Vector256.Create(hi);
                     var vWidth = Vector256.Create(width);
-                    for (; i <= dst.Length - 4; i += 4)
+                    for (; i <= genes.Length - 4; i += 4)
                     {
                         var u = r.NextUnitVector256Double();
-                        Vector256.MaxNative(vMin, Vector256.MinNative(vMax, vMin + vWidth * u)).CopyTo(dst.Slice(i, 4));
+                        Vector256.MaxNative(vMin, Vector256.MinNative(vMax, vMin + vWidth * u)).StoreUnsafe(ref rDst, (nuint)i);
                     }
                 }
             }
@@ -93,6 +93,59 @@ public static class RealOperators
         rng = r;
     }
 
+    /// <summary>Uniform random single real value in [min, max]. For generated code.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static T RandomUniformSingle<T>(T min, T max, ref Rng rng)
+        where T : unmanaged, IBinaryFloatingPointIeee754<T>
+    {
+        double lo = double.CreateTruncating(min), hi = double.CreateTruncating(max);
+        double width = hi - lo, t = rng.NextDouble();
+        return ToDomain(double.IsFinite(width) ? lo + width * t : lo * (1.0 - t) + hi * t, min, max);
+    }
+
+    /// <summary>Single-scalar BLX-alpha crossover. For generated code.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static T BlendSingle<T>(T a, T b, T min, T max, T alpha, ref Rng rng)
+        where T : unmanaged, IBinaryFloatingPointIeee754<T>
+    {
+        double al = double.CreateTruncating(alpha);
+        double x = double.CreateTruncating(a), y = double.CreateTruncating(b);
+        double lo = double.MinNative(x, y), hi = double.MaxNative(y, x);
+        double t = rng.NextDouble() * (1.0 + 2.0 * al) - al;
+        return ToDomain(Lerp(lo, hi, t), min, max);
+    }
+
+    /// <summary>Single-scalar arithmetic crossover. For generated code.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static T ArithmeticSingle<T>(T a, T b, ref Rng rng)
+        where T : unmanaged, IBinaryFloatingPointIeee754<T>
+    {
+        T t = T.CreateTruncating(rng.NextDouble());
+        return Clamp(t * a + (T.One - t) * b, T.MinNative(a, b), T.MaxNative(b, a));
+    }
+
+    /// <summary>Single-scalar SBX crossover. For generated code.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static T SbxSingle<T>(T a, T b, T min, T max, T eta, ref Rng rng)
+        where T : unmanaged, IBinaryFloatingPointIeee754<T>
+    {
+        if (a == b) return Clamp(a, min, max);
+        double exponent = 1.0 / (double.CreateTruncating(eta) + 1.0);
+        ulong raw = rng.NextUInt64();
+        double u = (long)(raw >> 11) * (1.0 / (1UL << 53));
+        double beta = u <= 0.5
+            ? Math.Pow(2.0 * u, exponent)
+            : Math.Pow(1.0 / (2.0 * (1.0 - u)), exponent);
+        if ((raw & 1) != 0) beta = -beta;
+        double x = double.CreateTruncating(a), y = double.CreateTruncating(b);
+        double mid = x * 0.5 + y * 0.5, halfDiff = x * 0.5 - y * 0.5;
+        return ToDomain(halfDiff == 0 ? mid : mid + beta * halfDiff, min, max);
+    }
+
     /// <summary>Mutates one gene for sure: what the span overloads do to each element they pick. For generated code.</summary>
     [EditorBrowsable(EditorBrowsableState.Never)]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -108,7 +161,12 @@ public static class RealOperators
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void PolynomialSingle<T>(ref T gene, T min, T max, T eta, ref Rng rng)
         where T : unmanaged, IBinaryFloatingPointIeee754<T>
-        => PolynomialOne(ref gene, min, max, double.CreateTruncating(eta) + 1.0, ref rng);
+    {
+        double lo = double.CreateTruncating(min), hi = double.CreateTruncating(max);
+        double half = hi * 0.5 - lo * 0.5;
+        double power = double.CreateTruncating(eta) + 1.0;
+        PolynomialOne(ref gene, min, max, lo, hi, half, power, 1.0 / power, ref rng);
+    }
 
     /// <inheritdoc cref="GaussianSingle"/>
     [EditorBrowsable(EditorBrowsableState.Never)]
@@ -139,11 +197,13 @@ public static class RealOperators
             Polynomial(genes, min, max, eta, new GeometricSkip(rate), ref rng);
             return;
         }
-        double power = double.CreateTruncating(eta) + 1.0;
+        double lo = double.CreateTruncating(min), hi = double.CreateTruncating(max);
+        double half = hi * 0.5 - lo * 0.5;
+        double power = double.CreateTruncating(eta) + 1.0, invPower = 1.0 / power;
         Rng r = rng;
         ulong chance = Rng.ChanceThreshold(rate);
         for (int i = 0; i < genes.Length; i++)
-            if (r.Chance(chance)) PolynomialOne(ref genes[i], min, max, power, ref r);
+            if (r.Chance(chance)) PolynomialOne(ref genes[i], min, max, lo, hi, half, power, invPower, ref r);
         rng = r;
     }
 
@@ -156,26 +216,26 @@ public static class RealOperators
             Polynomial(genes, min, max, eta, skip.Rate, ref rng);
             return;
         }
-        double power = double.CreateTruncating(eta) + 1.0;
+        double lo = double.CreateTruncating(min), hi = double.CreateTruncating(max);
+        double half = hi * 0.5 - lo * 0.5;
+        double power = double.CreateTruncating(eta) + 1.0, invPower = 1.0 / power;
         Rng r = rng;
         for (int i = skip.Next(ref r); i < genes.Length; i += 1 + skip.Next(ref r))
-            PolynomialOne(ref genes[i], min, max, power, ref r);
+            PolynomialOne(ref genes[i], min, max, lo, hi, half, power, invPower, ref r);
         rng = r;
     }
 
-    private static void PolynomialOne<T>(ref T gene, T min, T max, double power, ref Rng rng)
+    private static void PolynomialOne<T>(ref T gene, T min, T max, double lo, double hi, double half, double power, double invPower, ref Rng rng)
         where T : unmanaged, IBinaryFloatingPointIeee754<T>
     {
         double u = rng.NextDouble();
-        double lo = double.CreateTruncating(min), hi = double.CreateTruncating(max);
-        double half = hi * 0.5 - lo * 0.5; // half the width, which cannot overflow
         if (!(half > 0)) return;
         double x = double.CreateTruncating(Clamp(gene, min, max));
         // The share of the domain on the side the value moves to; the step never exceeds it.
         bool down = u < 0.5;
         double room = (down ? x * 0.5 - lo * 0.5 : hi * 0.5 - x * 0.5) / half;
         double t = down ? 2.0 * u : 2.0 * (1.0 - u); // uniform in (0, 1]; 1 is no step, 0 the whole room
-        double step = 1.0 - Math.Pow(t + (1.0 - t) * Math.Pow(1.0 - room, power), 1.0 / power);
+        double step = 1.0 - Math.Pow(t + (1.0 - t) * Math.Pow(1.0 - room, power), invPower);
         // Two half steps: their sum may exceed the range of double, the running value does not.
         double move = (down ? -step : step) * half;
         gene = ToDomain(x + move + move, min, max);
@@ -441,8 +501,17 @@ public static class RealOperators
         T target, T baseDonor, T diffA, T diffB, T min, T max,
         float scaleFactor, float crossoverRate, bool currentToBase, bool force, ref Rng rng)
         where T : unmanaged, IBinaryFloatingPointIeee754<T>
+        => DifferentialTrialSingle(target, baseDonor, diffA, diffB, min, max, scaleFactor, Rng.ChanceThreshold(crossoverRate), currentToBase, force, ref rng);
+
+    /// <summary>Single-scalar Differential Evolution trial with precomputed crossover threshold. For generated code.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static T DifferentialTrialSingle<T>(
+        T target, T baseDonor, T diffA, T diffB, T min, T max,
+        float scaleFactor, ulong crThreshold, bool currentToBase, bool force, ref Rng rng)
+        where T : unmanaged, IBinaryFloatingPointIeee754<T>
     {
-        if (!force && !rng.Chance(Rng.ChanceThreshold(crossoverRate)))
+        if (!force && !rng.Chance(crThreshold))
             return target;
         return DifferentialMutant(target, baseDonor, diffA, diffB, min, max, scaleFactor, currentToBase);
     }
@@ -457,6 +526,13 @@ public static class RealOperators
         int len = trial.Length;
         Rng r = rng;
         int i = 0;
+        // Precompute forced element before SIMD writes to trial, keeping the method alias-safe when trial aliases an input.
+        bool hasForced = (uint)forcedIndex < (uint)len && crossoverRate < 1f
+            && target.Length >= len && baseDonor.Length >= len && diffA.Length >= len && diffB.Length >= len;
+        T forcedValue = hasForced
+            ? DifferentialMutant(target[forcedIndex], baseDonor[forcedIndex], diffA[forcedIndex], diffB[forcedIndex], min, max, scaleFactor, currentToBase)
+            : default;
+
         if (double.IsFinite((dMax - dMin) * 4.0)
             && target.Length >= len && baseDonor.Length >= len && diffA.Length >= len && diffB.Length >= len)
         {
@@ -470,6 +546,8 @@ public static class RealOperators
                 var vMin = Vector256.Create((float)dMin);
                 var vMax = Vector256.Create((float)dMax);
                 var vHalf = Vector256.Create(0.5f);
+                var vMinHalf = vMin * vHalf;
+                var vMaxHalf = vMax * vHalf;
                 var vF = Vector256.Create(scaleFactor);
                 var vCr = Vector256.Create(crossoverRate);
                 bool all = crossoverRate >= 1f;
@@ -482,9 +560,9 @@ public static class RealOperators
                     var vv = currentToBase
                         ? vx + vF * (vb - vx) + vF * (va - vc)
                         : vb + vF * (va - vc);
-                    var vxClamped = Vector256.MaxNative(vMin, Vector256.MinNative(vMax, vx));
-                    vv = Vector256.ConditionalSelect(Vector256.LessThan(vv, vMin), (vMin + vxClamped) * vHalf, vv);
-                    vv = Vector256.ConditionalSelect(Vector256.GreaterThan(vv, vMax), (vMax + vxClamped) * vHalf, vv);
+                    var vxClampedHalf = Vector256.MaxNative(vMin, Vector256.MinNative(vMax, vx)) * vHalf;
+                    vv = Vector256.ConditionalSelect(Vector256.LessThan(vv, vMin), vMinHalf + vxClampedHalf, vv);
+                    vv = Vector256.ConditionalSelect(Vector256.GreaterThan(vv, vMax), vMaxHalf + vxClampedHalf, vv);
                     vv = Vector256.MaxNative(vMin, Vector256.MinNative(vMax, vv));
                     var res = all ? vv : Vector256.ConditionalSelect(Vector256.LessThan(r.NextUnitVector256Single(), vCr), vv, vx);
                     res.StoreUnsafe(ref rt, (nuint)i);
@@ -500,6 +578,8 @@ public static class RealOperators
                 var vMin = Vector256.Create(dMin);
                 var vMax = Vector256.Create(dMax);
                 var vHalf = Vector256.Create(0.5);
+                var vMinHalf = vMin * vHalf;
+                var vMaxHalf = vMax * vHalf;
                 var vF = Vector256.Create((double)scaleFactor);
                 var vCr = Vector256.Create((double)crossoverRate);
                 bool all = crossoverRate >= 1f;
@@ -512,9 +592,9 @@ public static class RealOperators
                     var vv = currentToBase
                         ? vx + vF * (vb - vx) + vF * (va - vc)
                         : vb + vF * (va - vc);
-                    var vxClamped = Vector256.MaxNative(vMin, Vector256.MinNative(vMax, vx));
-                    vv = Vector256.ConditionalSelect(Vector256.LessThan(vv, vMin), (vMin + vxClamped) * vHalf, vv);
-                    vv = Vector256.ConditionalSelect(Vector256.GreaterThan(vv, vMax), (vMax + vxClamped) * vHalf, vv);
+                    var vxClampedHalf = Vector256.MaxNative(vMin, Vector256.MinNative(vMax, vx)) * vHalf;
+                    vv = Vector256.ConditionalSelect(Vector256.LessThan(vv, vMin), vMinHalf + vxClampedHalf, vv);
+                    vv = Vector256.ConditionalSelect(Vector256.GreaterThan(vv, vMax), vMaxHalf + vxClampedHalf, vv);
                     vv = Vector256.MaxNative(vMin, Vector256.MinNative(vMax, vv));
                     var res = all ? vv : Vector256.ConditionalSelect(Vector256.LessThan(r.NextUnitVector256Double(), vCr), vv, vx);
                     res.StoreUnsafe(ref rt, (nuint)i);
@@ -522,8 +602,8 @@ public static class RealOperators
             }
         }
 
-        if (i > 0 && (uint)forcedIndex < (uint)i && crossoverRate < 1f)
-            trial[forcedIndex] = DifferentialMutant(target[forcedIndex], baseDonor[forcedIndex], diffA[forcedIndex], diffB[forcedIndex], min, max, scaleFactor, currentToBase);
+        if (hasForced && (uint)forcedIndex < (uint)i)
+            trial[forcedIndex] = forcedValue;
 
         DifferentialTrialFrom(i, target, baseDonor, diffA, diffB, trial, min, max, scaleFactor, crossoverRate, currentToBase, forcedIndex, ref r);
         rng = r;

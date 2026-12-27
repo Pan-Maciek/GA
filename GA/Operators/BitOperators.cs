@@ -61,6 +61,12 @@ public static class BitOperators
     /// <summary>Flips each bit independently using a precomputed <see cref="GeometricSkip"/>.</summary>
     public static void Flip(Span<ulong> bits, int offset, int count, GeometricSkip skip, ref Rng rng)
     {
+        if (count <= 0 || skip.IsNever) return;
+        if (skip.IsEvery)
+        {
+            FlipAll(bits, offset, count);
+            return;
+        }
         if (count < GeometricSkip.BernoulliThreshold)
         {
             Flip(bits, offset, count, skip.Rate, ref rng);
@@ -73,6 +79,22 @@ public static class BitOperators
             bits[p >> 6] ^= 1UL << (p & 63);
         }
         rng = r;
+    }
+
+    private static void FlipAll(Span<ulong> bits, int offset, int count)
+    {
+        int end = offset + count;
+        int first = offset >> 6, last = (end - 1) >> 6;
+        if (first == last)
+        {
+            bits[first] ^= RangeMask(first, offset, end);
+            return;
+        }
+        bits[first] ^= ~0UL << (offset & 63);
+        for (int w = first + 1; w < last; w++)
+            bits[w] = ~bits[w];
+        int rem = end & 63;
+        bits[last] ^= rem == 0 ? ~0UL : (1UL << rem) - 1;
     }
 
     public static void Uniform(ReadOnlySpan<ulong> a, ReadOnlySpan<ulong> b, Span<ulong> child, int offset, int count, ref Rng rng)

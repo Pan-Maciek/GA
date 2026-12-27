@@ -167,83 +167,176 @@ internal static partial class Emitter
 
     private static void EmitDifferentialRecombine(CodeWriter w, string name, List<Placed> placed, List<PlacedNested> nested, bool isItemView = false)
     {
-        w.Block($$"""
+        bool dynamicUnits = placed.Any(p => p.IsVariable || p.IsRuntime)
+            || nested.Any(n => n.IsVariable || n.Nested.Struct is null);
 
-            /// <summary>Writes a Differential Evolution trial of <paramref name="target"/>, <paramref name="baseDonor"/>, <paramref name="diffA"/> and <paramref name="diffB"/> into <paramref name="trial"/>.</summary>
-            {{(isItemView ? "" : Never + "\n")}}public static void DifferentialRecombine({{name}} target, {{name}} baseDonor, {{name}} diffA, {{name}} diffB, {{name}} trial, float scaleFactor, float crossoverRate, bool currentToBase, ref global::GA.Rng rng)
-            """);
-        w.Open();
-
-        if (placed.Count > 0)
+        if (!isItemView)
         {
-            bool dynamicUnits = placed.Any(p => p.IsVariable || p.IsRuntime);
-            if (dynamicUnits)
+            // Helper returning this genome's live DE coordinate count so parent genomes can pick one genome-wide forced index.
+            w.Line();
+            w.Line(Never);
+            w.Line(AggressiveInlining);
+            if (!dynamicUnits)
             {
-                var terms = placed.Select(DifferentialUnitsExpr).ToList();
-                w.Line($"int __totalUnits = {string.Join(" + ", terms)};");
-                w.Line("int __forced = __totalUnits > 0 ? rng.NextInt(__totalUnits) : -1;");
-                if (placed.Count > 1) w.Line("int __cursor = 0;");
+                int fixedTotal = placed.Sum(DifferentialFixedUnits) + nested.Sum(DifferentialNestedFixedUnits);
+                w.Line($"internal static int __DifferentialUnits({name} target) => {fixedTotal};");
+            }
+            else if (nested.Any(n => n.Nested.Struct is null && n.Nested.IsSpan))
+            {
+                w.Line($"internal static int __DifferentialUnits({name} target)");
+                w.Open();
+                var terms = placed.Select(DifferentialUnitsExpr)
+                    .Concat(nested.Where(n => !(n.Nested.Struct is null && n.Nested.IsSpan)).Select(DifferentialNestedUnitsExpr)).ToList();
+                w.Line($"int __total = {(terms.Count == 0 ? "0" : string.Join(" + ", terms))};");
+                foreach (var n in nested.Where(n => n.Nested.Struct is null && n.Nested.IsSpan))
+                    w.Line($"for (int i = 0; i < {n.Nested.Length}; i++) __total += {n.Nested.ChildType}.__DifferentialUnits({n.View("target", "i")});");
+                w.Line("return __total;");
+                w.Close();
             }
             else
             {
-                int totalUnits = placed.Sum(DifferentialFixedUnits);
-                w.Line(totalUnits > 0 ? $"int __forced = rng.NextInt({totalUnits});" : "int __forced = -1;");
+                var terms = placed.Select(DifferentialUnitsExpr).Concat(nested.Select(DifferentialNestedUnitsExpr)).ToList();
+                w.Line($"internal static int __DifferentialUnits({name} target) => {(terms.Count == 0 ? "0" : string.Join(" + ", terms))};");
             }
 
-            int fixedCursor = 0;
-            for (int idx = 0; idx < placed.Count; idx++)
+            w.Block($$"""
+
+                /// <summary>Writes a Differential Evolution trial of <paramref name="target"/>, <paramref name="baseDonor"/>, <paramref name="diffA"/> and <paramref name="diffB"/> into <paramref name="trial"/>.</summary>
+                {{Never}}
+                public static void DifferentialRecombine({{name}} target, {{name}} baseDonor, {{name}} diffA, {{name}} diffB, {{name}} trial, float scaleFactor, float crossoverRate, bool currentToBase, ref global::GA.Rng rng)
+                """);
+            w.Open();
+            w.Line("var __rng = rng;");
+            w.Line("int __totalUnits = __DifferentialUnits(target);");
+            w.Line("int __forced = __totalUnits > 0 ? __rng.NextInt(__totalUnits) : -1;");
+            w.Line("ulong __cr = global::GA.Rng.ChanceThreshold(crossoverRate);");
+            w.Line("DifferentialRecombine(target, baseDonor, diffA, diffB, trial, scaleFactor, crossoverRate, __cr, currentToBase, __forced, ref __rng);");
+            w.Line("rng = __rng;");
+            w.Close();
+        }
+
+        w.Line();
+        if (!isItemView) w.Line(Never);
+        w.Line($"{(isItemView ? "public" : "internal")} static void DifferentialRecombine({name} target, {name} baseDonor, {name} diffA, {name} diffB, {name} trial, float scaleFactor, float crossoverRate, ulong __cr, bool currentToBase, int __forced, ref global::GA.Rng rng)");
+        w.Open();
+
+        int totalSteps = placed.Count + nested.Count;
+        if (totalSteps > 1 && dynamicUnits)
+            w.Line("int __cursor = 0;");
+
+        int fixedCursor = 0;
+        int stepIdx = 0;
+        for (int idx = 0; idx < placed.Count; idx++, stepIdx++)
+        {
+            var p = placed[idx];
+            bool isLast = stepIdx == totalSteps - 1;
+            string forcedOffset = dynamicUnits
+                ? (stepIdx == 0 ? "__forced" : "__forced - __cursor")
+                : (fixedCursor == 0 ? "__forced" : $"__forced - {fixedCursor}");
+            string forcedEq = dynamicUnits
+                ? (stepIdx == 0 ? "__forced == 0" : "__forced == __cursor")
+                : $"__forced == {fixedCursor}";
+
+            EmitDifferentialGene(w, p, forcedOffset, forcedEq);
+
+            if (!isLast)
             {
-                var p = placed[idx];
-                bool isLast = idx == placed.Count - 1;
-                string forcedOffset = dynamicUnits
-                    ? (idx == 0 ? "__forced" : "__forced - __cursor")
-                    : (fixedCursor == 0 ? "__forced" : $"__forced - {fixedCursor}");
-                string forcedEq = dynamicUnits
-                    ? (idx == 0 ? "__forced == 0" : "__forced == __cursor")
-                    : $"__forced == {fixedCursor}";
-
-                EmitDifferentialGene(w, p, forcedOffset, forcedEq);
-
-                if (!isLast)
-                {
-                    if (dynamicUnits)
-                        w.Line($"__cursor += {DifferentialUnitsExpr(p)};");
-                    else
-                        fixedCursor += DifferentialFixedUnits(p);
-                }
+                if (dynamicUnits)
+                    w.Line($"__cursor += {DifferentialUnitsExpr(p)};");
+                else
+                    fixedCursor += DifferentialFixedUnits(p);
             }
         }
 
-        foreach (var n in nested)
+        for (int ni = 0; ni < nested.Count; ni++, stepIdx++)
         {
+            var n = nested[ni];
+            bool isLast = stepIdx == totalSteps - 1;
+            string baseForced = dynamicUnits
+                ? (stepIdx == 0 ? "__forced" : "__forced - __cursor")
+                : (fixedCursor == 0 ? "__forced" : $"__forced - {fixedCursor}");
+
             if (n.Nested is { Variable: { } v, Struct: { } item })
             {
+                int perItem = item.Fields.Sum(DifferentialFixedUnitsOfGene);
                 string tLen = n.LengthOf("target"), bLen = n.LengthOf("baseDonor"), aLen = n.LengthOf("diffA"), cLen = n.LengthOf("diffB"), uLen = n.LengthOf("trial");
                 w.Line($"if ({tLen} == {bLen} && {tLen} == {aLen} && {tLen} == {cLen})");
                 w.Open();
                 w.Line($"int __len = {tLen};");
                 w.Line($"{uLen} = __len;");
                 w.Line($"{NestedCapacity(n, "trial")}.Slice(__len).Clear();");
-                w.Line($"for (int i = 0; i < __len; i++) {n.Nested.ChildType}.DifferentialRecombine({n.View("target", "i")}, {n.View("baseDonor", "i")}, {n.View("diffA", "i")}, {n.View("diffB", "i")}, {n.View("trial", "i")}, scaleFactor, crossoverRate, currentToBase, ref rng);");
+                string itemForced = perItem == 1 ? $"({baseForced}) - i" : $"({baseForced}) - i * {perItem}";
+                w.Line($"for (int i = 0; i < __len; i++) {n.Nested.ChildType}.DifferentialRecombine({n.View("target", "i")}, {n.View("baseDonor", "i")}, {n.View("diffA", "i")}, {n.View("diffB", "i")}, {n.View("trial", "i")}, scaleFactor, crossoverRate, __cr, currentToBase, {itemForced}, ref rng);");
                 w.Close();
                 w.Line("else");
                 w.Open();
                 w.Line($"{uLen} = global::GA.VariableLengthOperators.CutAndSplice<{item.Type}>({ItemsOf(n, item, "target")}, {ItemsOf(n, item, "baseDonor")}, {NestedCapacity(n, "trial")}, {v.Min}, ref rng);");
                 w.Close();
-                continue;
             }
-            EmitNestedCall(w, n, i => $"{n.Nested.ChildType}.DifferentialRecombine({n.View("target", i)}, {n.View("baseDonor", i)}, {n.View("diffA", i)}, {n.View("diffB", i)}, {n.View("trial", i)}, scaleFactor, crossoverRate, currentToBase, ref rng);");
+            else if (n.Nested.Struct is { } fixedItem)
+            {
+                int perItem = fixedItem.Fields.Sum(DifferentialFixedUnitsOfGene);
+                if (n.Nested.IsSpan)
+                {
+                    string itemForced = perItem == 1 ? $"({baseForced}) - i" : $"({baseForced}) - i * {perItem}";
+                    w.Line($"for (int i = 0; i < {n.Nested.Length}; i++) {n.Nested.ChildType}.DifferentialRecombine({n.View("target", "i")}, {n.View("baseDonor", "i")}, {n.View("diffA", "i")}, {n.View("diffB", "i")}, {n.View("trial", "i")}, scaleFactor, crossoverRate, __cr, currentToBase, {itemForced}, ref rng);");
+                }
+                else
+                {
+                    w.Line($"{n.Nested.ChildType}.DifferentialRecombine({n.View("target")}, {n.View("baseDonor")}, {n.View("diffA")}, {n.View("diffB")}, {n.View("trial")}, scaleFactor, crossoverRate, __cr, currentToBase, {baseForced}, ref rng);");
+                }
+            }
+            else if (n.Nested.IsSpan)
+            {
+                w.Line($"for (int i = 0; i < {n.Nested.Length}; i++)");
+                w.Open();
+                w.Line($"var __t = {n.View("target", "i")};");
+                w.Line($"{n.Nested.ChildType}.DifferentialRecombine(__t, {n.View("baseDonor", "i")}, {n.View("diffA", "i")}, {n.View("diffB", "i")}, {n.View("trial", "i")}, scaleFactor, crossoverRate, __cr, currentToBase, {(dynamicUnits ? "__forced - __cursor" : baseForced)}, ref rng);");
+                if (dynamicUnits) w.Line($"__cursor += {n.Nested.ChildType}.__DifferentialUnits(__t);");
+                w.Close();
+                continue; // __cursor already advanced per child
+            }
+            else
+            {
+                w.Line($"{n.Nested.ChildType}.DifferentialRecombine({n.View("target")}, {n.View("baseDonor")}, {n.View("diffA")}, {n.View("diffB")}, {n.View("trial")}, scaleFactor, crossoverRate, __cr, currentToBase, {baseForced}, ref rng);");
+            }
+
+            if (!isLast)
+            {
+                if (dynamicUnits)
+                    w.Line($"__cursor += {DifferentialNestedUnitsExpr(n)};");
+                else
+                    fixedCursor += DifferentialNestedFixedUnits(n);
+            }
         }
 
         w.Close();
     }
 
-    private static int DifferentialFixedUnits(Placed p) => p.Gene.Kind switch
+    private static int DifferentialFixedUnitsOfGene(GeneModel g) => g.Kind switch
     {
         GeneKind.Enum or GeneKind.Permutation => 1,
-        GeneKind.EnumSpan => p.Gene.Length,
-        _ => p.Gene.Count,
+        GeneKind.EnumSpan => g.Length,
+        _ => g.Count,
     };
+
+    private static int DifferentialFixedUnits(Placed p) => DifferentialFixedUnitsOfGene(p.Gene);
+
+    private static int DifferentialNestedFixedUnits(PlacedNested n) =>
+        n.Nested.Struct is { } item ? n.Nested.Length * item.Fields.Sum(DifferentialFixedUnitsOfGene) : 0;
+
+    private static string DifferentialNestedUnitsExpr(PlacedNested n)
+    {
+        if (n.Nested.Struct is { } item)
+        {
+            int perItem = item.Fields.Sum(DifferentialFixedUnitsOfGene);
+            if (n.IsVariable) return perItem == 1 ? n.LengthOf("target") : $"({n.LengthOf("target")} * {perItem})";
+            return (n.Nested.Length * perItem).ToString(CultureInfo.InvariantCulture);
+        }
+        if (n.Nested.IsSpan)
+            return $"({n.Nested.Length} * {n.Nested.ChildType}.__DifferentialUnits({n.View("target", "0")}))";
+        return $"{n.Nested.ChildType}.__DifferentialUnits({n.View("target")})";
+    }
 
     private static string DifferentialUnitsExpr(Placed p)
     {
@@ -289,7 +382,7 @@ internal static partial class Emitter
             case GeneKind.Integer:
                 if (g.Shape != GeneShape.Span && g.Count == 1 && !p.IsRuntime)
                 {
-                    w.Line($"trial.__Ref<{t}>({p.Offset}) = global::GA.{Family(g)}.DifferentialTrialSingle<{t}>(target.__Ref<{t}>({p.Offset}), baseDonor.__Ref<{t}>({p.Offset}), diffA.__Ref<{t}>({p.Offset}), diffB.__Ref<{t}>({p.Offset}), {Bounds(g)}, scaleFactor, crossoverRate, currentToBase, {forcedEq}, ref rng);");
+                    w.Line($"trial.__Ref<{t}>({p.Offset}) = global::GA.{Family(g)}.DifferentialTrialSingle<{t}>(target.__Ref<{t}>({p.Offset}), baseDonor.__Ref<{t}>({p.Offset}), diffA.__Ref<{t}>({p.Offset}), diffB.__Ref<{t}>({p.Offset}), {Bounds(g)}, scaleFactor, __cr, currentToBase, {forcedEq}, ref rng);");
                 }
                 else
                 {
@@ -303,7 +396,7 @@ internal static partial class Emitter
                 break;
 
             case GeneKind.Enum:
-                w.Line($"global::GA.EnumOperators.BinomialBits(target.__bits, baseDonor.__bits, trial.__bits, {p.Offset}, {g.Count}, crossoverRate, {forcedEq}, ref rng);");
+                w.Line($"global::GA.EnumOperators.BinomialBits(target.__bits, baseDonor.__bits, trial.__bits, {p.Offset}, {g.Count}, __cr, {forcedEq}, ref rng);");
                 break;
 
             case GeneKind.EnumSpan:
@@ -321,7 +414,7 @@ internal static partial class Emitter
                     OpKind.EdgeX => "EdgeRecombinationCrossover",
                     _ => "OrderCrossover",
                 };
-                w.Line($"if ({forcedEq} || rng.Chance(global::GA.Rng.ChanceThreshold(crossoverRate))) global::GA.PermutationOperators.{method}({p.ScalarsOf("target")}, {p.ScalarsOf("baseDonor")}, {p.ScalarsOf("trial")}, ref rng);");
+                w.Line($"if ({forcedEq} || rng.Chance(__cr)) global::GA.PermutationOperators.{method}({p.ScalarsOf("target")}, {p.ScalarsOf("baseDonor")}, {p.ScalarsOf("trial")}, ref rng);");
                 w.Line($"else {p.ScalarsOf("target")}.CopyTo({p.ScalarsOf("trial")});");
                 break;
             }
@@ -379,16 +472,60 @@ internal static partial class Emitter
     private static string SharedSkipCall(List<Placed> genes, string skip)
     {
         int total = genes.Sum(p => UnitsOf(p.Gene));
-        var call = new StringBuilder($"for (int u = {skip}.Next(ref rng); u < {total}; u += 1 + {skip}.Next(ref rng)) {{ ");
-        int start = 0;
-        for (int i = 0; i < genes.Count; i++)
+        var call = new StringBuilder($"{{ int u = {skip}.Next(ref rng); if (u < {total}) {{ var __rng = rng; do {{ ");
+        AppendUnitDispatch(call, genes, "__rng");
+        return call.Append($" u += 1 + {skip}.Next(ref __rng); }} while (u < {total}); rng = __rng; }} }}").ToString();
+    }
+
+    /// <summary>Dispatches unit index <c>u</c> to the owning gene in O(1) (switch) or O(log K) (balanced tree).</summary>
+    private static void AppendUnitDispatch(StringBuilder sb, List<Placed> genes, string rngVar)
+    {
+        int n = genes.Count;
+        if (n == 1)
         {
-            int count = UnitsOf(genes[i].Gene);
-            string unit = UnitCall(genes[i], start);
-            call.Append(i == genes.Count - 1 ? unit : $"if (u < {start + count}) {{ {unit} continue; }} ");
-            start += count;
+            sb.Append(UnitCall(genes[0], 0, rngVar));
+            return;
         }
-        return call.Append(" }").ToString();
+        var starts = new int[n];
+        int acc = 0;
+        for (int i = 0; i < n; i++)
+        {
+            starts[i] = acc;
+            acc += UnitsOf(genes[i].Gene);
+        }
+        if (n >= 4 && acc == n)
+        {
+            sb.Append("switch (u) { ");
+            for (int i = 0; i < n; i++)
+                sb.Append($"case {i}: {UnitCall(genes[i], i, rngVar)} break; ");
+            sb.Append('}');
+            return;
+        }
+        if (n >= 4)
+        {
+            AppendBinaryTree(sb, genes, starts, 0, n, rngVar);
+            return;
+        }
+        for (int i = 0; i < n; i++)
+        {
+            string unit = UnitCall(genes[i], starts[i], rngVar);
+            sb.Append(i == n - 1 ? unit : $"if (u < {starts[i + 1]}) {{ {unit} }} else ");
+        }
+    }
+
+    private static void AppendBinaryTree(StringBuilder sb, List<Placed> genes, int[] starts, int lo, int hi, string rngVar)
+    {
+        if (hi - lo == 1)
+        {
+            sb.Append(UnitCall(genes[lo], starts[lo], rngVar));
+            return;
+        }
+        int mid = (lo + hi) >> 1;
+        sb.Append($"if (u < {starts[mid]}) {{ ");
+        AppendBinaryTree(sb, genes, starts, lo, mid, rngVar);
+        sb.Append(" } else { ");
+        AppendBinaryTree(sb, genes, starts, mid, hi, rngVar);
+        sb.Append(" }");
     }
 
     /// <summary>The mutable units of a gene that is mutated unit by unit: one per enum gene, else one per scalar, bit or item.</summary>
@@ -434,27 +571,28 @@ internal static partial class Emitter
         w.Line($"for (int i = 0; i < length; i++) Mutate(Create(ref {Unsafe}.Add(ref data, i * {itemSize})), rate, ref rng);");
         w.Line("return;");
         w.Close();
-        w.Line("for (int idx = skip.Next(ref rng); idx < total; idx += 1 + skip.Next(ref rng))");
+        w.Line("int idx = skip.Next(ref rng);");
+        w.Line("if (idx < total)");
         w.Open();
-        w.Line($"var genome = Create(ref {Unsafe}.Add(ref data, (idx / {unitsPerItem}) * {itemSize}));");
-        if (needsUnitIndex) w.Line($"int u = idx % {unitsPerItem};");
-        int start = 0;
-        for (int i = 0; i < fields.Count; i++)
+        w.Line("var __rng = rng;");
+        w.Line("do");
+        w.Open();
+        if (needsUnitIndex)
         {
-            var f = fields[i];
-            int count = UnitsOf(f.Gene);
-            bool isLast = i == fields.Count - 1;
-            string call = UnitCall(f, start);
-            if (isLast)
-            {
-                w.Line(call);
-            }
-            else
-            {
-                w.Line($"if (u < {start + count}) {{ {call} continue; }}");
-            }
-            start += count;
+            w.Line($"int __item = global::System.Math.DivRem(idx, {unitsPerItem}, out int u);");
+            w.Line($"var genome = Create(ref {Unsafe}.Add(ref data, __item * {itemSize}));");
         }
+        else
+        {
+            w.Line($"var genome = Create(ref {Unsafe}.Add(ref data, idx * {itemSize}));");
+        }
+        var dispatch = new StringBuilder();
+        AppendUnitDispatch(dispatch, fields, "__rng");
+        w.Line(dispatch.ToString());
+        w.Line("idx += 1 + skip.Next(ref __rng);");
+        w.Close();
+        w.Line("while (idx < total);");
+        w.Line("rng = __rng;");
         w.Close();
         w.Close();
     }
@@ -463,28 +601,37 @@ internal static partial class Emitter
     /// Mutates unit <c>u</c> of a record (counted from <paramref name="unitStart"/>, the gene's first unit) for sure, with the
     /// operator's single-element body: no rate check and no draw for it.
     /// </summary>
-    private static string UnitCall(Placed f, int unitStart)
+    private static string UnitCall(Placed f, int unitStart, string rngVar = "rng")
     {
         var g = f.Gene;
-        string idx = UnitsOf(g) == 1 ? "0" : (unitStart == 0 ? "u" : $"u - {unitStart}");
+        int units = UnitsOf(g);
+        string idx = units == 1 ? "0" : (unitStart == 0 ? "u" : $"u - {unitStart}");
         if (g.Kind == GeneKind.Enum)
-            return $"global::GA.EnumOperators.ResetSingle(genome.__bits, {f.Offset}, {g.Count}, {g.EnumMembers.Length}, ref rng);";
+            return $"global::GA.EnumOperators.ResetSingle(genome.__bits, {f.Offset}, {g.Count}, {g.EnumMembers.Length}, ref {rngVar});";
         if (g.Kind is GeneKind.Binary or GeneKind.Bool)
             return g.Count == 1
                 ? $"genome.__bits[{f.Offset >> 6}] ^= 1UL << {f.Offset & 63};"
                 : $"{{ int bit = {f.Offset} + {idx}; genome.__bits[bit >> 6] ^= 1UL << (bit & 63); }}";
         if (g.Kind == GeneKind.EnumSpan)
-            return $"global::GA.EnumOperators.ResetSingle<{g.ElementType}>(ref {f.ItemsOf("genome")}[{idx}], {MembersField(f)}, ref rng);";
-        return SingleMutationCall(g, f.Scalar, $"ref {f.ScalarsOf("genome")}[{idx}]");
+        {
+            string itemRef = units == 1
+                ? $"ref genome.__Ref<{g.ElementType}>({f.Offset})"
+                : $"ref {Unsafe}.Add(ref genome.__Ref<{g.ElementType}>({f.Offset}), {idx})";
+            return $"global::GA.EnumOperators.ResetSingle<{g.ElementType}>({itemRef}, {MembersField(f)}, ref {rngVar});";
+        }
+        string scalarRef = units == 1
+            ? $"ref genome.__Ref<{f.Scalar}>({f.Offset})"
+            : $"ref {Unsafe}.Add(ref genome.__Ref<{f.Scalar}>({f.Offset}), {idx})";
+        return SingleMutationCall(g, f.Scalar, scalarRef, rngVar);
     }
 
     /// <summary>The single-element body of a Gaussian, polynomial, creep or (otherwise) random-reset mutation.</summary>
-    private static string SingleMutationCall(GeneModel g, string t, string gene) => g.Mutation.Kind switch
+    private static string SingleMutationCall(GeneModel g, string t, string gene, string rngVar = "rng") => g.Mutation.Kind switch
     {
-        OpKind.Gaussian => $"global::GA.RealOperators.GaussianSingle<{t}>({gene}, {Bounds(g)}, {Literal(g.Mutation.Parameter, t)}, ref rng);",
-        OpKind.Polynomial => $"global::GA.RealOperators.PolynomialSingle<{t}>({gene}, {Bounds(g)}, {Literal(g.Mutation.Parameter, t)}, ref rng);",
-        OpKind.Creep => $"global::GA.IntegerOperators.CreepSingle<{t}>({gene}, {Bounds(g)}, {Long(g.Mutation.Parameter)}, ref rng);",
-        _ => $"global::GA.{Family(g)}.RandomResetSingle<{t}>({gene}, {Bounds(g)}, ref rng);",
+        OpKind.Gaussian => $"global::GA.RealOperators.GaussianSingle<{t}>({gene}, {Bounds(g)}, {Literal(g.Mutation.Parameter, t)}, ref {rngVar});",
+        OpKind.Polynomial => $"global::GA.RealOperators.PolynomialSingle<{t}>({gene}, {Bounds(g)}, {Literal(g.Mutation.Parameter, t)}, ref {rngVar});",
+        OpKind.Creep => $"global::GA.IntegerOperators.CreepSingle<{t}>({gene}, {Bounds(g)}, {Long(g.Mutation.Parameter)}, ref {rngVar});",
+        _ => $"global::GA.{Family(g)}.RandomResetSingle<{t}>({gene}, {Bounds(g)}, ref {rngVar});",
     };
 
     /// <summary>The operators class of a real or integer gene.</summary>
@@ -535,7 +682,7 @@ internal static partial class Emitter
     }
 
     private static string Accessor(string? modifiers, string keyword, string body) =>
-        $"{(string.IsNullOrEmpty(modifiers) ? "" : modifiers + " ")}{keyword} => {body};";
+        $"{(string.IsNullOrEmpty(modifiers) ? "" : modifiers + " ")}{keyword}{(body.StartsWith("{", StringComparison.Ordinal) ? " " + body : $" => {body};")}";
 
     private static string MembersField(Placed p) => "__Values_" + p.Gene.Name.Replace('.', '_');
 
@@ -558,7 +705,7 @@ internal static partial class Emitter
             GeneShape.Ref => ($"ref {g.ElementType}", $"ref {ItemExpression(p)}", null),
             GeneShape.RefReadOnly => ($"ref readonly {g.ElementType}", $"ref {ItemExpression(p)}", null),
             GeneShape.BitSet => (g.PropertyType, ValueExpression(p), null),
-            _ when g.Kind == GeneKind.Bool => ("bool", ValueExpression(p), $"global::GA.BitCodec.Write(this.__bits, {p.Offset}, 1, value ? 1UL : 0UL)"),
+            _ when g.Kind == GeneKind.Bool => ("bool", ValueExpression(p), $"{{ ref ulong __w = ref this.__Ref<ulong>({(p.Offset >> 6) * 8}); __w = (__w & ~{1UL << (p.Offset & 63)}UL) | (value ? {1UL << (p.Offset & 63)}UL : 0UL); }}"),
             _ when g.Kind == GeneKind.Enum => (g.ElementType, ValueExpression(p), EnumSetter(p)),
             _ when g.Kind == GeneKind.Binary => (g.ElementType, ValueExpression(p), g.IsInteger
                 ? $"global::GA.BitCodec.EncodeInteger<{g.ElementType}>({BitArgs(p)}, value)"
@@ -620,13 +767,16 @@ internal static partial class Emitter
         string t = p.Scalar;
         if (g.RandomMethod is not null)
             return $"foreach (ref {g.ElementType} item in {p.ItemsOf("genome")}) item = {g.RandomMethod}(ref rng);";
+        bool singleScalar = g.Shape != GeneShape.Span && g.Count == 1 && !p.IsRuntime;
         return g.Kind switch
         {
             GeneKind.Enum => $"global::GA.EnumOperators.Randomize(genome.__bits, {p.Offset}, {g.Count}, {g.EnumMembers.Length}, ref rng);",
             GeneKind.Binary or GeneKind.Bool => $"global::GA.BitOperators.Randomize(genome.__bits, {p.Offset}, {g.Count}, ref rng);",
             GeneKind.EnumSpan => $"global::GA.EnumOperators.Randomize<{g.ElementType}>({p.ItemsOf("genome")}, {MembersField(p)}, ref rng);",
             GeneKind.Permutation => $"global::GA.PermutationOperators.Randomize({p.ScalarsOf("genome")}, ref rng);",
+            GeneKind.Integer when singleScalar => $"genome.__Ref<{t}>({p.Offset}) = global::GA.IntegerOperators.RandomUniformSingle<{t}>({Bounds(p.Gene)}, ref rng);",
             GeneKind.Integer => $"global::GA.IntegerOperators.RandomUniform<{t}>({p.ScalarsOf("genome")}, {Bounds(p.Gene)}, ref rng);",
+            _ when singleScalar => $"genome.__Ref<{t}>({p.Offset}) = global::GA.RealOperators.RandomUniformSingle<{t}>({Bounds(p.Gene)}, ref rng);",
             _ => $"global::GA.RealOperators.RandomUniform<{t}>({p.ScalarsOf("genome")}, {Bounds(p.Gene)}, ref rng);",
         };
     }
@@ -1006,11 +1156,15 @@ internal static partial class Emitter
             string whole = $"{p.ItemsOf("a", items)}, {p.ItemsOf("b", items)}, {p.ItemsOf("child", items)}";
             return $"global::GA.CrossoverOperators.{op.Kind}<{g.ElementType}>({whole}, ref rng);";
         }
+        bool singleScalar = items is null && g.Shape != GeneShape.Span && g.Count == 1 && !p.IsRuntime;
         return op.Kind switch
         {
             OpKind.Uniform or OpKind.SinglePoint or OpKind.TwoPoint => $"global::GA.CrossoverOperators.{op.Kind}<{t}>({spans}, ref rng);",
+            OpKind.Arithmetic when singleScalar => $"child.__Ref<{t}>({p.Offset}) = global::GA.{Family(g)}.ArithmeticSingle<{t}>(a.__Ref<{t}>({p.Offset}), b.__Ref<{t}>({p.Offset}), ref rng);",
             OpKind.Arithmetic => $"global::GA.{Family(g)}.Arithmetic<{t}>({spans}, ref rng);",
+            OpKind.Blend when singleScalar => $"child.__Ref<{t}>({p.Offset}) = global::GA.RealOperators.BlendSingle<{t}>(a.__Ref<{t}>({p.Offset}), b.__Ref<{t}>({p.Offset}), {Bounds(p.Gene)}, {Literal(op.Parameter, t)}, ref rng);",
             OpKind.Blend => $"global::GA.RealOperators.Blend<{t}>({spans}, {Bounds(p.Gene)}, {Literal(op.Parameter, t)}, ref rng);",
+            OpKind.Sbx when singleScalar => $"child.__Ref<{t}>({p.Offset}) = global::GA.RealOperators.SbxSingle<{t}>(a.__Ref<{t}>({p.Offset}), b.__Ref<{t}>({p.Offset}), {Bounds(p.Gene)}, {Literal(op.Parameter, t)}, ref rng);",
             OpKind.Sbx => $"global::GA.RealOperators.Sbx<{t}>({spans}, {Bounds(p.Gene)}, {Literal(op.Parameter, t)}, ref rng);",
             OpKind.CustomCrossover => $"__Crossover<{op.CustomType}, {t}>({spans}, {Bounds(p.Gene)}, ref rng);",
             _ => $"// unsupported crossover {op.Kind}",

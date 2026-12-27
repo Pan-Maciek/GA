@@ -39,16 +39,9 @@ public static class DifferentialEvolution
 /// coordinate-aligned crossovers stall, and 1-to-1 greedy selection preserves diversity without premature collapse.
 /// Seeded runs are bit-identical sequentially and in parallel, and a steady-state serial generation allocates nothing.
 /// </remarks>
-public sealed class DifferentialEvolution<TGenome>
+public sealed class DifferentialEvolution<TGenome> : IEngineLoop
     where TGenome : IGenome<TGenome>, allows ref struct
 {
-    private const ulong RandomizeStream = ulong.MaxValue;
-    private const ulong InitializeStream = 1UL << 63;
-    private const ulong ArchiveStream = (1UL << 62) + 1;
-
-    private static ulong RepairStream(int generation) => ulong.MaxValue - 1 - (ulong)generation;
-    private static ulong InjectStream(int generation) => (1UL << 61) + (ulong)generation;
-
     private readonly IProblem<TGenome> _problem;
     private readonly GenomeShape? _shape;
     private readonly bool _minimize;
@@ -179,25 +172,32 @@ public sealed class DifferentialEvolution<TGenome>
             _trialViolations = [];
         }
 
-        _trialF = new float[popSize];
-        _trialCr = new float[popSize];
-        _memoryF = new double[Options.MemorySize];
-        _memoryCr = new double[Options.MemorySize];
-        Array.Fill(_memoryF, 0.5);
-        Array.Fill(_memoryCr, 0.5);
-        _successF = new double[popSize];
-        _successCr = new double[popSize];
-        _successDelta = new double[popSize];
-        _successKind = new byte[popSize];
+        if (_adaptiveF || _adaptiveCr)
+        {
+            _trialF = new float[popSize];
+            _trialCr = new float[popSize];
+            _memoryF = new double[Options.MemorySize];
+            _memoryCr = new double[Options.MemorySize];
+            Array.Fill(_memoryF, 0.5);
+            Array.Fill(_memoryCr, 0.5);
+            _successF = new double[popSize];
+            _successCr = new double[popSize];
+            _successDelta = new double[popSize];
+            _successKind = new byte[popSize];
+        }
+        else
+        {
+            _trialF = [];
+            _trialCr = [];
+            _memoryF = [];
+            _memoryCr = [];
+            _successF = [];
+            _successCr = [];
+            _successDelta = [];
+            _successKind = [];
+        }
         _ranking = new PopulationRanking(_constrained);
-        if (Options.Strategy == DeStrategy.CurrentToPBest1)
-            _ranked = new int[popSize];
-
-        int effectiveDegree = Options.Parallel
-            ? Math.Min(Options.MaxDegreeOfParallelism ?? Environment.ProcessorCount, Environment.ProcessorCount)
-            : 1;
-        if (effectiveDegree > 1)
-            _runner = new ParallelChunkRunner(effectiveDegree - 1);
+        _runner = EngineHelpers.CreateRunner(Options.Parallel, Options.MaxDegreeOfParallelism);
 
         _initRange = InitRange;
         _trialRange = TrialRange;
@@ -248,11 +248,7 @@ public sealed class DifferentialEvolution<TGenome>
     public event Action<DifferentialEvolution<TGenome>>? BestImproved;
 
     public Solution<TGenome> SnapshotBest()
-    {
-        var record = new byte[_bestStore.RecordSize];
-        _bestStore.RecordBytes(0).CopyTo(record);
-        return new Solution<TGenome>(record, _shape, BestFitness, _bestViolation);
-    }
+        => new(_bestStore.CopyRecordBytes(0), _shape, BestFitness, _bestViolation);
 
     /// <summary>Advances the population by one Differential Evolution generation.</summary>
     public void Step()
@@ -262,10 +258,8 @@ public sealed class DifferentialEvolution<TGenome>
         if (Options.Strategy == DeStrategy.CurrentToPBest1)
         {
             _ranking.Invalidate();
-            // Materialize the worst-to-best ranking on the caller thread before parallel trial generation.
-            var order = _ranking.Get(_scores, _violations);
-            if (_ranked.Length != order.Length) _ranked = new int[order.Length];
-            order.CopyTo(_ranked);
+            // Materialize the worst-to-best ranking on the caller thread before parallel trial generation (no copy).
+            _ranked = _ranking.GetOrderArray(_scores, _violations);
         }
 
         ForRange(0, PopulationSize, _trialRange, ref _ticksPerIndividual);
@@ -303,23 +297,25 @@ public sealed class DifferentialEvolution<TGenome>
         ArgumentOutOfRangeException.ThrowIfLessThan(count, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(count, PopulationSize);
 
+        long start = Stopwatch.GetTimestamp();
         Span<int> worst = count <= 64 ? stackalloc int[count] : new int[count];
-        SelectWorst(worst);
+        SelectionMath.SelectWorst(_scores, _violations, _constrained, worst);
 
-        int first = worst[0];
-        TGenome.Copy(genome, _current.ViewUnchecked<TGenome>(first));
-        _problem.Repair(_current, first, first + 1, _seed, InjectStream(Generation));
-        _problem.Evaluate(_current, _scores, _violations, first, first + 1);
-        double score = _scores[first];
-        double violation = _constrained ? _violations[first] : 0;
-        for (int k = 1; k < count; k++)
+        // Stage in _trial[0] first so Inject is aliasing-safe and exception-safe.
+        TGenome.Copy(genome, _trial.ViewUnchecked<TGenome>(0));
+        _problem.Repair(_trial, 0, 1, _seed, RngStreams.Inject(Generation));
+        _problem.Evaluate(_trial, _trialScores, _trialViolations, 0, 1);
+        double score = _trialScores[0];
+        double violation = _constrained ? _trialViolations[0] : 0;
+        for (int k = 0; k < count; k++)
         {
             int dst = worst[k];
-            _current.CopyToUnchecked<TGenome>(first, _current, dst);
+            _trial.CopyToUnchecked<TGenome>(0, _current, dst);
             _scores[dst] = score;
             if (_constrained) _violations[dst] = violation;
         }
         UpdateBest();
+        _elapsedTicks += Stopwatch.GetElapsedTime(start).Ticks;
     }
 
     /// <summary>Replaces individual <paramref name="index"/> with <paramref name="genome"/> (repaired and scored).</summary>
@@ -327,47 +323,29 @@ public sealed class DifferentialEvolution<TGenome>
     {
         if ((uint)index >= (uint)PopulationSize)
             throw new ArgumentOutOfRangeException(nameof(index), index, $"Must be in [0, {PopulationSize}).");
-        TGenome.Copy(genome, _current.ViewUnchecked<TGenome>(index));
-        _problem.Repair(_current, index, index + 1, _seed, InjectStream(Generation));
-        _problem.Evaluate(_current, _scores, _violations, index, index + 1);
+        long start = Stopwatch.GetTimestamp();
+        // Stage in _trial[0] first so Replace is aliasing-safe and exception-safe.
+        TGenome.Copy(genome, _trial.ViewUnchecked<TGenome>(0));
+        _problem.Repair(_trial, 0, 1, _seed, RngStreams.Inject(Generation));
+        _problem.Evaluate(_trial, _trialScores, _trialViolations, 0, 1);
+        _trial.CopyToUnchecked<TGenome>(0, _current, index);
+        _scores[index] = _trialScores[0];
+        if (_constrained) _violations[index] = _trialViolations[0];
         UpdateBest();
+        _elapsedTicks += Stopwatch.GetElapsedTime(start).Ticks;
     }
+
+    TimeSpan? IEngineLoop.MaxDuration => Options.MaxDuration;
+    long IEngineLoop.ElapsedTicks => _elapsedTicks;
 
     private StopReason RunCore(int generations, Func<DifferentialEvolution<TGenome>, bool>? stop, CancellationToken cancellationToken)
-    {
-        for (int i = 0; ; i++)
-        {
-            if (stop is not null && stop(this)) return StopReason.Condition;
-            if (cancellationToken.IsCancellationRequested) return StopReason.Canceled;
-            if (OutOfTime()) return StopReason.MaxDuration;
-            if (i >= generations) return StopReason.MaxGenerations;
-            Step();
-        }
-    }
-
-    private bool OutOfTime() => Options.MaxDuration is TimeSpan max && _elapsedTicks >= max.Ticks;
+        => EngineHelpers.Run(this, generations, stop, cancellationToken);
 
     private void ForRange(int start, int end, Action<int, int> body, ref double ticksPerIndividual)
-    {
-        int count = end - start;
-        if (count <= 0) return;
-        if (_runner is null)
-        {
-            body(start, end);
-            return;
-        }
-        int chunkSize = GeneticAlgorithm<TGenome>.ChunkSize(count, _runner.Degree, ticksPerIndividual);
-        long busy = _runner.Run(start, end, chunkSize, body);
-        ticksPerIndividual = Math.Max((double)busy / count, double.Epsilon);
-    }
+        => EngineHelpers.ForRange(_runner, start, end, body, ref ticksPerIndividual);
 
     private void InitRange(int start, int end)
-    {
-        _problem.Randomize(_current, start, end, _seed, RandomizeStream);
-        _problem.Initialize(_current, start, end, _seed, InitializeStream);
-        _problem.Repair(_current, start, end, _seed, RepairStream(0));
-        _problem.Evaluate(_current, _scores, _violations, start, end);
-    }
+        => EngineHelpers.InitRange(_problem, _current, _scores, _violations, start, end, _seed);
 
     private void TrialRange(int start, int end)
     {
@@ -389,72 +367,31 @@ public sealed class DifferentialEvolution<TGenome>
         PopulationStorage? archive = _archive;
         ulong streamKey = Rng.StreamKey(_seed, (ulong)Generation);
 
+        // Select donor indices and SHADE parameters one individual ahead so random parent records are prefetched.
+        var nextRng = Rng.FromStreamKey(streamKey, (ulong)start);
+        PrepareTrial(start, n, totalPool, memLen, strategy, adaptiveF, adaptiveCr, fixedF, fixedCr, fixedPCount, maxAdaptiveP, bestIndex, ranked,
+            ref nextRng, out float nextF, out float nextCr, out int nextBase, out int nextR1, out int nextR2);
+
         for (int i = start; i < end; i++)
         {
-            var rng = Rng.FromStreamKey(streamKey, (ulong)i);
+            var rng = nextRng;
+            float f = nextF, cr = nextCr;
+            int baseIdx = nextBase, r1 = nextR1, r2 = nextR2;
+            if (i + 1 < end)
+            {
+                nextRng = Rng.FromStreamKey(streamKey, (ulong)(i + 1));
+                PrepareTrial(i + 1, n, totalPool, memLen, strategy, adaptiveF, adaptiveCr, fixedF, fixedCr, fixedPCount, maxAdaptiveP, bestIndex, ranked,
+                    ref nextRng, out nextF, out nextCr, out nextBase, out nextR1, out nextR2);
+                current.Prefetch<TGenome>(nextBase);
+                current.Prefetch<TGenome>(nextR1);
+                if (nextR2 < n) current.Prefetch<TGenome>(nextR2);
+                else archive!.Prefetch<TGenome>(nextR2 - n);
+            }
 
-            float f, cr;
             if (adaptiveF || adaptiveCr)
             {
-                int slot = rng.NextInt(memLen);
-                if (adaptiveF)
-                {
-                    double mF = _memoryF[slot];
-                    double drawn;
-                    int tries = 0;
-                    do
-                    {
-                        double u = ((rng.NextUInt64() >> 11) + 0.5) * (1.0 / (1UL << 53));
-                        drawn = mF + 0.1 * Math.Tan(Math.PI * (u - 0.5));
-                    } while (drawn <= 0.0 && ++tries < 32);
-                    if (!(drawn > 0.0)) drawn = Math.Clamp(mF, 0.05, 1.0);
-                    else if (drawn > 1.0) drawn = 1.0;
-                    f = (float)drawn;
-                }
-                else
-                {
-                    f = fixedF;
-                }
-
-                if (adaptiveCr)
-                {
-                    cr = (float)Math.Clamp(_memoryCr[slot] + 0.1 * rng.NextGaussian(), 0.0, 1.0);
-                }
-                else
-                {
-                    cr = fixedCr;
-                }
-            }
-            else
-            {
-                f = fixedF;
-                cr = fixedCr;
-            }
-
-            _trialF[i] = f;
-            _trialCr[i] = cr;
-
-            int baseIdx, r1, r2;
-            switch (strategy)
-            {
-                case DeStrategy.CurrentToPBest1:
-                {
-                    int pCount = fixedPCount > 0 ? fixedPCount : 2 + rng.NextInt(maxAdaptiveP - 1);
-                    baseIdx = ranked[n - 1 - rng.NextInt(pCount)];
-                    r1 = PickDistinct1(n, i, ref rng);
-                    r2 = PickDistinct2(totalPool, i, r1, ref rng);
-                    break;
-                }
-                case DeStrategy.Rand1:
-                    baseIdx = PickDistinct1(n, i, ref rng);
-                    r1 = PickDistinct2(n, i, baseIdx, ref rng);
-                    r2 = PickDistinct3(totalPool, i, baseIdx, r1, ref rng);
-                    break;
-                default: // Best1 or CurrentToBest1
-                    baseIdx = bestIndex;
-                    r1 = PickDistinct1(n, i, ref rng);
-                    r2 = PickDistinct2(totalPool, i, r1, ref rng);
-                    break;
+                _trialF[i] = f;
+                _trialCr[i] = cr;
             }
 
             TGenome diffB = r2 < n
@@ -470,8 +407,72 @@ public sealed class DifferentialEvolution<TGenome>
                 f, cr, currentToBase, ref rng);
         }
 
-        _problem.Repair(trial, start, end, _seed, RepairStream(Generation + 1));
+        _problem.Repair(trial, start, end, _seed, RngStreams.Repair(Generation + 1));
         _problem.Evaluate(trial, _trialScores, _trialViolations, start, end);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void PrepareTrial(
+        int i, int n, int totalPool, int memLen, DeStrategy strategy,
+        bool adaptiveF, bool adaptiveCr, float fixedF, float fixedCr,
+        int fixedPCount, int maxAdaptiveP, int bestIndex, int[] ranked,
+        ref Rng rng, out float f, out float cr, out int baseIdx, out int r1, out int r2)
+    {
+        Rng r = rng;
+        if (adaptiveF || adaptiveCr)
+        {
+            int slot = r.NextInt(memLen);
+            if (adaptiveF)
+            {
+                double mF = _memoryF[slot];
+                double drawn;
+                int tries = 0;
+                do
+                {
+                    double u = ((r.NextUInt64() >> 11) + 0.5) * (1.0 / (1UL << 53));
+                    drawn = mF + 0.1 * Math.Tan(Math.PI * (u - 0.5));
+                } while (drawn <= 0.0 && ++tries < 32);
+                if (!(drawn > 0.0)) drawn = Math.Clamp(mF, 0.05, 1.0);
+                else if (drawn > 1.0) drawn = 1.0;
+                f = (float)drawn;
+            }
+            else
+            {
+                f = fixedF;
+            }
+
+            cr = adaptiveCr
+                ? (float)Math.Clamp(_memoryCr[slot] + 0.1 * r.NextGaussian(), 0.0, 1.0)
+                : fixedCr;
+        }
+        else
+        {
+            f = fixedF;
+            cr = fixedCr;
+        }
+
+        switch (strategy)
+        {
+            case DeStrategy.CurrentToPBest1:
+            {
+                int pCount = fixedPCount > 0 ? fixedPCount : 2 + r.NextInt(maxAdaptiveP - 1);
+                baseIdx = ranked[n - 1 - r.NextInt(pCount)];
+                r1 = PickDistinct1(n, i, ref r);
+                r2 = PickDistinct2(totalPool, i, r1, ref r);
+                break;
+            }
+            case DeStrategy.Rand1:
+                baseIdx = PickDistinct1(n, i, ref r);
+                r1 = PickDistinct2(n, i, baseIdx, ref r);
+                r2 = PickDistinct3(totalPool, i, baseIdx, r1, ref r);
+                break;
+            default: // Best1 or CurrentToBest1
+                baseIdx = bestIndex;
+                r1 = PickDistinct1(n, i, ref r);
+                r2 = PickDistinct2(totalPool, i, r1, ref r);
+                break;
+        }
+        rng = r;
     }
 
     private void SelectAndAdapt()
@@ -484,7 +485,7 @@ public sealed class DifferentialEvolution<TGenome>
         double sumViolationDelta = 0.0;
         int feasibleSuccesses = 0;
         int violationSuccesses = 0;
-        var archiveRng = new Rng(_seed, ArchiveStream, (ulong)Generation);
+        var archiveRng = new Rng(_seed, RngStreams.Archive, (ulong)Generation);
 
         for (int i = 0; i < n; i++)
         {
@@ -492,10 +493,12 @@ public sealed class DifferentialEvolution<TGenome>
             double cv = constrained ? _violations[i] : 0.0;
             double tv = constrained ? _trialViolations[i] : 0.0;
 
-            bool accept = tv != cv ? tv < cv : ts >= cs;
+            bool accept = tv != cv
+                ? (tv < cv || (double.IsNaN(cv) && !double.IsNaN(tv)))
+                : (ts >= cs || (double.IsNaN(cs) && !double.IsNaN(ts)));
             if (!accept) continue;
 
-            bool strictlyBetter = tv != cv ? tv < cv : ts > cs;
+            bool strictlyBetter = SelectionMath.IsBetterPair(ts, tv, cs, cv);
             if (strictlyBetter)
             {
                 if (_archiveCapacity > 0)
@@ -571,20 +574,12 @@ public sealed class DifferentialEvolution<TGenome>
 
     private void UpdateBest()
     {
-        int best = 0;
-        double bestScore = _scores[0];
         if (!_constrained)
         {
-            for (int i = 1; i < _scores.Length; i++)
-            {
-                if (_scores[i] > bestScore)
-                {
-                    bestScore = _scores[i];
-                    best = i;
-                }
-            }
+            int best = SelectionMath.IndexOfMax(_scores);
+            double bestScore = _scores[best];
             _bestIndex = best;
-            if (!_hasBest || bestScore > _bestScore)
+            if (!_hasBest || SelectionMath.IsBetterScore(bestScore, _bestScore))
             {
                 _current.CopyToUnchecked<TGenome>(best, _bestStore, 0);
                 (_bestScore, _bestViolation, _hasBest, _bestGeneration) = (bestScore, 0.0, true, Generation);
@@ -592,57 +587,26 @@ public sealed class DifferentialEvolution<TGenome>
             return;
         }
 
+        int bestIdx = 0;
+        double bestS = _scores[0];
         double bestViolation = _violations[0];
         for (int i = 1; i < _scores.Length; i++)
         {
             double v = _violations[i], s = _scores[i];
-            if (v != bestViolation ? v < bestViolation : s > bestScore)
+            if (SelectionMath.IsBetterPair(s, v, bestS, bestViolation))
             {
-                best = i;
-                bestScore = s;
+                bestIdx = i;
+                bestS = s;
                 bestViolation = v;
             }
         }
-        _bestIndex = best;
-        if (!_hasBest || (bestViolation != _bestViolation ? bestViolation < _bestViolation : bestScore > _bestScore))
+        _bestIndex = bestIdx;
+        if (!_hasBest || SelectionMath.IsBetterPair(bestS, bestViolation, _bestScore, _bestViolation))
         {
-            _current.CopyToUnchecked<TGenome>(best, _bestStore, 0);
-            (_bestScore, _bestViolation, _hasBest, _bestGeneration) = (bestScore, bestViolation, true, Generation);
+            _current.CopyToUnchecked<TGenome>(bestIdx, _bestStore, 0);
+            (_bestScore, _bestViolation, _hasBest, _bestGeneration) = (bestS, bestViolation, true, Generation);
         }
     }
-
-    private void SelectWorst(Span<int> worst)
-    {
-        int count = worst.Length;
-        for (int k = 0; k < count; k++) worst[k] = k;
-        int bestInWorst = BestOf(worst);
-        for (int i = count; i < PopulationSize; i++)
-        {
-            if (!IsWorse(i, worst[bestInWorst])) continue;
-            worst[bestInWorst] = i;
-            bestInWorst = BestOf(worst);
-        }
-    }
-
-    private int BestOf(ReadOnlySpan<int> candidates)
-    {
-        int best = 0;
-        for (int k = 1; k < candidates.Length; k++)
-            if (IsBetter(candidates[k], candidates[best])) best = k;
-        return best;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool IsBetter(int a, int b)
-    {
-        if (!_constrained) return _scores[a] != _scores[b] ? _scores[a] > _scores[b] : a < b;
-        double va = _violations[a], vb = _violations[b];
-        if (va != vb) return va < vb;
-        return _scores[a] != _scores[b] ? _scores[a] > _scores[b] : a < b;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool IsWorse(int a, int b) => IsBetter(b, a);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int PickDistinct1(int bound, int ex0, ref Rng rng)

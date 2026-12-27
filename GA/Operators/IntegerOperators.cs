@@ -297,6 +297,52 @@ public static class IntegerOperators
         rng = r;
     }
 
+    /// <summary>Uniform random single integer in [min, max]. For generated code.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static T RandomUniformSingle<T>(T min, T max, ref Rng rng)
+        where T : unmanaged, IBinaryInteger<T>
+    {
+        if (Unsafe.SizeOf<T>() <= 8)
+        {
+            ulong lo64 = ToKey64(min), width64 = Width64(lo64, ToKey64(max));
+            return FromKey64<T>(lo64 + NextUInt64Range(ref rng, width64));
+        }
+        UInt128 lo = ToKey(min), width = Width(lo, ToKey(max));
+        return FromKey<T>(lo + NextUInt128(ref rng, width));
+    }
+
+    /// <summary>Single-scalar integer arithmetic crossover. For generated code.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static T ArithmeticSingle<T>(T a, T b, ref Rng rng)
+        where T : unmanaged, IBinaryInteger<T>
+    {
+        ulong u = rng.NextUInt64();
+        if (Unsafe.SizeOf<T>() <= 4)
+        {
+            ulong u32 = u >> 32;
+            long va = IsSigned<T>() ? long.CreateTruncating(a) : (long)ulong.CreateTruncating(a);
+            long vb = IsSigned<T>() ? long.CreateTruncating(b) : (long)ulong.CreateTruncating(b);
+            long d = va - vb, neg = d >> 63;
+            long off = (long)(((ulong)((d ^ neg) - neg) * u32 + (1UL << 31)) >> 32);
+            return T.CreateTruncating(vb + ((off ^ neg) - neg));
+        }
+        if (Unsafe.SizeOf<T>() == 8)
+        {
+            ulong ka = ToKey64(a), kb = ToKey64(b);
+            ulong neg = 0UL - (ka < kb ? 1UL : 0UL);
+            ulong dist = ((ka - kb) ^ neg) - neg;
+            ulong off = Math.BigMul(dist, u, out ulong frac) + (frac >> 63);
+            return FromKey64<T>(kb + ((off ^ neg) - neg));
+        }
+        UInt128 ka128 = ToKey(a), kb128 = ToKey(b);
+        UInt128 dist128 = ka128 >= kb128 ? ka128 - kb128 : kb128 - ka128;
+        ulong high = Math.BigMul((ulong)dist128, u, out ulong frac128);
+        UInt128 off128 = (UInt128)(ulong)(dist128 >> 64) * u + high + (frac128 >> 63);
+        return FromKey<T>(ka128 >= kb128 ? kb128 + off128 : kb128 - off128);
+    }
+
     /// <summary>Single-scalar discrete Differential Evolution trial. For generated code.</summary>
     [EditorBrowsable(EditorBrowsableState.Never)]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -304,8 +350,17 @@ public static class IntegerOperators
         T target, T baseDonor, T diffA, T diffB, T min, T max,
         float scaleFactor, float crossoverRate, bool currentToBase, bool force, ref Rng rng)
         where T : unmanaged, IBinaryInteger<T>
+        => DifferentialTrialSingle(target, baseDonor, diffA, diffB, min, max, scaleFactor, Rng.ChanceThreshold(crossoverRate), currentToBase, force, ref rng);
+
+    /// <summary>Single-scalar discrete Differential Evolution trial with precomputed crossover threshold. For generated code.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static T DifferentialTrialSingle<T>(
+        T target, T baseDonor, T diffA, T diffB, T min, T max,
+        float scaleFactor, ulong crThreshold, bool currentToBase, bool force, ref Rng rng)
+        where T : unmanaged, IBinaryInteger<T>
     {
-        if (!force && !rng.Chance(Rng.ChanceThreshold(crossoverRate)))
+        if (!force && !rng.Chance(crThreshold))
             return target;
         if (Unsafe.SizeOf<T>() <= 8)
         {
@@ -368,9 +423,10 @@ public static class IntegerOperators
     private static T FromKey64<T>(ulong key) where T : IBinaryInteger<T>
         => IsSigned<T>() ? T.CreateTruncating((long)(key ^ SignFlip64)) : T.CreateTruncating(key);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ulong Width64(ulong lo, ulong hi)
     {
-        if (hi < lo) throw new ArgumentOutOfRangeException("max", "max must not be less than min.");
+        if (hi < lo) ThrowInvalidRange();
         return hi - lo;
     }
 
@@ -387,11 +443,16 @@ public static class IntegerOperators
     private static T FromKey<T>(UInt128 key) where T : IBinaryInteger<T>
         => IsSigned<T>() ? T.CreateTruncating((Int128)(key ^ SignFlip)) : T.CreateTruncating(key);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static UInt128 Width(UInt128 lo, UInt128 hi)
     {
-        if (hi < lo) throw new ArgumentOutOfRangeException("max", "max must not be less than min.");
+        if (hi < lo) ThrowInvalidRange();
         return hi - lo;
     }
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowInvalidRange() => throw new ArgumentOutOfRangeException("max", "max must not be less than min.");
 
     /// <summary>Uniform in [0, width] (both inclusive).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

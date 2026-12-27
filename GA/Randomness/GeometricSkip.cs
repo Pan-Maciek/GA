@@ -37,6 +37,9 @@ public readonly struct GeometricSkip
     /// <summary>Per-element mutation probability this skip sampler was built for.</summary>
     public float Rate => _rate;
 
+    internal bool IsEvery => _mode == 1;
+    internal bool IsNever => _mode == 2;
+
     /// <summary>Returns <paramref name="cache"/> when it was already built for <paramref name="rate"/>; rebuilds and updates it otherwise.</summary>
     [EditorBrowsable(EditorBrowsableState.Never)]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

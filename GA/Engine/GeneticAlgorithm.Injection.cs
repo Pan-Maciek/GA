@@ -33,7 +33,7 @@ public partial class GeneticAlgorithm<TGenome>
         ArgumentOutOfRangeException.ThrowIfLessThan(count, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(count, PopulationSize);
         Span<int> worst = count <= 64 ? stackalloc int[count] : new int[count];
-        SelectWorst(worst);
+        SelectionMath.SelectWorst(_scores, _violations, _constrained, worst);
         ReplaceAll(worst, genome);
     }
 
@@ -43,7 +43,7 @@ public partial class GeneticAlgorithm<TGenome>
         // Between steps nothing in _next is needed, so the copy is prepared there: the genome may be a view of any individual.
         int scratch = indices[0];
         TGenome.Copy(genome, _next.View<TGenome>(scratch));
-        _problem.Repair(_next, scratch, scratch + 1, _seed, InjectStream(Generation));
+        _problem.Repair(_next, scratch, scratch + 1, _seed, RngStreams.Inject(Generation));
         EvaluateNext(scratch, scratch + 1);
         foreach (int index in indices)
         {
@@ -53,33 +53,6 @@ public partial class GeneticAlgorithm<TGenome>
         }
         UpdateBest();
         _elapsedTicks += Stopwatch.GetElapsedTime(start).Ticks;
-    }
-
-    /// <summary>Fills <paramref name="worst"/> with the indices of the worst individuals, worst first. Of equal ones the last are taken, so <see cref="BestIndex"/> comes last.</summary>
-    private void SelectWorst(Span<int> worst)
-    {
-        int filled = 0;
-        var scores = _scores;
-        if (!_constrained)
-        {
-            for (int i = scores.Length - 1; i >= 0; i--)
-            {
-                double s = scores[i];
-                if (filled == worst.Length && !(scores[worst[^1]] > s)) continue;
-                int pos = filled < worst.Length ? filled++ : filled - 1;
-                for (; pos > 0 && scores[worst[pos - 1]] > s; pos--) worst[pos] = worst[pos - 1];
-                worst[pos] = i;
-            }
-            return;
-        }
-        var violations = _violations;
-        for (int i = scores.Length - 1; i >= 0; i--)
-        {
-            if (filled == worst.Length && !SelectionMath.Better(scores, violations, worst[^1], i)) continue;
-            int pos = filled < worst.Length ? filled++ : filled - 1;
-            for (; pos > 0 && SelectionMath.Better(scores, violations, worst[pos - 1], i); pos--) worst[pos] = worst[pos - 1];
-            worst[pos] = i;
-        }
     }
 
     /// <summary>Copies the top <paramref name="count"/> individuals and their canonical scores/violations into <paramref name="destination"/>. Allocates nothing up to 64.</summary>
@@ -94,12 +67,12 @@ public partial class GeneticAlgorithm<TGenome>
         }
 
         Span<int> top = count <= 64 ? stackalloc int[count] : new int[count];
-        SelectTop(top);
+        SelectionMath.SelectTop(_scores, _violations, _constrained, top);
         int written = 0;
         // With EliteCount == 0, Best may be strictly better than every individual in the current generation.
         int bestCurrent = top[0];
         double currentViolation = _constrained ? _violations[bestCurrent] : 0;
-        if (_hasBest && (_bestViolation != currentViolation ? _bestViolation < currentViolation : _bestScore > _scores[bestCurrent]))
+        if (_hasBest && SelectionMath.IsBetterPair(_bestScore, _bestViolation, _scores[bestCurrent], currentViolation))
         {
             _bestStore.CopyTo<TGenome>(0, destination, destinationOffset);
             scores[destinationOffset] = _bestScore;
@@ -122,7 +95,7 @@ public partial class GeneticAlgorithm<TGenome>
         int count = sourceSlots.Length;
         if (count == 0) return;
         Span<int> worst = count <= 64 ? stackalloc int[count] : new int[count];
-        SelectWorst(worst);
+        SelectionMath.SelectWorst(_scores, _violations, _constrained, worst);
         for (int k = 0; k < count; k++)
         {
             int dst = worst[k];
@@ -132,32 +105,5 @@ public partial class GeneticAlgorithm<TGenome>
             if (_constrained) _violations[dst] = violations[src];
         }
         UpdateBest();
-    }
-
-    /// <summary>Fills <paramref name="top"/> with the indices of the best individuals, best first.</summary>
-    private void SelectTop(Span<int> top)
-    {
-        int filled = 0;
-        var scores = _scores;
-        if (!_constrained)
-        {
-            for (int i = 0; i < scores.Length; i++)
-            {
-                double s = scores[i];
-                if (filled == top.Length && !(s > scores[top[^1]])) continue;
-                int pos = filled < top.Length ? filled++ : filled - 1;
-                for (; pos > 0 && s > scores[top[pos - 1]]; pos--) top[pos] = top[pos - 1];
-                top[pos] = i;
-            }
-            return;
-        }
-        var violations = _violations;
-        for (int i = 0; i < scores.Length; i++)
-        {
-            if (filled == top.Length && !SelectionMath.Better(scores, violations, i, top[^1])) continue;
-            int pos = filled < top.Length ? filled++ : filled - 1;
-            for (; pos > 0 && SelectionMath.Better(scores, violations, i, top[pos - 1]); pos--) top[pos] = top[pos - 1];
-            top[pos] = i;
-        }
     }
 }
