@@ -9,7 +9,7 @@ namespace GA;
 /// The engine is generic only over the genome (a value type, so the JIT specialises everything
 /// that touches genes). The problem is called through <see cref="IProblem{TGenome}"/> once per chunk.
 /// </remarks>
-public partial class GeneticAlgorithm<TGenome> : IEngineLoop
+public partial class GeneticAlgorithm<TGenome> : IEvolutionEngine, IEngineLoop
     where TGenome : IGenome<TGenome>, allows ref struct
 {
 
@@ -33,6 +33,7 @@ public partial class GeneticAlgorithm<TGenome> : IEngineLoop
     private PopulationStorage _next;
     private double[] _scores;
     private double[] _nextScores;
+    private double[]? _statsScratch;
     private double[] _violations;      // total constraint violation, 0 = feasible (all zero when unconstrained)
     private double[] _nextViolations;
     private readonly int[] _parentA, _parentB; // of each child being bred; empty unless unchanged children are skipped
@@ -167,6 +168,21 @@ public partial class GeneticAlgorithm<TGenome> : IEngineLoop
     /// when <see cref="GaOptions.EliteCount"/> is 0.
     /// </summary>
     public int BestIndex => _bestIndex;
+
+    /// <summary>Index in the current population of this generation's worst individual (by feasibility first, then score).</summary>
+    public int WorstIndex => PopulationStatsCalculator.FindWorstIndex(_scores, _violations, _constrained);
+
+    /// <summary>Returns true when individual <paramref name="a"/> strictly beats <paramref name="b"/> under the problem's goal and constraints.</summary>
+    public bool IsBetter(int a, int b)
+    {
+        double sa = _scores[a], sb = _scores[b];
+        if (!_constrained) return SelectionMath.IsBetterScore(sa, sb);
+        return SelectionMath.IsBetterPair(sa, _violations[a], sb, _violations[b]);
+    }
+
+    /// <summary>Summary fitness and feasibility statistics of the current generation.</summary>
+    public PopulationStats GetStats()
+        => PopulationStatsCalculator.Compute(_scores, _violations, _minimize, _constrained, ref _statsScratch);
 
     /// <summary>The mutation rate the current generation was bred with (before the first <see cref="Step"/>: the one it will use).</summary>
     public float MutationRate => _mutationRate;

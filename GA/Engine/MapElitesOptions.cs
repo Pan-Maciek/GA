@@ -1,5 +1,25 @@
 namespace GA;
 
+/// <summary>How <see cref="MapElites{TGenome}"/> chooses parent elites from the archive when breeding each batch.</summary>
+public enum MapElitesSelection
+{
+    /// <summary>Uniformly samples across all occupied archive cells (classic MAP-Elites).</summary>
+    Uniform,
+
+    /// <summary>
+    /// On constrained problems, draws parents from feasible archive cells with probability
+    /// <see cref="MapElitesOptions.FeasibleSelectionProbability"/> (default 0.9) once at least one feasible elite exists,
+    /// avoiding spending most offspring breeding from colliding elites on tight obstacle fields.
+    /// </summary>
+    FeasiblePriority,
+
+    /// <summary>
+    /// Curiosity-driven sampling (Cully &amp; Demiris 2018): favors elites whose offspring recently discovered new niches
+    /// or improved existing cells (+1 on archive acceptance, -0.5 floored at 0 on rejection).
+    /// </summary>
+    Curiosity,
+}
+
 /// <summary>Configuration for <see cref="MapElites{TGenome}"/>.</summary>
 public sealed record MapElitesOptions
 {
@@ -26,6 +46,23 @@ public sealed record MapElitesOptions
     /// discarded without entering the archive (false). NaN descriptors are always discarded.
     /// </summary>
     public bool ClampDescriptors { get; init; } = true;
+
+    /// <summary>How parents are sampled from the occupied archive cells. Defaults to <see cref="MapElitesSelection.Uniform"/>.</summary>
+    public MapElitesSelection Selection { get; init; } = MapElitesSelection.Uniform;
+
+    /// <summary>
+    /// Probability in [0, 1] of sampling parents exclusively from feasible cells when
+    /// <see cref="Selection"/> is <see cref="MapElitesSelection.FeasiblePriority"/> and feasible elites exist. Default 0.9.
+    /// </summary>
+    public float FeasibleSelectionProbability { get; init; } = 0.9f;
+
+    /// <summary>
+    /// Optional Iso+LineDD directional variation scale (<c>sigma_2</c>, Vassiliades &amp; Mouret 2018) in (0, 2].
+    /// When set (e.g. 0.2), crossover steps perturb parent A along the difference vector <c>(B - A) * N(0, sigma_2)</c>
+    /// via SIMD-accelerated <c>DifferentialRecombine</c> before applying standard mutation. When null (default), uses
+    /// the genome's declared crossover operator.
+    /// </summary>
+    public float? LineVariation { get; init; }
 
     /// <summary>Probability of crossing two random archive elites instead of cloning one, in [0, 1]. Default 0.5.</summary>
     public float CrossoverRate { get; init; } = 0.5f;

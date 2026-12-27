@@ -11,7 +11,7 @@ namespace GA;
 /// them, and inserts improvements into the archive in deterministic batch order. Seeded runs are bit-identical
 /// sequentially and in parallel, and a steady-state serial step allocates nothing.
 /// </remarks>
-public sealed class MapElites<TGenome> : IEngineLoop
+public sealed class MapElites<TGenome> : IEvolutionEngine, IEngineLoop
     where TGenome : IGenome<TGenome>, allows ref struct
 {
     private readonly IQualityDiversityProblem<TGenome> _problem;
@@ -26,6 +26,9 @@ public sealed class MapElites<TGenome> : IEngineLoop
     private readonly int[] _bins;
     private readonly int[] _strides;
     private readonly bool _clampDescriptors;
+    private readonly MapElitesSelection _selection;
+    private readonly float _feasibleSelectionProbability;
+    private readonly float _lineVariation;
     private readonly int _geneCount;
     private readonly ulong _seed;
     private readonly int _defaultMaxGenerations;
@@ -39,11 +42,25 @@ public sealed class MapElites<TGenome> : IEngineLoop
     // Archive storage (size = CellCount)
     private readonly PopulationStorage _archive;
     private readonly bool[] _occupied;
+    private readonly bool[] _feasible;
     private readonly double[] _scores;
     private readonly double[] _violations;
     private readonly double[] _archiveDescriptors;
     private readonly int[] _filledCells;
+    private readonly int[] _feasibleCells;
     private int _filledCount;
+    private int _feasibleCount;
+
+    // Curiosity selection buffers (allocated only when Selection == Curiosity)
+    private readonly float[] _curiosity;
+    private readonly double[] _curiosityCdf;
+    private readonly int[] _batchParentA;
+    private readonly int[] _batchParentB;
+    private double _curiosityTotal;
+
+    // Updated-cells log for the most recent Step (length = BatchSize)
+    private readonly int[] _updatedCells;
+    private int _updatedCount;
 
     // Offspring batch storage (size = BatchSize)
     private readonly PopulationStorage _batch;
@@ -57,6 +74,9 @@ public sealed class MapElites<TGenome> : IEngineLoop
     private readonly double[] _injectDescriptor;
     private readonly double[] _injectViolation;
     private int _injectCount;
+
+    // Reusable scratch for zero-allocation GetStats
+    private double[]? _statsScratch;
 
     // Best-ever individual
     private readonly PopulationStorage _bestStore;
@@ -98,6 +118,11 @@ public sealed class MapElites<TGenome> : IEngineLoop
         if (Options.Bins is { } overrideBins && overrideBins.Length != d)
             throw new ArgumentException($"Options.Bins has length {overrideBins.Length}, but problem has {d} descriptors.", nameof(MapElitesOptions.Bins));
 
+        if (Options.Selection is not (MapElitesSelection.Uniform or MapElitesSelection.FeasiblePriority or MapElitesSelection.Curiosity))
+            throw new ArgumentOutOfRangeException(nameof(MapElitesOptions.Selection), Options.Selection, "Unknown MAP-Elites parent selection mode.");
+        EngineHelpers.ThrowIfNotProbability(Options.FeasibleSelectionProbability, nameof(MapElitesOptions.FeasibleSelectionProbability));
+        if (Options.LineVariation is float lv && !(lv > 0f && lv <= 2f))
+            throw new ArgumentOutOfRangeException(nameof(MapElitesOptions.LineVariation), lv, "Must be in (0, 2].");
         EngineHelpers.ThrowIfNotProbability(Options.CrossoverRate, nameof(MapElitesOptions.CrossoverRate));
         if (Options.MaxGenerations is int maxGen)
             ArgumentOutOfRangeException.ThrowIfNegative(maxGen, nameof(MapElitesOptions.MaxGenerations));
@@ -144,6 +169,9 @@ public sealed class MapElites<TGenome> : IEngineLoop
         _constrained = problem.HasConstraints;
         _descriptorCount = d;
         _clampDescriptors = Options.ClampDescriptors;
+        _selection = Options.Selection;
+        _feasibleSelectionProbability = Options.FeasibleSelectionProbability;
+        _lineVariation = Options.LineVariation ?? 0f;
         _seed = Options.Seed ?? (ulong)Random.Shared.NextInt64();
         CellCount = (int)totalCells;
 
@@ -171,10 +199,19 @@ public sealed class MapElites<TGenome> : IEngineLoop
 
         _archive = PopulationStorage.For<TGenome>(CellCount, _shape);
         _occupied = new bool[CellCount];
+        _feasible = new bool[CellCount];
         _scores = new double[CellCount];
         _violations = _constrained ? new double[CellCount] : [];
         _archiveDescriptors = new double[CellCount * d];
         _filledCells = new int[CellCount];
+        _feasibleCells = new int[CellCount];
+
+        bool curiosity = _selection == MapElitesSelection.Curiosity;
+        _curiosity = curiosity ? new float[CellCount] : [];
+        _curiosityCdf = curiosity ? new double[CellCount] : [];
+        _batchParentA = curiosity ? new int[batchSize] : [];
+        _batchParentB = curiosity ? new int[batchSize] : [];
+        _updatedCells = new int[batchSize];
 
         _batch = PopulationStorage.For<TGenome>(batchSize, _shape);
         _batchScores = new double[batchSize];
@@ -203,7 +240,9 @@ public sealed class MapElites<TGenome> : IEngineLoop
     public ReadOnlySpan<DescriptorAxis> Descriptors => _descriptors;
     public int CellCount { get; }
     public int FilledCells => _filledCount;
+    public int FeasibleCells => _feasibleCount;
     public double Coverage => (double)_filledCount / CellCount;
+    public double FeasibleCoverage => (double)_feasibleCount / CellCount;
     public int BatchSize { get; }
     public int Generation { get; private set; }
     public long Evaluations { get; private set; }
@@ -215,6 +254,16 @@ public sealed class MapElites<TGenome> : IEngineLoop
 
     /// <summary>Flat indices of all currently occupied archive cells.</summary>
     public ReadOnlySpan<int> FilledCellIndices => _filledCells.AsSpan(0, _filledCount);
+
+    /// <summary>Flat indices of all currently feasible occupied archive cells.</summary>
+    public ReadOnlySpan<int> FeasibleCellIndices => _feasibleCells.AsSpan(0, _feasibleCount);
+
+    /// <summary>Flat indices of cells discovered or improved during the most recent <see cref="Step"/>.</summary>
+    public ReadOnlySpan<int> LastUpdatedCells => _updatedCells.AsSpan(0, _updatedCount);
+
+    /// <summary>Summary fitness and feasibility statistics across all currently occupied archive cells.</summary>
+    public PopulationStats GetStats()
+        => PopulationStatsCalculator.ComputeIndexed(FilledCellIndices, _scores, _violations, _minimize, _constrained, ref _statsScratch);
 
     public bool HasBest => _hasBest;
     public int BestCellIndex => _bestCellIndex;
@@ -251,6 +300,7 @@ public sealed class MapElites<TGenome> : IEngineLoop
 
     public event Action<MapElites<TGenome>>? GenerationCompleted;
     public event Action<MapElites<TGenome>>? BestImproved;
+    public event Action<MapElites<TGenome>>? ArchiveChanged;
 
     /// <summary>Converts multi-dimensional bin coordinates to a flat cell index.</summary>
     public int GetCellIndex(ReadOnlySpan<int> coordinates)
@@ -382,7 +432,7 @@ public sealed class MapElites<TGenome> : IEngineLoop
         _problem.Repair(_injectStore, 0, 1, _seed, RngStreams.Inject(Generation, _injectCount++));
         _problem.Evaluate(_injectStore, _injectScore, _injectDescriptor, _injectViolation, 0, 1);
         Evaluations++;
-        bool accepted = TryInsert(_injectStore, 0, _injectScore[0], _injectDescriptor, _constrained ? _injectViolation[0] : 0.0, Generation);
+        bool accepted = TryInsert(_injectStore, 0, _injectScore[0], _injectDescriptor, _constrained ? _injectViolation[0] : 0.0, Generation) >= 0;
         if (accepted) _lastArchiveChangeGeneration = Generation;
         _elapsedTicks += Stopwatch.GetElapsedTime(start).Ticks;
         return accepted;
@@ -394,24 +444,44 @@ public sealed class MapElites<TGenome> : IEngineLoop
         long start = Stopwatch.GetTimestamp();
         UpdateMutationRate();
 
+        bool curiosity = _selection == MapElitesSelection.Curiosity && _filledCount > 0;
+        if (curiosity) BuildCuriosityCdf();
+
         ForRange(0, BatchSize, _filledCount > 0 ? _breedRange : _fallbackRange, ref _ticksPerIndividual);
 
-        bool archiveChanged = false;
+        _updatedCount = 0;
         int d = _descriptorCount;
         int nextGeneration = Generation + 1;
         for (int i = 0; i < BatchSize; i++)
         {
             double v = _constrained ? _batchViolations[i] : 0.0;
-            if (TryInsert(_batch, i, _batchScores[i], _batchDescriptors.AsSpan(i * d, d), v, nextGeneration))
-                archiveChanged = true;
+            int insertedCell = TryInsert(_batch, i, _batchScores[i], _batchDescriptors.AsSpan(i * d, d), v, nextGeneration);
+            if (insertedCell >= 0)
+            {
+                _updatedCells[_updatedCount++] = insertedCell;
+                if (curiosity)
+                {
+                    _curiosity[_batchParentA[i]] += 1.0f;
+                    int pb = _batchParentB[i];
+                    if (pb >= 0) _curiosity[pb] += 1.0f;
+                }
+            }
+            else if (curiosity)
+            {
+                int pa = _batchParentA[i];
+                _curiosity[pa] = MathF.Max(0.0f, _curiosity[pa] - 0.5f);
+                int pb = _batchParentB[i];
+                if (pb >= 0) _curiosity[pb] = MathF.Max(0.0f, _curiosity[pb] - 0.5f);
+            }
         }
 
         Generation++;
         Evaluations += BatchSize;
-        if (archiveChanged) _lastArchiveChangeGeneration = Generation;
+        if (_updatedCount > 0) _lastArchiveChangeGeneration = Generation;
         _elapsedTicks += Stopwatch.GetElapsedTime(start).Ticks;
 
         if (_hasBest && _bestGeneration == Generation) BestImproved?.Invoke(this);
+        if (_updatedCount > 0) ArchiveChanged?.Invoke(this);
         GenerationCompleted?.Invoke(this);
     }
 
@@ -473,12 +543,44 @@ public sealed class MapElites<TGenome> : IEngineLoop
     private void ForRange(int start, int end, Action<int, int> body, ref double ticksPerIndividual)
         => EngineHelpers.ForRange(_runner, start, end, body, ref ticksPerIndividual);
 
+    private void BuildCuriosityCdf()
+    {
+        double total = 0.0;
+        int n = _filledCount;
+        int[] filled = _filledCells;
+        float[] curiosity = _curiosity;
+        double[] cdf = _curiosityCdf;
+        for (int k = 0; k < n; k++)
+        {
+            total += 1.0 + curiosity[filled[k]];
+            cdf[k] = total;
+        }
+        _curiosityTotal = total;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int SampleCuriosityIndex(ref Rng r)
+    {
+        double target = r.NextDouble() * _curiosityTotal;
+        int lo = 0, hi = _filledCount - 1;
+        double[] cdf = _curiosityCdf;
+        while (lo < hi)
+        {
+            int mid = (lo + hi) >> 1;
+            if (cdf[mid] <= target) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    }
+
     private void BreedRange(int start, int end)
     {
         if (start >= end) return;
         int filled = _filledCount;
         int[] cells = _filledCells;
         float crossoverRate = Options.CrossoverRate;
+        float lineVariation = _lineVariation;
+        bool recordParents = _selection == MapElitesSelection.Curiosity;
         PopulationStorage archive = _archive, batch = _batch;
         GeometricSkip mutationSkip = _mutationSkip;
         ulong streamKey = Rng.StreamKey(_seed, (ulong)Generation);
@@ -489,6 +591,11 @@ public sealed class MapElites<TGenome> : IEngineLoop
         {
             var rng = nextRng;
             int cellA = nextCellA, cellB = nextCellB;
+            if (recordParents)
+            {
+                _batchParentA[i] = cellA;
+                _batchParentB[i] = cellB;
+            }
             if (i + 1 < end)
             {
                 nextRng = Rng.FromStreamKey(streamKey, (ulong)(i + 1));
@@ -499,9 +606,33 @@ public sealed class MapElites<TGenome> : IEngineLoop
 
             TGenome child = batch.ViewUnchecked<TGenome>(i);
             if (cellB >= 0)
-                TGenome.Crossover(archive.ViewUnchecked<TGenome>(cellA), archive.ViewUnchecked<TGenome>(cellB), child, ref rng);
+            {
+                if (lineVariation > 0f)
+                {
+                    double z = rng.NextGaussian() * lineVariation;
+                    float scale = (float)Math.Min(2.0, Math.Abs(z));
+                    if (scale > 1e-6f)
+                    {
+                        int d1 = z >= 0.0 ? cellB : cellA;
+                        int d2 = z >= 0.0 ? cellA : cellB;
+                        TGenome aView = archive.ViewUnchecked<TGenome>(cellA);
+                        TGenome.DifferentialRecombine(aView, aView, archive.ViewUnchecked<TGenome>(d1), archive.ViewUnchecked<TGenome>(d2),
+                            child, scale, 1.0f, currentToBase: false, ref rng);
+                    }
+                    else
+                    {
+                        archive.CopyToUnchecked<TGenome>(cellA, batch, i);
+                    }
+                }
+                else
+                {
+                    TGenome.Crossover(archive.ViewUnchecked<TGenome>(cellA), archive.ViewUnchecked<TGenome>(cellB), child, ref rng);
+                }
+            }
             else
+            {
                 archive.CopyToUnchecked<TGenome>(cellA, batch, i);
+            }
 
             TGenome.Mutate(child, mutationSkip, ref rng);
         }
@@ -511,16 +642,67 @@ public sealed class MapElites<TGenome> : IEngineLoop
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void PrepareBreed(int filled, int[] cells, float crossoverRate, ref Rng rng, out int cellA, out int cellB)
+    private void PrepareBreed(int filled, int[] cells, float crossoverRate, ref Rng rng, out int cellA, out int cellB)
     {
         Rng r = rng;
-        int idxA = r.NextInt(filled);
-        cellA = cells[idxA];
+        if (_selection == MapElitesSelection.FeasiblePriority && _feasibleCount > 0 && r.NextFloat() < _feasibleSelectionProbability)
+        {
+            int feasCount = _feasibleCount;
+            int[] feasCells = _feasibleCells;
+            int idxA = r.NextInt(feasCount);
+            cellA = feasCells[idxA];
+            if (filled >= 2 && r.NextFloat() < crossoverRate)
+            {
+                if (feasCount >= 2)
+                {
+                    int idxB = r.NextInt(feasCount - 1);
+                    if (idxB >= idxA) idxB++;
+                    cellB = feasCells[idxB];
+                }
+                else
+                {
+                    int idxB = r.NextInt(filled - 1);
+                    int cand = cells[idxB];
+                    cellB = cand == cellA ? cells[idxB + 1] : cand;
+                }
+            }
+            else
+            {
+                cellB = -1;
+            }
+            rng = r;
+            return;
+        }
+
+        if (_selection == MapElitesSelection.Curiosity)
+        {
+            int idxA = SampleCuriosityIndex(ref r);
+            cellA = cells[idxA];
+            if (filled >= 2 && r.NextFloat() < crossoverRate)
+            {
+                int idxB = SampleCuriosityIndex(ref r);
+                if (idxB == idxA)
+                {
+                    idxB = r.NextInt(filled - 1);
+                    if (idxB >= idxA) idxB++;
+                }
+                cellB = cells[idxB];
+            }
+            else
+            {
+                cellB = -1;
+            }
+            rng = r;
+            return;
+        }
+
+        int uIdxA = r.NextInt(filled);
+        cellA = cells[uIdxA];
         if (filled >= 2 && r.NextFloat() < crossoverRate)
         {
-            int idxB = r.NextInt(filled - 1);
-            if (idxB >= idxA) idxB++;
-            cellB = cells[idxB];
+            int uIdxB = r.NextInt(filled - 1);
+            if (uIdxB >= uIdxA) uIdxB++;
+            cellB = cells[uIdxB];
         }
         else
         {
@@ -537,10 +719,10 @@ public sealed class MapElites<TGenome> : IEngineLoop
         _problem.Evaluate(_batch, _batchScores, _batchDescriptors, _batchViolations, start, end);
     }
 
-    private bool TryInsert(PopulationStorage source, int sourceIndex, double score, ReadOnlySpan<double> descriptors, double violation, int targetGeneration)
+    private int TryInsert(PopulationStorage source, int sourceIndex, double score, ReadOnlySpan<double> descriptors, double violation, int targetGeneration)
     {
         int cell = LocateCell(descriptors);
-        if (cell < 0) return false;
+        if (cell < 0) return -1;
 
         if (!_occupied[cell])
         {
@@ -550,12 +732,18 @@ public sealed class MapElites<TGenome> : IEngineLoop
         else
         {
             double cv = _constrained ? _violations[cell] : 0.0;
-            if (!SelectionMath.IsBetterPair(score, violation, _scores[cell], cv)) return false;
+            if (!SelectionMath.IsBetterPair(score, violation, _scores[cell], cv)) return -1;
         }
 
         source.CopyToUnchecked<TGenome>(sourceIndex, _archive, cell);
         _scores[cell] = score;
         if (_constrained) _violations[cell] = violation;
+        if (violation == 0.0 && !_feasible[cell])
+        {
+            _feasible[cell] = true;
+            _feasibleCells[_feasibleCount++] = cell;
+        }
+        if (_selection == MapElitesSelection.Curiosity) _curiosity[cell] = 0.0f;
         descriptors.CopyTo(_archiveDescriptors.AsSpan(cell * _descriptorCount, _descriptorCount));
 
         if (!_hasBest || SelectionMath.IsBetterPair(score, violation, _bestScore, _bestViolation))
@@ -568,7 +756,7 @@ public sealed class MapElites<TGenome> : IEngineLoop
             _bestGeneration = targetGeneration;
         }
 
-        return true;
+        return cell;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

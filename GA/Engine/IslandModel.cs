@@ -39,7 +39,7 @@ public static class IslandModel
 /// per-generation thread barriers. Seeded runs produce bit-identical results sequentially and in parallel, and a
 /// steady-state serial generation (including migration) allocates nothing.
 /// </remarks>
-public sealed class IslandModel<TGenome> : IEngineLoop
+public sealed class IslandModel<TGenome> : IEvolutionEngine, IEngineLoop
     where TGenome : IGenome<TGenome>, allows ref struct
 {
     private const ulong MigrationStream = ulong.MaxValue - 1;
@@ -67,6 +67,9 @@ public sealed class IslandModel<TGenome> : IEngineLoop
     private bool _hasBest;
     private int _bestGeneration;
     private long _elapsedTicks;
+    private double[]? _statsScores;
+    private double[]? _statsViolations;
+    private double[]? _statsScratch;
 
     /// <summary>Creates an island model where every island shares the same base options (each receiving a distinct derived seed).</summary>
     public IslandModel(IProblem<TGenome> problem, IslandOptions? options = null, Func<GaOptions, GaOptions>? configureIsland = null)
@@ -197,6 +200,31 @@ public sealed class IslandModel<TGenome> : IEngineLoop
 
     /// <summary>Live view of the best individual ever seen across all islands.</summary>
     public TGenome Best => _bestStore.View<TGenome>(0);
+
+    /// <summary>Summary fitness and feasibility statistics aggregated across all islands in the current generation.</summary>
+    public PopulationStats GetStats()
+    {
+        bool constrained = _problem.HasConstraints;
+        int total = TotalPopulationSize;
+        if (_statsScores is null || _statsScores.Length < total)
+            _statsScores = new double[total];
+        if (constrained && (_statsViolations is null || _statsViolations.Length < total))
+            _statsViolations = new double[total];
+
+        int offset = 0;
+        for (int i = 0; i < _islands.Length; i++)
+        {
+            var isl = _islands[i];
+            int n = isl.PopulationSize;
+            isl.Scores.CopyTo(_statsScores.AsSpan(offset, n));
+            if (constrained) isl.Violations.CopyTo(_statsViolations!.AsSpan(offset, n));
+            offset += n;
+        }
+        return PopulationStatsCalculator.Compute(
+            _statsScores.AsSpan(0, total),
+            constrained ? _statsViolations.AsSpan(0, total) : default,
+            _minimize, constrained, ref _statsScratch);
+    }
 
     /// <summary>Raised on the caller thread after each generation of <see cref="Step"/> or single-stepped <c>Run</c>.</summary>
     public event Action<IslandModel<TGenome>>? GenerationCompleted;

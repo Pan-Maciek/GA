@@ -12,7 +12,7 @@ namespace GA;
 /// (ordered by canonical objective 0 descending). Seeded runs are bit-identical sequentially and in parallel, and a
 /// steady-state serial generation allocates nothing.
 /// </remarks>
-public sealed class Nsga2<TGenome> : IEngineLoop
+public sealed class Nsga2<TGenome> : IEvolutionEngine, IEngineLoop
     where TGenome : IGenome<TGenome>, allows ref struct
 {
     private readonly IMultiObjectiveProblem<TGenome> _problem;

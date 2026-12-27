@@ -910,6 +910,8 @@ Console.WriteLine($"Filled {qd.FilledCells}/{qd.CellCount} ({qd.Coverage:P1}), Q
 | `InitialPopulationSize` | `2 * BatchSize` | Random initial individuals used to seed the archive (`>= 1`) |
 | `Bins` | each `[Descriptor]`'s `Bins` (default 10) | Optional runtime override of bin counts per descriptor axis |
 | `ClampDescriptors` | `true` | Clamp out-of-range descriptors to the boundary bin (`false` discards them; NaN is always discarded) |
+| `Selection` | `Uniform` | Parent sampling: `Uniform`, `FeasiblePriority` (favors feasible elites on constrained problems with probability `FeasibleSelectionProbability`, default `0.9`), or `Curiosity` (favors elites whose offspring recently discovered or improved cells) |
+| `LineVariation` | `null` | Optional Iso+LineDD directional variation scale `σ₂` in `(0, 2]` (e.g. `0.2`); perturbs along `(B - A) * N(0, σ₂)` via SIMD `DifferentialRecombine` before mutation |
 | `CrossoverRate` | `0.5` | Probability of crossing two distinct random archive elites instead of cloning one |
 | `MutationRate` | problem/genome default | `IRate` schedule (supports `Rate.Fixed`, `Rate.Decay`, `Rate.Stagnation`) |
 | `Seed` | random | Seed for reproducible sequential and parallel runs |
@@ -917,11 +919,13 @@ Console.WriteLine($"Filled {qd.FilledCells}/{qd.CellCount} ({qd.Coverage:P1}), Q
 | `MaxGenerations` / `MaxDuration` | problem's / none | Default batch budget and wall-clock limit for `Run` |
 
 `MapElites<TGenome>` stores the entire grid in a flat `PopulationStorage` and tracks occupied cells densely in
-`FilledCellIndices`, giving `O(1)` elite sampling and `O(FilledCells)` metrics (`Coverage`, `QdScore`,
-`ComputeQdScore(offset)`). Inspect niches via `IsOccupied`, `GetCellIndex`, `GetCoordinates`, `LocateCell`,
+`FilledCellIndices` (and feasible ones in `FeasibleCellIndices`), giving `O(1)` elite sampling and `O(FilledCells)` metrics (`Coverage`, `FeasibleCoverage`, `FeasibleCells`, `QdScore`,
+`ComputeQdScore(offset)`, `GetStats()`). Subscribe to `ArchiveChanged` and read `LastUpdatedCells` to track niches updated in the most recent batch. Inspect niches via `IsOccupied`, `GetCellIndex`, `GetCoordinates`, `LocateCell`,
 `GetElite`, `GetFitness`, `GetViolation`, `GetDescriptors`, `SnapshotCell`, `SnapshotBest`, `SnapshotArchive`, and
 `Inject`. Seeded runs are bit-identical sequentially, in parallel, and between `Step()` and `Run()`; steady-state
-serial steps (including `ComputeQdScore`, `LocateCell`, `GetCoordinates`, and `Inject`) allocate nothing.
+serial steps (including `FeasiblePriority`, `Curiosity`, `LineVariation`, `ComputeQdScore`, `LocateCell`, `GetCoordinates`, `GetStats()`, and `Inject`) allocate nothing.
+
+All five engines (`GeneticAlgorithm<T>`, `DifferentialEvolution<T>`, `IslandModel<T>`, `Nsga2<T>`, and `MapElites<T>`) implement the non-generic `IEvolutionEngine` interface (`Generation`, `StagnantGenerations`, `Elapsed`, `Step`, `Run`). Single-objective and QD engines expose zero-allocation `GetStats()` returning `PopulationStats` (`Count`, `FeasibleCount`, `FeasibleFraction`, `Best`, `Worst`, `Mean`, `StandardDeviation`, `Median`, `BestViolation`, `MeanViolation`); `GeneticAlgorithm<T>` and `DifferentialEvolution<T>` also expose `WorstIndex` and `IsBetter(a, b)`.
 
 ### Checkpoints
 A run can be saved and continued later, also in another process:

@@ -113,7 +113,7 @@ One implementing agent at a time: every item touches the parser, layout and emit
   `[Descriptor]` members are meant for multi-objective and multi-modal engines later. Id GA052.
 - [x] **41. `[Workspace]`**: reusable objects per thread and problem, injected by type, or by name when ambiguous. Id GA053.
 - [ ] **42. Operators on struct items and on the problem instance.** Discussed later.
-- [ ] **43. Small additions:** population statistics, `IsBetter`, `WorstIndex`, a non-generic engine interface. Discussed later.
+- [x] **43. Small additions:** population statistics (`PopulationStats` / `GetStats()`), `IsBetter`, `WorstIndex`, and the non-generic `IEvolutionEngine` interface across all five engines.
 
 ## Waiting
 
@@ -125,7 +125,7 @@ One implementing agent at a time: every item touches the parser, layout and emit
   `MaxLength` of `Span` genes, a generated `Shape` per genome, `[Shape]` on the problem; runtime genes sit at the end of the
   record, so the other genes keep constant offsets. Ids GA061-GA063. Still to discuss: runtime domains (`[RuntimeDomain]`),
   `BitSet`, `GenomeSpan<T>` and struct-with-own-fields genes, runtime `MinLength`, nesting a sized genome.
-- [ ] **14. Observability:** population statistics. The callbacks are implemented: `GenerationCompleted` and `BestImproved`.
+- [x] **14. Observability:** `PopulationStats` (`GetStats()`), `GenerationCompleted`, `BestImproved`, and `MapElites.ArchiveChanged` / `LastUpdatedCells`.
 - [ ] **15. Fitness errors** that name the individual, generation and seed.
 - [ ] **18. Multi-parent crossover.**
 

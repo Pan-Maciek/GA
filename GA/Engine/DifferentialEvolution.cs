@@ -39,7 +39,7 @@ public static class DifferentialEvolution
 /// coordinate-aligned crossovers stall, and 1-to-1 greedy selection preserves diversity without premature collapse.
 /// Seeded runs are bit-identical sequentially and in parallel, and a steady-state serial generation allocates nothing.
 /// </remarks>
-public sealed class DifferentialEvolution<TGenome> : IEngineLoop
+public sealed class DifferentialEvolution<TGenome> : IEvolutionEngine, IEngineLoop
     where TGenome : IGenome<TGenome>, allows ref struct
 {
     private readonly IProblem<TGenome> _problem;
@@ -95,6 +95,7 @@ public sealed class DifferentialEvolution<TGenome> : IEngineLoop
     private int _bestGeneration;
     private long _elapsedTicks;
     private double _ticksPerIndividual;
+    private double[]? _statsScratch;
 
     /// <summary>Creates a Differential Evolution engine, adjusting default <see cref="DeOptions"/>.</summary>
     public DifferentialEvolution(IProblem<TGenome> problem, Func<DeOptions, DeOptions> configure)
@@ -231,6 +232,21 @@ public sealed class DifferentialEvolution<TGenome> : IEngineLoop
     public TimeSpan Elapsed => TimeSpan.FromTicks(_elapsedTicks);
     public int StagnantGenerations => Generation - _bestGeneration;
     public int BestIndex => _bestIndex;
+
+    /// <summary>Index in the current population of this generation's worst individual (by feasibility first, then score).</summary>
+    public int WorstIndex => PopulationStatsCalculator.FindWorstIndex(_scores, _violations, _constrained);
+
+    /// <summary>Returns true when individual <paramref name="a"/> strictly beats <paramref name="b"/> under the problem's goal and constraints.</summary>
+    public bool IsBetter(int a, int b)
+    {
+        double sa = _scores[a], sb = _scores[b];
+        if (!_constrained) return SelectionMath.IsBetterScore(sa, sb);
+        return SelectionMath.IsBetterPair(sa, _violations[a], sb, _violations[b]);
+    }
+
+    /// <summary>Summary fitness and feasibility statistics of the current generation.</summary>
+    public PopulationStats GetStats()
+        => PopulationStatsCalculator.Compute(_scores, _violations, _minimize, _constrained, ref _statsScratch);
     public double BestFitness => _minimize ? -_bestScore : _bestScore;
     public double BestViolation => _bestViolation;
     public bool BestIsFeasible => _bestViolation == 0;

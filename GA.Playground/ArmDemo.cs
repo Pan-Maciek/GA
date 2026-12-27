@@ -1519,9 +1519,9 @@ public sealed class ArmPage : RunPage
     private readonly TextBlock _batches = Value(), _evals = Value(), _coverage = Value(highlight: true), _feasible = Value();
     private readonly TextBlock _qdScore = Value(), _bestStrain = Value(), _batchTime = Value(), _elapsed = Value();
 
-    private readonly ComboBox _course;
+    private readonly ComboBox _course, _selectionMode;
     private readonly NumericUpDown _joints, _bins, _batchSize, _initialPop, _mutationRate, _crossoverRate;
-    private readonly CheckBox _showHeatmap, _showGhosts, _avoidSelfCross;
+    private readonly CheckBox _showHeatmap, _showGhosts, _avoidSelfCross, _useLineDd;
     private readonly Button _tourButton;
 
     private EliteSolution<PlanarArm>[]? _warmSeed;
@@ -1548,6 +1548,10 @@ public sealed class ArmPage : RunPage
         _initialPop = AddEngineNumber("Initial samples", 32, 2048, 512, 64);
         _mutationRate = AddEngineNumber("Mutation rate", 0, 1, 0.16, 0.02);
         _crossoverRate = AddEngineNumber("Crossover rate", 0, 1, 0.50, 0.05);
+        _selectionMode = new ComboBox { ItemsSource = Enum.GetValues<MapElitesSelection>(), SelectedItem = MapElitesSelection.FeasiblePriority };
+        AddParameter("Archive selection", _selectionMode);
+        _useLineDd = new CheckBox { Content = "Iso+LineDD variation (σ₂=0.2)", IsChecked = true };
+        AddParameter("Emitter", _useLineDd);
 
         _course.SelectionChanged += (_, _) =>
         {
@@ -1631,6 +1635,8 @@ public sealed class ArmPage : RunPage
             InitialPopulationSize = ReadInt(_initialPop),
             Bins = [bins, bins],
             ClampDescriptors = true,
+            Selection = _selectionMode.SelectedItem is MapElitesSelection sel ? sel : MapElitesSelection.FeasiblePriority,
+            LineVariation = _useLineDd.IsChecked == true ? 0.2f : null,
             MutationRate = Rate.Fixed((float)Read(_mutationRate)),
             CrossoverRate = (float)Read(_crossoverRate),
             MaxDegreeOfParallelism = EngineThreads,
@@ -1658,9 +1664,12 @@ public sealed class ArmPage : RunPage
                 qd.Inject(elite.Genome);
         }
 
-        // Track previous cell state & fitness to highlight newly discovered or improved niches
-        var prevState = new byte[qd.CellCount];
-        var prevStrain = new double[qd.CellCount];
+        var changedSincePublish = new HashSet<int>();
+        qd.ArchiveChanged += engine =>
+        {
+            foreach (int cell in engine.LastUpdatedCells)
+                changedSincePublish.Add(cell);
+        };
         var elapsed = qd.Elapsed;
         double batchMs = 0;
 
@@ -1672,8 +1681,7 @@ public sealed class ArmPage : RunPage
             var tipX = new float[count];
             var tipY = new float[count];
             var angles = new float[count][];
-            var changed = new List<int>();
-            int feasibleCells = 0;
+            int feasibleCells = qd.FeasibleCells;
 
             var filled = qd.FilledCellIndices;
             for (int k = 0; k < filled.Length; k++)
@@ -1682,10 +1690,8 @@ public sealed class ArmPage : RunPage
                 double viol = qd.GetViolation(cell);
                 double fit = qd.GetFitness(cell);
                 bool feas = viol == 0.0;
-                byte st = (byte)(feas ? 2 : 1);
-                state[cell] = st;
+                state[cell] = (byte)(feas ? 2 : 1);
                 strain[cell] = (float)(feas ? fit : viol);
-                if (feas) feasibleCells++;
 
                 var desc = qd.GetDescriptors(cell);
                 tipX[cell] = (float)desc[0];
@@ -1696,15 +1702,10 @@ public sealed class ArmPage : RunPage
                 packed[0] = g.BaseAngle;
                 g.JointAngles.CopyTo(packed.AsSpan(1));
                 angles[cell] = packed;
-
-                double metric = feas ? fit : viol;
-                if (prevState[cell] != st || metric < prevStrain[cell] - 0.015)
-                {
-                    changed.Add(cell);
-                    prevState[cell] = st;
-                    prevStrain[cell] = metric;
-                }
             }
+
+            int[] changed = [.. changedSincePublish];
+            changedSincePublish.Clear();
 
             double qdScore = qd.ComputeQdScore(ArmProblem.QdScoreOffset);
             var frame = new ArmArchiveFrame(
@@ -1728,7 +1729,7 @@ public sealed class ArmPage : RunPage
                 tipX,
                 tipY,
                 angles,
-                [.. changed]);
+                changed);
 
             var snapshot = qd.SnapshotArchive();
             var sample = new QdSample(qd.Generation, (double)feasibleCells / count, qd.Coverage, qdScore);
