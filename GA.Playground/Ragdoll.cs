@@ -36,20 +36,23 @@ public struct RagdollSegment
     public readonly Vector2 ToWorld(Vector2 local) => Position + Rotate(local);
 }
 
-/// <summary>A revolute hinge joint with angle limits and a torque-limited PD motor.</summary>
+/// <summary>A revolute hinge joint with angle limits and a muscle: a damped spring of limited torque that pulls toward a moving target.</summary>
 public struct RagdollJoint
 {
     public int Parent, Child;
     public Vector2 LocalParent, LocalChild;
     public float RefAngle; // Child.Angle - Parent.Angle in neutral pose
     public float MinAngle, MaxAngle; // relative to RefAngle
-    public float MaxTorque, MotorKp, MaxSpeed;
+    public float MaxTorque, MaxSpeed;
+    public float Stiffness, Damping; // N·m/rad and N·m·s/rad
+    public bool IsLeg; // its reflexes depend on whether the foot is on the ground
+    public float Stabilize, ParentRestAngle; // undriven joints: share of the parent's pitch that the child cancels
     public float InvMassSum, InvKAng; // precomputed once in AddJoint
-    public int DriveIndex; // -1 = passive spring returning to 0
+    public int DriveIndex; // -1 = passive: springs back to 0, or stabilizes
     public float PhaseOffset; // cycles (0..1)
     public int OwnContactGroup, OtherContactGroup;
     public float CosPhase1, SinPhase1, CosPhase2, SinPhase2; // precomputed trig offsets for CPG
-    public float TargetAngle;
+    public float TargetAngle, TargetSpeed;
     public float Effort; // normalized motor torque in [-1, 1] for rendering / energy metric
     public float MotorImpulse, LimitImpulse;
     public Vector2 PointImpulse;
@@ -76,9 +79,12 @@ public struct RagdollDrive
 /// </summary>
 public sealed class Ragdoll(int maxSegments, int maxJoints, int maxDrives) : IArenaBody
 {
-    public const float TimeStep = 1 / 120f;
-    private const int VelocityIterations = 6;
-    private const int PositionIterations = 2;
+    // Short steps with few iterations keep heavy trunks on light feet stiffer than long steps with many.
+    public const float TimeStep = 1 / 240f;
+    private const int VelocityIterations = 4;
+    private const int PositionIterations = 1;
+    private const float MuscleLag = 0.03f; // seconds a muscle takes to follow its command
+    private const float ContactLag = 0.03f; // seconds the contact sensors are smoothed over
     private const float LinearDrag = 0.08f;
     private const float AngularDrag = 0.15f;
     private const float Slop = 0.002f;
@@ -86,7 +92,7 @@ public sealed class Ragdoll(int maxSegments, int maxJoints, int maxDrives) : IAr
     // Compact contact block (64 bytes, 1 cache line)
     private struct GroundContact
     {
-        public int Segment;
+        public ushort Segment, Point; // the point is 2 * segment, + 1 at its end
         public float OffsetX, OffsetY;
         public float NormalX, NormalY, TangentX, TangentY;
         public float NormalImpulse, TangentImpulse, InvMassN, InvMassT, Friction;
@@ -108,7 +114,8 @@ public sealed class Ragdoll(int maxSegments, int maxJoints, int maxDrives) : IAr
     // Compact 32-byte motor velocity solver block (2 joints per cache line!)
     private struct JointMotor
     {
-        public int Parent, Child;
+        public ushort Parent, Child;
+        public float Decay; // implicit spring: share of the accumulated impulse kept per iteration
         public float InvKAng, TargetOmega, MaxMotorImp, MotorImp;
         public float InvIA, InvIB;
     }
@@ -155,9 +162,13 @@ public sealed class Ragdoll(int maxSegments, int maxJoints, int maxDrives) : IAr
 
     private readonly RagdollSegment[] _segments = new RagdollSegment[maxSegments];
     private readonly RagdollSegment[] _initial = new RagdollSegment[maxSegments];
+    private readonly RagdollSegment[] _previous = new RagdollSegment[maxSegments];
+    private readonly RagdollSegment[] _pose = new RagdollSegment[maxSegments];
     private readonly RagdollJoint[] _joints = new RagdollJoint[maxJoints];
     private readonly RagdollDrive[] _drives = new RagdollDrive[maxDrives];
     private readonly GroundContact[] _contacts = new GroundContact[maxSegments * 2];
+    private readonly Vector2[] _contactImpulses = new Vector2[maxSegments * 2]; // normal and tangent of the last step per point, a good first guess for the next
+    private readonly Vector2[] _contactPoints = new Vector2[maxSegments * 2]; // before the step moved them
     private readonly byte[] _contactIsFoot = new byte[maxSegments * 2];
     private readonly BodyVel[] _vels = new BodyVel[maxSegments];
     private readonly BodyPos[] _pos = new BodyPos[maxSegments];
@@ -171,9 +182,13 @@ public sealed class Ragdoll(int maxSegments, int maxJoints, int maxDrives) : IAr
     private int _segmentCount, _jointCount, _driveCount, _contactCount, _activeLimitCount, _steps;
     private float _startX, _initialTorsoAngle, _initialTorsoHeight, _furthest, _furthestAt;
     private float _initialTorsoCos, _initialTorsoSin;
-    private float _uprightSum, _energySum;
+    private float _uprightSum, _energySum, _roughnessSum;
 
     public Span<RagdollSegment> Segments => _segments.AsSpan(0, _segmentCount);
+
+    /// <summary>The segments as last placed between two steps by <see cref="Interpolate"/>, for drawing.</summary>
+    public ReadOnlySpan<RagdollSegment> Pose => _pose.AsSpan(0, _segmentCount);
+
     public Span<RagdollJoint> Joints => _joints.AsSpan(0, _jointCount);
     public Span<RagdollDrive> Drives => _drives.AsSpan(0, _driveCount);
 
@@ -182,6 +197,7 @@ public sealed class Ragdoll(int maxSegments, int maxJoints, int maxDrives) : IAr
     public float Gravity { get; set; } = 9.8f;
     public float Duration { get; set; } = 10f;
     public float StallTime { get; set; } = 3.5f;
+    public float StallDistance { get; set; } = 0.1f; // to cover within the stall time
     public float FinishLine { get; set; } = float.PositiveInfinity;
     public float MaxTilt { get; set; } = 1.25f; // radians (~72 deg) from neutral torso pitch
     public float MinTorsoRatio { get; set; } = 0.38f; // fall if torso drops below this fraction of initial height
@@ -194,9 +210,17 @@ public sealed class Ragdoll(int maxSegments, int maxJoints, int maxDrives) : IAr
     // Metrics
     public float Time => _steps * TimeStep;
     public float Distance { get; private set; }
+
+    /// <summary>Distance that counts only as far as the creature kept its natural height and pitch while covering it.</summary>
+    public float Progress { get; private set; }
+
     public float Sliding { get; private set; }
     public float Airborne { get; private set; }
     public float MeanEnergy => _steps > 0 ? _energySum / _steps : 0;
+
+    /// <summary>Mean square rate of change of the muscle torques, as shares of the maximum per 1/10 s: high when it jerks.</summary>
+    public float MeanRoughness => _steps > 0 ? _roughnessSum / _steps : 0;
+
     public float MeanUpright => _steps > 0 ? _uprightSum / _steps : 0;
     public bool Fell { get; private set; }
     public bool Finished { get; private set; }
@@ -246,11 +270,13 @@ public sealed class Ragdoll(int maxSegments, int maxJoints, int maxDrives) : IAr
     /// <summary>Connects parent and child segments at a shared world-space pivot.</summary>
     public int AddJoint(
         int parent, int child, Vector2 worldPivot,
-        float minAngle, float maxAngle, float maxTorque, float motorKp = 14f, float maxSpeed = 12f,
-        int driveIndex = -1, float phaseOffset = 0, int ownContactGroup = 0, int otherContactGroup = 1)
+        float minAngle, float maxAngle, float maxTorque, float maxSpeed = 14f,
+        int driveIndex = -1, float phaseOffset = 0, int ownContactGroup = 0, int otherContactGroup = 1,
+        float stiffness = 0, float stabilize = 0)
     {
         ref readonly var p = ref _segments[parent];
         ref readonly var c = ref _segments[child];
+        if (stiffness == 0) stiffness = maxTorque * 2.5f; // full torque at an error of 0.4 rad
         int index = _jointCount++;
         _joints[index] = new RagdollJoint
         {
@@ -262,7 +288,11 @@ public sealed class Ragdoll(int maxSegments, int maxJoints, int maxDrives) : IAr
             MinAngle = minAngle,
             MaxAngle = maxAngle,
             MaxTorque = maxTorque,
-            MotorKp = motorKp,
+            Stiffness = stiffness,
+            Damping = stiffness * 0.05f,
+            Stabilize = stabilize,
+            IsLeg = c.Kind is SegmentKind.UpperLeg or SegmentKind.LowerLeg or SegmentKind.Foot,
+            ParentRestAngle = p.Angle,
             MaxSpeed = maxSpeed,
             InvMassSum = p.InvMass + c.InvMass,
             InvKAng = 1f / (p.InvInertia + c.InvInertia),
@@ -333,11 +363,15 @@ public sealed class Ragdoll(int maxSegments, int maxJoints, int maxDrives) : IAr
                 InvMB = sb.InvMass,
                 InvIB = sb.InvInertia,
             };
+            // An implicit spring-damper is stable at any stiffness: it only softens the velocity constraint by gamma.
+            float gamma = 1f / (TimeStep * (j.Damping + TimeStep * j.Stiffness));
+            float softInvK = 1f / (sa.InvInertia + sb.InvInertia + gamma);
             _jMotor[i] = new JointMotor
             {
-                Parent = j.Parent,
-                Child = j.Child,
-                InvKAng = j.InvKAng,
+                Parent = (ushort)j.Parent,
+                Child = (ushort)j.Child,
+                Decay = 1f - softInvK * gamma,
+                InvKAng = softInvK,
                 MaxMotorImp = j.MaxTorque * TimeStep,
                 InvIA = sa.InvInertia,
                 InvIB = sb.InvInertia,
@@ -419,13 +453,17 @@ public sealed class Ragdoll(int maxSegments, int maxJoints, int maxDrives) : IAr
             _joints[i].LimitImpulse = 0;
             _joints[i].PointImpulse = Vector2.Zero;
             _joints[i].TargetAngle = 0;
+            _joints[i].TargetSpeed = 0;
             _joints[i].Effort = 0;
         }
         Array.Clear(_contactSignal);
+        Array.Clear(_contactImpulses);
         _steps = 0;
         _startX = CenterX();
-        (Distance, Sliding, Airborne, _furthest, _furthestAt, _uprightSum, _energySum, Fell, Finished) =
-            (0, 0, 0, 0, 0, 0, 0, false, false);
+        (Distance, Progress, Sliding, Airborne, _furthest, _furthestAt, _uprightSum, _energySum, _roughnessSum, Fell, Finished) =
+            (0, 0, 0, 0, 0, 0, 0, 0, 0, false, false);
+        Segments.CopyTo(_previous);
+        Segments.CopyTo(_pose);
     }
 
     /// <summary>Runs the full episode without per-step sync to <see cref="Segments"/>; syncs once at the end.</summary>
@@ -440,8 +478,21 @@ public sealed class Ragdoll(int maxSegments, int maxJoints, int maxDrives) : IAr
 
     public void Step()
     {
+        Segments.CopyTo(_previous); // also when finished, so that the pose comes to rest
         if (Finished) return;
         StepCore(Ground.IsFlat, syncSegments: true);
+    }
+
+    public void Interpolate(float fraction)
+    {
+        for (int i = 0; i < _segmentCount; i++)
+        {
+            ref readonly var from = ref _previous[i];
+            ref readonly var to = ref _segments[i];
+            _pose[i] = to;
+            _pose[i].Position = Vector2.Lerp(from.Position, to.Position, fraction);
+            _pose[i].Angle = from.Angle + (to.Angle - from.Angle) * fraction;
+        }
     }
 
     private void StepCore(bool flat, bool syncSegments)
@@ -461,6 +512,7 @@ public sealed class Ragdoll(int maxSegments, int maxJoints, int maxDrives) : IAr
             FinishVelocitiesAndIntegrate(flat: false);
             SolvePositionsGeneral();
         }
+        MeasureSliding();
         if (syncSegments) SyncToSegments();
         UpdateMetrics(flat, anyTouch, fallTouch);
     }
@@ -526,16 +578,16 @@ public sealed class Ragdoll(int maxSegments, int maxJoints, int maxDrives) : IAr
                         float ox = -hx, oy = -hy;
                         GroundContact* c = contacts + contactCount;
                         contactIsFoot[contactCount++] = isFoot;
-                        c->Segment = i;
+                        c->Segment = (ushort)i;
+                        c->Point = (ushort)(2 * i);
                         c->OffsetX = ox;
                         c->OffsetY = oy;
-                        c->NormalImpulse = 0;
-                        c->TangentImpulse = 0;
+                        c->InvMass = p->InvMass;
+                        c->InvInertia = p->InvInertia;
+                        WarmStart(c, v, 0f, 1f);
                         c->InvMassN = 1f / MathF.FusedMultiplyAdd(ox * ox, p->InvInertia, p->InvMass);
                         c->InvMassT = 1f / MathF.FusedMultiplyAdd(oy * oy, p->InvInertia, p->InvMass);
                         c->Friction = g->Friction;
-                        c->InvMass = p->InvMass;
-                        c->InvInertia = p->InvInertia;
                         c->HalfLenSigned = -halfL;
                         c->Radius = g->StartRadius;
                         touching = true;
@@ -544,16 +596,16 @@ public sealed class Ragdoll(int maxSegments, int maxJoints, int maxDrives) : IAr
                     {
                         GroundContact* c = contacts + contactCount;
                         contactIsFoot[contactCount++] = isFoot;
-                        c->Segment = i;
+                        c->Segment = (ushort)i;
+                        c->Point = (ushort)(2 * i + 1);
                         c->OffsetX = hx;
                         c->OffsetY = hy;
-                        c->NormalImpulse = 0;
-                        c->TangentImpulse = 0;
+                        c->InvMass = p->InvMass;
+                        c->InvInertia = p->InvInertia;
+                        WarmStart(c, v, 0f, 1f);
                         c->InvMassN = 1f / MathF.FusedMultiplyAdd(hx * hx, p->InvInertia, p->InvMass);
                         c->InvMassT = 1f / MathF.FusedMultiplyAdd(hy * hy, p->InvInertia, p->InvMass);
                         c->Friction = g->Friction;
-                        c->InvMass = p->InvMass;
-                        c->InvInertia = p->InvInertia;
                         c->HalfLenSigned = halfL;
                         c->Radius = g->EndRadius;
                         touching = true;
@@ -561,9 +613,9 @@ public sealed class Ragdoll(int maxSegments, int maxJoints, int maxDrives) : IAr
                 }
                 else
                 {
-                    if (AddEndpointContact(i, p, g, ref contactCount, new(-hx, -hy), g->StartRadius, isFoot, isEnd: false))
+                    if (AddEndpointContact(i, p, v, g, ref contactCount, new(-hx, -hy), g->StartRadius, isFoot, isEnd: false))
                         touching = true;
-                    if (halfL > 1e-4f && AddEndpointContact(i, p, g, ref contactCount, new(hx, hy), g->EndRadius, isFoot, isEnd: true))
+                    if (halfL > 1e-4f && AddEndpointContact(i, p, v, g, ref contactCount, new(hx, hy), g->EndRadius, isFoot, isEnd: true))
                         touching = true;
                 }
 
@@ -583,7 +635,7 @@ public sealed class Ragdoll(int maxSegments, int maxJoints, int maxDrives) : IAr
         for (int g = 0; g < 4; g++)
         {
             float target = (groupTouchMask & (1 << g)) != 0 ? 1f : 0f;
-            contactSignal[g] += (target - contactSignal[g]) * 0.25f;
+            contactSignal[g] += (target - contactSignal[g]) * (TimeStep / ContactLag);
         }
     }
 
@@ -627,7 +679,8 @@ public sealed class Ragdoll(int maxSegments, int maxJoints, int maxDrives) : IAr
                 float negM11 = k00 * negInvDet;
 
                 float theta = (posB->Angle - posA->Angle) - j->RefAngle;
-                float tOmega = ClampFast(j->MotorKp * (j->TargetAngle - theta), -j->MaxSpeed, j->MaxSpeed);
+                // Damping acts on the speed relative to the target, so that following it costs no torque.
+                float tOmega = MathF.FusedMultiplyAdd(j->TargetAngle - theta, j->Stiffness / (j->Damping + TimeStep * j->Stiffness), j->TargetSpeed);
                 if (theta < j->MinAngle)
                 {
                     ActiveLimit* al = activeLimits + limitCount++;
@@ -655,17 +708,18 @@ public sealed class Ragdoll(int maxSegments, int maxJoints, int maxDrives) : IAr
                     al->LimitImp = 0f;
                 }
 
-                float px = j->PointImpulse.X * 0.8f;
-                float py = j->PointImpulse.Y * 0.8f;
+                float px = j->PointImpulse.X;
+                float py = j->PointImpulse.Y;
+                float motor = j->MotorImpulse;
 
                 BodyVel* va = vels + pa;
                 BodyVel* vb = vels + pb;
                 va->VX = MathF.FusedMultiplyAdd(-px, posA->InvMass, va->VX);
                 va->VY = MathF.FusedMultiplyAdd(-py, posA->InvMass, va->VY);
-                va->Omega = MathF.FusedMultiplyAdd(-MathF.FusedMultiplyAdd(rAX, py, -rAY * px), invIA, va->Omega);
+                va->Omega = MathF.FusedMultiplyAdd(-MathF.FusedMultiplyAdd(rAX, py, -rAY * px) - motor, invIA, va->Omega);
                 vb->VX = MathF.FusedMultiplyAdd(px, posB->InvMass, vb->VX);
                 vb->VY = MathF.FusedMultiplyAdd(py, posB->InvMass, vb->VY);
-                vb->Omega = MathF.FusedMultiplyAdd(MathF.FusedMultiplyAdd(rBX, py, -rBY * px), invIB, vb->Omega);
+                vb->Omega = MathF.FusedMultiplyAdd(MathF.FusedMultiplyAdd(rBX, py, -rBY * px) + motor, invIB, vb->Omega);
 
                 JointRev* jr = jRev + i;
                 jr->RAX = rAX;
@@ -680,7 +734,7 @@ public sealed class Ragdoll(int maxSegments, int maxJoints, int maxDrives) : IAr
 
                 JointMotor* jm = jMotor + i;
                 jm->TargetOmega = tOmega;
-                jm->MotorImp = 0;
+                jm->MotorImp = motor;
 
                 JointPos* jp = jPos + i;
                 jp->PM00 = 0.8f * negM00;
@@ -731,7 +785,7 @@ public sealed class Ragdoll(int maxSegments, int maxJoints, int maxDrives) : IAr
                     float vaW = va->Omega, vbW = vb->Omega;
                     float maxM = jm->MaxMotorImp;
                     float oldM = jm->MotorImp;
-                    float newM = ClampFast(MathF.FusedMultiplyAdd(jm->TargetOmega - (vbW - vaW), jm->InvKAng, oldM), -maxM, maxM);
+                    float newM = ClampFast(MathF.FusedMultiplyAdd(jm->TargetOmega - (vbW - vaW), jm->InvKAng, oldM * jm->Decay), -maxM, maxM);
                     jm->MotorImp = newM;
                     float dJm = newM - oldM;
                     va->Omega = MathF.FusedMultiplyAdd(-dJm, jm->InvIA, vaW);
@@ -833,7 +887,7 @@ public sealed class Ragdoll(int maxSegments, int maxJoints, int maxDrives) : IAr
                     float vaW = va->Omega, vbW = vb->Omega;
                     float maxM = jm->MaxMotorImp;
                     float oldM = jm->MotorImp;
-                    float newM = ClampFast(MathF.FusedMultiplyAdd(jm->TargetOmega - (vbW - vaW), jm->InvKAng, oldM), -maxM, maxM);
+                    float newM = ClampFast(MathF.FusedMultiplyAdd(jm->TargetOmega - (vbW - vaW), jm->InvKAng, oldM * jm->Decay), -maxM, maxM);
                     jm->MotorImp = newM;
                     float dJm = newM - oldM;
                     va->Omega = MathF.FusedMultiplyAdd(-dJm, jm->InvIA, vaW);
@@ -901,14 +955,13 @@ public sealed class Ragdoll(int maxSegments, int maxJoints, int maxDrives) : IAr
         int segCount = _segmentCount;
         bool exactSinCos = (_steps & 63) == 63;
 
-        float stepEnergy = 0;
+        float stepEnergy = 0, stepRoughness = 0;
         int actuated = 0;
 
         fixed (RagdollJoint* joints = _joints)
         fixed (JointRev* jRev = _jRev)
         fixed (JointMotor* jMot = _jMotor)
         fixed (GroundContact* contacts = _contacts)
-        fixed (byte* contactIsFoot = _contactIsFoot)
         fixed (BodyVel* vels = _vels)
         fixed (BodyPos* pos = _pos)
         {
@@ -922,21 +975,27 @@ public sealed class Ragdoll(int maxSegments, int maxJoints, int maxDrives) : IAr
                 if (j->DriveIndex >= 0 && jm->MaxMotorImp > 0)
                 {
                     float e = jm->MotorImp / jm->MaxMotorImp;
+                    float de = e - j->Effort;
                     j->Effort = e;
                     stepEnergy = MathF.FusedMultiplyAdd(e, e, stepEnergy);
+                    stepRoughness = MathF.FusedMultiplyAdd(de, de, stepRoughness);
                     actuated++;
                 }
             }
-            if (actuated > 0) _energySum += stepEnergy / actuated;
+            if (actuated > 0)
+            {
+                const float perTenth = 0.1f / TimeStep;
+                _energySum += stepEnergy / actuated;
+                _roughnessSum += stepRoughness * (perTenth * perTenth) / actuated;
+            }
 
+            _contactImpulses.AsSpan(0, 2 * segCount).Clear();
             for (int i = 0; i < contactCount; i++)
             {
-                if (contactIsFoot[i] == 0) continue;
                 GroundContact* c = contacts + i;
-                BodyVel* vs = vels + c->Segment;
-                float vpx = MathF.FusedMultiplyAdd(-vs->Omega, c->OffsetY, vs->VX);
-                float vt = flat ? vpx : vpx * c->TangentX + MathF.FusedMultiplyAdd(vs->Omega, c->OffsetX, vs->VY) * c->TangentY;
-                Sliding += MathF.Abs(vt) * TimeStep;
+                _contactImpulses[c->Point] = new(c->NormalImpulse, c->TangentImpulse);
+                BodyPos* p = pos + c->Segment;
+                _contactPoints[i] = new(p->X + c->OffsetX, p->Y + c->OffsetY);
             }
 
             for (int i = 0; i < segCount; i++)
@@ -1114,6 +1173,18 @@ public sealed class Ragdoll(int maxSegments, int maxJoints, int maxDrives) : IAr
         }
     }
 
+    /// <summary>How far the feet on the ground really moved, including what the position solver did; velocities alone would hide that.</summary>
+    private void MeasureSliding()
+    {
+        for (int i = 0; i < _contactCount; i++)
+        {
+            if (_contactIsFoot[i] == 0) continue;
+            ref readonly var c = ref _contacts[i];
+            ref readonly var p = ref _pos[c.Segment];
+            if (c.NormalImpulse > 0) Sliding += MathF.Abs(p.X + p.Cos * c.HalfLenSigned - _contactPoints[i].X);
+        }
+    }
+
     private void UpdateMetrics(bool flat, bool anyTouch, bool fallTouch)
     {
         ref readonly var p0 = ref _pos[0];
@@ -1131,10 +1202,13 @@ public sealed class Ragdoll(int maxSegments, int maxJoints, int maxDrives) : IAr
             (Distance, Fell, Finished) = (0, true, true);
             return;
         }
-        Distance = dist;
-        if (dist > _furthest + 0.1f) (_furthest, _furthestAt) = (dist, Time);
-
         float torsoHeight = p0.Y - (flat ? 0 : Ground.Height(x));
+        float tilt = pitch * (1f / 0.7f);
+        float height = ClampFast((torsoHeight / _initialTorsoHeight - 0.6f) * (1f / 0.3f), 0f, 1f);
+        Progress += (dist - Distance) * MaxFast(0f, 1f - tilt * tilt) * height;
+        Distance = dist;
+        if (dist > _furthest + StallDistance) (_furthest, _furthestAt) = (dist, Time);
+
         if (fallTouch || MathF.Abs(pitch) > MaxTilt || torsoHeight < _initialTorsoHeight * MinTorsoRatio)
         {
             Fell = true;
@@ -1169,7 +1243,7 @@ public sealed class Ragdoll(int maxSegments, int maxJoints, int maxDrives) : IAr
                 int di = j->DriveIndex;
                 if ((uint)di >= (uint)driveCount)
                 {
-                    j->TargetAngle = 0;
+                    FollowCommand(j, -j->Stabilize * (_pos[j->Parent].Angle - j->ParentRestAngle));
                     continue;
                 }
                 RagdollDrive* d = drives + di;
@@ -1179,17 +1253,34 @@ public sealed class Ragdoll(int maxSegments, int maxJoints, int maxDrives) : IAr
 
                 float ownC = (uint)j->OwnContactGroup < 4u ? contacts[j->OwnContactGroup] : 0;
                 float otherC = (uint)j->OtherContactGroup < 4u ? contacts[j->OtherContactGroup] : 0;
-                float reflex = MathF.FusedMultiplyAdd(d->VelGain, vel,
+                // As in walking animals, a leg on the ground rights the trunk and a leg in the air reaches for the next foothold
+                float stance = j->IsLeg ? ownC : 1f, swing = j->IsLeg ? 1f - ownC : 1f;
+                float reflex = MathF.FusedMultiplyAdd(d->VelGain * swing, vel,
                     MathF.FusedMultiplyAdd(d->OtherContactGain, otherC,
                         MathF.FusedMultiplyAdd(d->OwnContactGain, ownC,
-                            MathF.FusedMultiplyAdd(d->PitchVelGain, pitchVel, d->PitchGain * pitchErr))));
+                            stance * MathF.FusedMultiplyAdd(d->PitchVelGain, pitchVel, d->PitchGain * pitchErr))));
 
-                j->TargetAngle = ClampFast(cpg + reflex, j->MinAngle, j->MaxAngle);
+                FollowCommand(j, cpg + reflex);
             }
         }
     }
 
-    private unsafe bool AddEndpointContact(int segmentIndex, BodyPos* p, BodyGeom* g, ref int contactCount, Vector2 offset, float radius, byte isFoot, bool isEnd)
+    /// <summary>
+    /// Moves the target of a muscle toward its command. The command bends off softly toward the ends of the range of motion
+    /// instead of being cut there, and the target lags behind it, so neither ranges nor sensors that switch cause a jerk.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static unsafe void FollowCommand(RagdollJoint* j, float command)
+    {
+        float end = command < 0 ? j->MinAngle : j->MaxAngle;
+        float ratio = command / end; // the neutral pose, 0, is inside the range
+        float soft = command / MathF.Sqrt(MathF.FusedMultiplyAdd(ratio, ratio, 1f));
+        float speed = ClampFast((soft - j->TargetAngle) * (1f / MuscleLag), -j->MaxSpeed, j->MaxSpeed);
+        j->TargetSpeed = speed;
+        j->TargetAngle = MathF.FusedMultiplyAdd(speed, TimeStep, j->TargetAngle);
+    }
+
+    private unsafe bool AddEndpointContact(int segmentIndex, BodyPos* p, BodyVel* v, BodyGeom* g, ref int contactCount, Vector2 offset, float radius, byte isFoot, bool isEnd)
     {
         float depth = Ground.Penetration(new Vector2(p->X, p->Y) + offset, radius, out var normal);
         if (depth <= 0) return false;
@@ -1199,7 +1290,8 @@ public sealed class Ragdoll(int maxSegments, int maxJoints, int maxDrives) : IAr
         _contactIsFoot[contactCount] = isFoot;
         _contacts[contactCount++] = new GroundContact
         {
-            Segment = segmentIndex,
+            Segment = (ushort)segmentIndex,
+            Point = (ushort)(2 * segmentIndex + (isEnd ? 1 : 0)),
             OffsetX = offset.X,
             OffsetY = offset.Y,
             NormalX = normal.X,
@@ -1214,7 +1306,21 @@ public sealed class Ragdoll(int maxSegments, int maxJoints, int maxDrives) : IAr
             HalfLenSigned = isEnd ? g->HalfLength : -g->HalfLength,
             Radius = radius,
         };
+        fixed (GroundContact* c = &_contacts[contactCount - 1]) WarmStart(c, v, normal.X, normal.Y);
         return true;
+    }
+
+    /// <summary>Starts from the impulses of the last step, so that few iterations are enough to carry a heavy body without creeping.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private unsafe void WarmStart(GroundContact* c, BodyVel* v, float nx, float ny)
+    {
+        var last = _contactImpulses[c->Point];
+        c->NormalImpulse = last.X;
+        c->TangentImpulse = last.Y;
+        float jx = nx * last.X + ny * last.Y, jy = ny * last.X - nx * last.Y;
+        v->VX += jx * c->InvMass;
+        v->VY += jy * c->InvMass;
+        v->Omega += (c->OffsetX * jy - c->OffsetY * jx) * c->InvInertia;
     }
 
     private unsafe float ProjectEndpoint(BodyPos* p, Vector2 offset, float radius)

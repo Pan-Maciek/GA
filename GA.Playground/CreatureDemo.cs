@@ -1,7 +1,5 @@
 using System.Numerics;
-using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Media;
 
 namespace GA.Playground;
 
@@ -40,10 +38,11 @@ public struct JointDrive
 [Genome]
 public readonly ref partial struct Creature
 {
-    public const int DriveCount = 5;
+    public const int DriveCount = 8;
 
-    [Gene, Domain(0.8, 3.2), GaussianMutation(0.15), BlendCrossover] public partial ref float Frequency { get; }
-    [Gene, Domain(-0.35, 0.35), GaussianMutation(0.1), BlendCrossover] public partial ref float Lean { get; }
+    /// <summary>Stride rate within the natural range of the species.</summary>
+    [Gene, Domain(0, 1), GaussianMutation(0.15), BlendCrossover] public partial ref float Tempo { get; }
+    [Gene, Domain(-0.25, 0.25), GaussianMutation(0.1), BlendCrossover] public partial ref float Lean { get; }
     [Gene, Domain(0, 1), GaussianMutation(0.12), BlendCrossover] public partial ref float FrontPairPhase { get; }
     [Gene, Domain(0, 1), GaussianMutation(0.12), BlendCrossover] public partial ref float HindPairPhase { get; }
     [Gene(Length = DriveCount)] public partial Span<JointDrive> Drives { get; }
@@ -56,7 +55,7 @@ public readonly record struct RunResult([Fitness] double Score, [Constraint] dou
 [Problem]
 public sealed partial class RunningProblem(CreatureSpecies species, float gravity, float seconds, float effortPenalty, float maxSliding)
 {
-    public const int MaxSegments = 12, MaxJoints = 11;
+    public const int MaxSegments = 18, MaxJoints = 17;
 
     [Workspace]
     public static Ragdoll CreateBody() => new(MaxSegments, MaxJoints, Creature.DriveCount);
@@ -64,7 +63,7 @@ public sealed partial class RunningProblem(CreatureSpecies species, float gravit
     [Options]
     public GaOptions Options(GaOptions defaults) => defaults with { SkipUnchangedChildren = true };
 
-    /// <summary>Start generation 0 with gentle reflexes and posture offsets so motors don't immediately saturate into flailing.</summary>
+    /// <summary>Start generation 0 with gentle reflexes and posture offsets so muscles don't immediately saturate into flailing.</summary>
     [Initialize]
     public void Init(Creature g, int index)
     {
@@ -82,6 +81,33 @@ public sealed partial class RunningProblem(CreatureSpecies species, float gravit
             d.OtherContactGain *= 0.25f;
             d.VelGain *= 0.25f;
         }
+        if (index % 2 == 0) FoldLegs(drives);
+    }
+
+    /// <summary>
+    /// Gives half of generation 0 the one habit that all running animals share: a leg folds while it swings forward. When it
+    /// swings and how far is left to evolution, and so is everything else.
+    /// </summary>
+    private void FoldLegs(Span<JointDrive> drives)
+    {
+        ReadOnlySpan<(int Hip, int Joint, float Depth)> folds = species switch
+        {
+            CreatureSpecies.Cheetah => [(0, 1, 0.5f), (0, 2, -0.5f), (3, 4, -0.5f), (3, 5, 0.5f)],
+            CreatureSpecies.Human => [(0, 1, -1f)],
+            CreatureSpecies.Ostrich => [(1, 2, 0.5f)], // the thigh hardly moves, so the stride starts at the knee
+            _ => [(0, 1, -0.5f)],
+        };
+        foreach (var (hip, joint, depth) in folds)
+        {
+            ref var h = ref drives[hip];
+            ref var d = ref drives[joint];
+            h.Amplitude = 0.3f + 0.5f * h.Amplitude;
+            // The hip swings forward the fastest at phase 0, a quarter before its foremost point; the fold peaks just before
+            float phase = h.Phase + (depth > 0 ? 0.30f : 0.80f) + (d.Phase - 0.5f) * 0.2f;
+            d.Phase = phase - MathF.Floor(phase);
+            d.Amplitude = MathF.Abs(depth) * (0.4f + d.Amplitude);
+            d.Bias = depth * (0.4f + 2f * MathF.Abs(d.Bias));
+        }
     }
 
     [Evaluate]
@@ -90,24 +116,28 @@ public sealed partial class RunningProblem(CreatureSpecies species, float gravit
         Build(g, body);
         body.RunToEnd();
 
-        // Forward distance is the primary reward; a capped early upright-survival term helps initial bipeds
-        // stay on their feet instead of lunging face-first, without rewarding slow shuffling over real running.
-        double score = body.Distance
+        // Metres count only while the creature carries itself at its natural height and pitch, so crouched shuffling and
+        // lunging lose to running tall. A capped survival term helps the first bipeds to stay on their feet.
+        double score = body.Progress
             + 0.25 * Math.Min(body.Time, 3.0) * body.MeanUpright
-            - effortPenalty * body.MeanEnergy * body.Time;
-        if (!body.Fell && body.Time >= seconds - 0.05f) score += 1.0;
+            - effortPenalty * (body.MeanEnergy + RoughnessWeight * body.MeanRoughness) * body.Time;
+        if (!body.Fell && body.Time >= seconds - 0.05f) score += Math.Clamp(body.Progress / 10, 0, 1); // not for standing still
 
         double sliding = body.Sliding / Math.Max(1.0, body.Distance) - maxSliding;
         return new(score, sliding);
     }
+
+    private const double RoughnessWeight = 1.0; // makes jerky muscles as costly as strong ones
 
     public void Build(Creature g, Ragdoll body)
     {
         body.Clear();
         body.Gravity = gravity;
         body.Duration = seconds;
-        body.StallTime = 3.5f;
-        body.Frequency = g.Frequency;
+        body.StallTime = 1.5f;
+        body.StallDistance = 0.5f;
+        var (slowest, fastest) = StrideRates(species);
+        body.Frequency = slowest + (fastest - slowest) * g.Tempo;
         body.LeanAngle = g.Lean;
         body.SpeciesId = (int)species;
 
@@ -133,122 +163,132 @@ public sealed partial class RunningProblem(CreatureSpecies species, float gravit
         body.Place();
     }
 
+    /// <summary>Strides per second from a jog to a sprint.</summary>
+    private static (float Slowest, float Fastest) StrideRates(CreatureSpecies species) => species switch
+    {
+        CreatureSpecies.Cheetah => (1.6f, 3.3f),
+        CreatureSpecies.Human => (1.2f, 2.2f),
+        CreatureSpecies.Ostrich => (1.1f, 2.2f),
+        _ => (1.6f, 2.6f),
+    };
+
+    // Proportions, masses and ranges of motion follow adult animals. Joint angles are relative to the standing pose;
+    // positive turns the child counterclockwise, which swings a hanging limb forward. The renderer relies on the order of the segments.
+
+    /// <summary>45 kg, 0.8 m at the withers. The flexible back adds to the stride.</summary>
     private static void BuildCheetah(Ragdoll body, float frontPairPhase, float hindPairPhase)
     {
-        body.MaxTilt = 1.25f;
-        body.MinTorsoRatio = 0.35f;
+        body.MaxTilt = 1.1f;
+        body.MinTorsoRatio = 0.45f;
 
-        int torso = body.AddSegment(new(-0.46f, 0.85f), new(0.46f, 0.88f), 0.11f, 0.13f, 12f,
-            SegmentKind.Torso, SegmentLayer.Body, friction: 0.7f, fallOnGround: true);
-        int neck = body.AddSegment(new(0.42f, 0.90f), new(0.62f, 1.06f), 0.08f, 0.065f, 1.4f,
-            SegmentKind.Neck, SegmentLayer.Body, friction: 0.6f, fallOnGround: true);
-        int head = body.AddSegment(new(0.62f, 1.06f), new(0.79f, 1.04f), 0.075f, 0.055f, 1.6f,
-            SegmentKind.Head, SegmentLayer.Body, friction: 0.6f, fallOnGround: true);
-        int tail = body.AddSegment(new(-0.46f, 0.86f), new(-1.02f, 0.96f), 0.045f, 0.025f, 1.2f,
-            SegmentKind.Tail, SegmentLayer.Body, friction: 0.4f);
+        Vector2 back = new(-0.02f, 0.76f), nape = new(0.36f, 0.76f), skull = new(0.55f, 0.93f);
+        Vector2 rump = new(-0.42f, 0.74f), midTail = new(-0.77f, 0.66f), tailTip = new(-1.13f, 0.70f);
+        int loin = body.AddSegment(rump, back, 0.10f, 0.09f, 10.5f, SegmentKind.Torso, SegmentLayer.Body, friction: 0.7f, fallOnGround: true);
+        int chest = body.AddSegment(back, new(0.36f, 0.71f), 0.11f, 0.12f, 15.5f, SegmentKind.Torso, SegmentLayer.Body, friction: 0.7f, fallOnGround: true);
+        int neck = body.AddSegment(nape, skull, 0.07f, 0.055f, 2.4f, SegmentKind.Neck, SegmentLayer.Body, friction: 0.6f, fallOnGround: true);
+        int head = body.AddSegment(skull, new(0.69f, 0.91f), 0.06f, 0.04f, 2.0f, SegmentKind.Head, SegmentLayer.Body, friction: 0.6f, fallOnGround: true);
+        int tail = body.AddSegment(rump, midTail, 0.035f, 0.028f, 0.8f, SegmentKind.Tail, SegmentLayer.Body, friction: 0.4f);
+        int tip = body.AddSegment(midTail, tailTip, 0.028f, 0.022f, 0.45f, SegmentKind.Tail, SegmentLayer.Body, friction: 0.4f);
 
-        body.AddJoint(torso, neck, new(0.42f, 0.90f), -0.35f, 0.35f, maxTorque: 22f, motorKp: 12f);
-        body.AddJoint(neck, head, new(0.62f, 1.06f), -0.3f, 0.3f, maxTorque: 14f, motorKp: 12f);
-        body.AddJoint(torso, tail, new(-0.46f, 0.86f), -0.85f, 0.85f, maxTorque: 28f, motorKp: 12f,
-            driveIndex: 4, phaseOffset: 0f, ownContactGroup: 0, otherContactGroup: 2);
+        // Galloping bends the back far down and extends it a little
+        body.AddJoint(loin, chest, back, -0.65f, 0.35f, maxTorque: 300f, driveIndex: 6, ownContactGroup: 0, otherContactGroup: 2);
+        body.AddJoint(chest, neck, nape, -0.7f, 0.6f, maxTorque: 60f, stabilize: 0.7f);
+        body.AddJoint(neck, head, skull, -0.6f, 0.5f, maxTorque: 25f, stabilize: 0.3f);
+        body.AddJoint(loin, tail, rump, -0.7f, 1.0f, maxTorque: 30f, driveIndex: 7, ownContactGroup: 0, otherContactGroup: 2);
+        body.AddJoint(tail, tip, midTail, -0.8f, 0.8f, maxTorque: 8f, stiffness: 5f);
 
-        AddCheetahFrontLeg(body, torso, SegmentLayer.Near, 0f, ownGroup: 2, otherGroup: 3);
-        AddCheetahFrontLeg(body, torso, SegmentLayer.Far, frontPairPhase, ownGroup: 3, otherGroup: 2);
-        AddCheetahHindLeg(body, torso, SegmentLayer.Near, 0f, ownGroup: 0, otherGroup: 1);
-        AddCheetahHindLeg(body, torso, SegmentLayer.Far, hindPairPhase, ownGroup: 1, otherGroup: 0);
+        AddCheetahFrontLeg(body, chest, SegmentLayer.Near, 0f, ownGroup: 2, otherGroup: 3);
+        AddCheetahFrontLeg(body, chest, SegmentLayer.Far, frontPairPhase, ownGroup: 3, otherGroup: 2);
+        AddCheetahHindLeg(body, loin, SegmentLayer.Near, 0f, ownGroup: 0, otherGroup: 1);
+        AddCheetahHindLeg(body, loin, SegmentLayer.Far, hindPairPhase, ownGroup: 1, otherGroup: 0);
     }
 
-    private static void AddCheetahFrontLeg(Ragdoll body, int torso, SegmentLayer layer, float phaseOffset, int ownGroup, int otherGroup)
+    private static void AddCheetahFrontLeg(Ragdoll body, int chest, SegmentLayer layer, float phaseOffset, int ownGroup, int otherGroup)
     {
-        Vector2 shoulder = new(0.36f, 0.80f), elbow = new(0.30f, 0.44f), paw = new(0.34f, 0.06f);
-        int upper = body.AddSegment(shoulder, elbow, 0.056f, 0.042f, 1.4f, SegmentKind.UpperLeg, layer, friction: 0.8f);
-        int lower = body.AddSegment(elbow, paw, 0.038f, 0.042f, 0.9f, SegmentKind.LowerLeg, layer, friction: 1.45f, isFoot: true, contactGroup: ownGroup);
+        Vector2 shoulder = new(0.32f, 0.68f), elbow = new(0.24f, 0.45f), wrist = new(0.29f, 0.17f), paw = new(0.33f, 0.03f);
+        int upper = body.AddSegment(shoulder, elbow, 0.055f, 0.040f, 1.5f, SegmentKind.UpperLeg, layer, friction: 0.8f);
+        int fore = body.AddSegment(elbow, wrist, 0.038f, 0.026f, 0.8f, SegmentKind.LowerLeg, layer, friction: 0.8f);
+        int foot = body.AddSegment(wrist, paw, 0.025f, 0.030f, 0.3f, SegmentKind.Foot, layer, friction: 1.4f, isFoot: true, contactGroup: ownGroup);
 
-        body.AddJoint(torso, upper, shoulder, -1.15f, 1.3f, maxTorque: 140f, motorKp: 15f, maxSpeed: 14f,
-            driveIndex: 0, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
-        body.AddJoint(upper, lower, elbow, -1.65f, 0.35f, maxTorque: 95f, motorKp: 15f, maxSpeed: 14f,
-            driveIndex: 1, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
+        // The shoulder blade slides on the ribs, hence the wide swing. Elbows fold forward, wrists fold back.
+        body.AddJoint(chest, upper, shoulder, -0.85f, 1.25f, maxTorque: 200f, driveIndex: 0, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
+        body.AddJoint(upper, fore, elbow, -0.50f, 1.70f, maxTorque: 150f, driveIndex: 1, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
+        body.AddJoint(fore, foot, wrist, -1.60f, 0.70f, maxTorque: 60f, maxSpeed: 18f, driveIndex: 2, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
     }
 
-    private static void AddCheetahHindLeg(Ragdoll body, int torso, SegmentLayer layer, float phaseOffset, int ownGroup, int otherGroup)
+    private static void AddCheetahHindLeg(Ragdoll body, int loin, SegmentLayer layer, float phaseOffset, int ownGroup, int otherGroup)
     {
-        Vector2 hip = new(-0.36f, 0.80f), knee = new(-0.25f, 0.44f), paw = new(-0.38f, 0.06f);
-        int upper = body.AddSegment(hip, knee, 0.068f, 0.048f, 1.8f, SegmentKind.UpperLeg, layer, friction: 0.8f);
-        int lower = body.AddSegment(knee, paw, 0.044f, 0.044f, 1.0f, SegmentKind.LowerLeg, layer, friction: 1.5f, isFoot: true, contactGroup: ownGroup);
+        Vector2 hip = new(-0.36f, 0.72f), knee = new(-0.23f, 0.47f), hock = new(-0.43f, 0.24f), paw = new(-0.36f, 0.03f);
+        int thigh = body.AddSegment(hip, knee, 0.080f, 0.050f, 3.2f, SegmentKind.UpperLeg, layer, friction: 0.8f);
+        int shank = body.AddSegment(knee, hock, 0.045f, 0.025f, 1.3f, SegmentKind.LowerLeg, layer, friction: 0.8f);
+        int foot = body.AddSegment(hock, paw, 0.025f, 0.030f, 0.5f, SegmentKind.Foot, layer, friction: 1.4f, isFoot: true, contactGroup: ownGroup);
 
-        body.AddJoint(torso, upper, hip, -1.25f, 1.25f, maxTorque: 165f, motorKp: 15f, maxSpeed: 14f,
-            driveIndex: 2, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
-        body.AddJoint(upper, lower, knee, -1.45f, 0.55f, maxTorque: 115f, motorKp: 15f, maxSpeed: 14f,
-            driveIndex: 3, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
+        // Knees fold back, hocks fold forward: the leg shortens like a pantograph
+        body.AddJoint(loin, thigh, hip, -0.95f, 1.10f, maxTorque: 260f, driveIndex: 3, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
+        body.AddJoint(thigh, shank, knee, -0.95f, 0.95f, maxTorque: 210f, driveIndex: 4, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
+        body.AddJoint(shank, foot, hock, -0.90f, 0.95f, maxTorque: 140f, maxSpeed: 18f, driveIndex: 5, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
     }
 
+    /// <summary>70 kg, 1.75 m, with the segment lengths and masses of the anthropometric tables.</summary>
     private static void BuildHuman(Ragdoll body)
     {
-        body.MaxTilt = 1.2f;
-        body.MinTorsoRatio = 0.46f;
+        body.MaxTilt = 1.0f;
+        body.MinTorsoRatio = 0.55f;
 
-        // Slight athletic forward lean and flexed knees so neutral pose (theta = 0) is shock-absorbing, not locked straight
-        int torso = body.AddSegment(new(0f, 0.89f), new(0.08f, 1.42f), 0.10f, 0.12f, 16f,
-            SegmentKind.Torso, SegmentLayer.Body, friction: 0.7f, fallOnGround: true);
-        int head = body.AddSegment(new(0.08f, 1.48f), new(0.10f, 1.62f), 0.095f, 0.095f, 2.8f,
-            SegmentKind.Head, SegmentLayer.Body, friction: 0.6f, fallOnGround: true);
-        body.AddJoint(torso, head, new(0.08f, 1.45f), -0.35f, 0.35f, maxTorque: 24f, motorKp: 14f);
+        Vector2 neck = new(0.045f, 1.47f);
+        int torso = body.AddSegment(new(0f, 0.93f), new(0.04f, 1.44f), 0.10f, 0.10f, 34f, SegmentKind.Torso, SegmentLayer.Body, friction: 0.7f, fallOnGround: true);
+        int head = body.AddSegment(neck, new(0.075f, 1.64f), 0.055f, 0.10f, 5.5f, SegmentKind.Head, SegmentLayer.Body, friction: 0.6f, fallOnGround: true);
+        body.AddJoint(torso, head, neck, -0.7f, 0.7f, maxTorque: 45f, stabilize: 0.8f);
 
         AddHumanLeg(body, torso, SegmentLayer.Near, 0f, ownGroup: 0, otherGroup: 1);
         AddHumanLeg(body, torso, SegmentLayer.Far, 0.5f, ownGroup: 1, otherGroup: 0);
 
-        // Counter-swinging sprinter arms (phase shifted by 0.5 relative to same-side leg)
+        // Arms swing against the leg on the same side
         AddHumanArm(body, torso, SegmentLayer.Near, 0.5f, ownGroup: 0, otherGroup: 1);
         AddHumanArm(body, torso, SegmentLayer.Far, 0f, ownGroup: 1, otherGroup: 0);
     }
 
     private static void AddHumanLeg(Ragdoll body, int torso, SegmentLayer layer, float phaseOffset, int ownGroup, int otherGroup)
     {
-        Vector2 hip = new(0f, 0.89f), knee = new(0.10f, 0.48f), ankle = new(0.01f, 0.09f);
-        int thigh = body.AddSegment(hip, knee, 0.072f, 0.052f, 3.8f, SegmentKind.UpperLeg, layer, friction: 0.8f);
-        int shin = body.AddSegment(knee, ankle, 0.048f, 0.036f, 2.2f, SegmentKind.LowerLeg, layer, friction: 0.8f);
-        int foot = body.AddSegment(new(-0.04f, 0.055f), new(0.18f, 0.055f), 0.038f, 0.035f, 1.0f,
-            SegmentKind.Foot, layer, friction: 1.5f, isFoot: true, contactGroup: ownGroup);
+        // Slightly bent, so that the standing pose can already absorb a shock
+        Vector2 hip = new(0f, 0.91f), knee = new(0.08f, 0.50f), ankle = new(-0.01f, 0.09f);
+        int thigh = body.AddSegment(hip, knee, 0.080f, 0.055f, 7.0f, SegmentKind.UpperLeg, layer, friction: 0.8f);
+        int shin = body.AddSegment(knee, ankle, 0.052f, 0.036f, 3.2f, SegmentKind.LowerLeg, layer, friction: 0.8f);
+        int foot = body.AddSegment(new(-0.045f, 0.035f), new(0.165f, 0.030f), 0.035f, 0.030f, 1.0f,
+            SegmentKind.Foot, layer, friction: 1.3f, isFoot: true, contactGroup: ownGroup);
 
-        body.AddJoint(torso, thigh, hip, -1.1f, 1.35f, maxTorque: 240f, motorKp: 16f, maxSpeed: 15f,
-            driveIndex: 0, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
-        // Knee starts ~25 deg flexed: can extend straight (+0.44) and flex deeply backward (-1.65)
-        body.AddJoint(thigh, shin, knee, -1.65f, 0.44f, maxTorque: 195f, motorKp: 16f, maxSpeed: 15f,
-            driveIndex: 1, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
-        body.AddJoint(shin, foot, ankle, -0.75f, 0.7f, maxTorque: 115f, motorKp: 15f, maxSpeed: 13f,
-            driveIndex: 2, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
+        // Hip: 25 deg back, 100 deg forward. Knee: straight to 135 deg. Ankle: toes 45 deg down, 25 deg up.
+        body.AddJoint(torso, thigh, hip, -0.65f, 1.55f, maxTorque: 260f, driveIndex: 0, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
+        body.AddJoint(thigh, shin, knee, -1.95f, 0.38f, maxTorque: 250f, maxSpeed: 16f, driveIndex: 1, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
+        body.AddJoint(shin, foot, ankle, -0.80f, 0.55f, maxTorque: 190f, driveIndex: 2, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
     }
 
     private static void AddHumanArm(Ragdoll body, int torso, SegmentLayer layer, float phaseOffset, int ownGroup, int otherGroup)
     {
-        Vector2 shoulder = new(0.07f, 1.36f), elbow = new(0.05f, 1.09f), hand = new(0.26f, 1.12f);
-        int upper = body.AddSegment(shoulder, elbow, 0.042f, 0.034f, 0.8f, SegmentKind.Arm, layer, friction: 0.5f);
-        int lower = body.AddSegment(elbow, hand, 0.033f, 0.026f, 0.5f, SegmentKind.Arm, layer, friction: 0.5f);
-        body.AddJoint(torso, upper, shoulder, -1.1f, 1.2f, maxTorque: 26f, motorKp: 12f, maxSpeed: 12f,
-            driveIndex: 3, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
-        body.AddJoint(upper, lower, elbow, -0.7f, 0.8f, maxTorque: 14f, motorKp: 12f, maxSpeed: 12f,
-            driveIndex: 4, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
+        Vector2 shoulder = new(0.03f, 1.40f), elbow = new(-0.01f, 1.11f), hand = new(0.30f, 1.16f);
+        int upper = body.AddSegment(shoulder, elbow, 0.048f, 0.036f, 2.0f, SegmentKind.Arm, layer, friction: 0.5f);
+        int fore = body.AddSegment(elbow, hand, 0.034f, 0.032f, 1.5f, SegmentKind.Arm, layer, friction: 0.5f);
+        body.AddJoint(torso, upper, shoulder, -1.0f, 1.0f, maxTorque: 45f, maxSpeed: 10f, driveIndex: 3, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
+        body.AddJoint(upper, fore, elbow, -0.8f, 0.7f, maxTorque: 25f, maxSpeed: 10f, driveIndex: 4, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
     }
 
+    /// <summary>100 kg, 2.3 m tall. The short thigh hardly moves; the long shank and foot make the stride.</summary>
     private static void BuildOstrich(Ragdoll body)
     {
-        body.MaxTilt = 1.15f;
-        body.MinTorsoRatio = 0.45f;
+        body.MaxTilt = 0.95f;
+        body.MinTorsoRatio = 0.55f;
 
-        int torso = body.AddSegment(new(-0.26f, 0.98f), new(0.28f, 1.06f), 0.14f, 0.16f, 17f,
-            SegmentKind.Torso, SegmentLayer.Body, friction: 0.7f, fallOnGround: true);
-        int neck = body.AddSegment(new(0.22f, 1.12f), new(0.34f, 1.66f), 0.052f, 0.036f, 1.6f,
-            SegmentKind.Neck, SegmentLayer.Body, friction: 0.5f, fallOnGround: true);
-        int head = body.AddSegment(new(0.34f, 1.66f), new(0.51f, 1.66f), 0.052f, 0.022f, 0.85f,
-            SegmentKind.Head, SegmentLayer.Body, friction: 0.5f, fallOnGround: true);
-        int tail = body.AddSegment(new(-0.26f, 0.98f), new(-0.50f, 0.94f), 0.09f, 0.06f, 0.9f,
-            SegmentKind.Tail, SegmentLayer.Body, friction: 0.4f);
+        Vector2 throat = new(0.36f, 1.24f), midNeck = new(0.52f, 1.68f), skull = new(0.50f, 2.18f), rump = new(-0.42f, 1.16f);
+        int torso = body.AddSegment(new(-0.40f, 1.15f), new(0.30f, 1.17f), 0.17f, 0.18f, 64f, SegmentKind.Torso, SegmentLayer.Body, friction: 0.7f, fallOnGround: true);
+        int neck = body.AddSegment(throat, midNeck, 0.065f, 0.042f, 3.0f, SegmentKind.Neck, SegmentLayer.Body, friction: 0.5f, fallOnGround: true);
+        int upperNeck = body.AddSegment(midNeck, skull, 0.040f, 0.032f, 1.6f, SegmentKind.Neck, SegmentLayer.Body, friction: 0.5f, fallOnGround: true);
+        int head = body.AddSegment(skull, new(0.66f, 2.16f), 0.045f, 0.018f, 0.8f, SegmentKind.Head, SegmentLayer.Body, friction: 0.5f, fallOnGround: true);
+        int tail = body.AddSegment(rump, new(-0.66f, 1.20f), 0.08f, 0.05f, 0.8f, SegmentKind.Tail, SegmentLayer.Body, friction: 0.4f);
 
-        body.AddJoint(torso, neck, new(0.22f, 1.12f), -0.45f, 0.45f, maxTorque: 35f, motorKp: 14f,
-            driveIndex: 3, phaseOffset: 0f, ownContactGroup: 0, otherContactGroup: 1);
-        body.AddJoint(neck, head, new(0.34f, 1.66f), -0.3f, 0.3f, maxTorque: 14f, motorKp: 12f);
-        body.AddJoint(torso, tail, new(-0.26f, 0.98f), -0.45f, 0.45f, maxTorque: 18f, motorKp: 10f,
-            driveIndex: 4, phaseOffset: 0f, ownContactGroup: 0, otherContactGroup: 1);
+        body.AddJoint(torso, neck, throat, -0.6f, 0.6f, maxTorque: 110f, driveIndex: 4, ownContactGroup: 0, otherContactGroup: 1);
+        body.AddJoint(neck, upperNeck, midNeck, -0.7f, 0.7f, maxTorque: 45f, stabilize: 0.6f);
+        body.AddJoint(upperNeck, head, skull, -0.8f, 0.8f, maxTorque: 12f, stabilize: 1f);
+        body.AddJoint(torso, tail, rump, -0.45f, 0.45f, maxTorque: 18f);
 
         AddOstrichLeg(body, torso, SegmentLayer.Near, 0f, ownGroup: 0, otherGroup: 1);
         AddOstrichLeg(body, torso, SegmentLayer.Far, 0.5f, ownGroup: 1, otherGroup: 0);
@@ -256,58 +296,62 @@ public sealed partial class RunningProblem(CreatureSpecies species, float gravit
 
     private static void AddOstrichLeg(Ragdoll body, int torso, SegmentLayer layer, float phaseOffset, int ownGroup, int otherGroup)
     {
-        // Foot sits directly beneath the combined torso+neck CoM so neutral pose is balanced
-        Vector2 hip = new(0.02f, 0.95f), hock = new(-0.09f, 0.54f), ankle = new(0.02f, 0.09f);
-        int upper = body.AddSegment(hip, hock, 0.068f, 0.042f, 3.2f, SegmentKind.UpperLeg, layer, friction: 0.8f);
-        int lower = body.AddSegment(hock, ankle, 0.038f, 0.030f, 1.6f, SegmentKind.LowerLeg, layer, friction: 0.8f);
-        int foot = body.AddSegment(new(-0.04f, 0.055f), new(0.17f, 0.055f), 0.034f, 0.028f, 0.9f,
-            SegmentKind.Foot, layer, friction: 1.5f, isFoot: true, contactGroup: ownGroup);
+        Vector2 hip = new(-0.06f, 1.14f), knee = new(0.16f, 0.93f), ankle = new(-0.16f, 0.54f), toes = new(-0.02f, 0.09f);
+        int femur = body.AddSegment(hip, knee, 0.13f, 0.090f, 6.5f, SegmentKind.UpperLeg, layer, friction: 0.8f);
+        int shank = body.AddSegment(knee, ankle, 0.085f, 0.036f, 4.4f, SegmentKind.LowerLeg, layer, friction: 0.8f);
+        int shaft = body.AddSegment(ankle, toes, 0.034f, 0.030f, 1.5f, SegmentKind.LowerLeg, layer, friction: 0.8f);
+        int toe = body.AddSegment(new(-0.03f, 0.045f), new(0.17f, 0.025f), 0.035f, 0.025f, 0.5f,
+            SegmentKind.Foot, layer, friction: 1.4f, isFoot: true, contactGroup: ownGroup);
 
-        body.AddJoint(torso, upper, hip, -1.15f, 1.35f, maxTorque: 210f, motorKp: 16f, maxSpeed: 15f,
-            driveIndex: 0, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
-        // Bird "backward knee" (intertarsal joint): extends straight (-0.48) and folds forward (+1.55)
-        body.AddJoint(upper, lower, hock, -0.48f, 1.55f, maxTorque: 165f, motorKp: 16f, maxSpeed: 15f,
-            driveIndex: 1, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
-        body.AddJoint(lower, foot, ankle, -0.75f, 0.70f, maxTorque: 100f, motorKp: 15f, maxSpeed: 13f,
-            driveIndex: 2, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
+        // What looks like a knee that bends the wrong way is the ankle; the real knee hides under the wing
+        body.AddJoint(torso, femur, hip, -0.70f, 0.40f, maxTorque: 480f, driveIndex: 0, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
+        body.AddJoint(femur, shank, knee, -1.05f, 1.05f, maxTorque: 460f, driveIndex: 1, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
+        body.AddJoint(shank, shaft, ankle, -0.85f, 1.60f, maxTorque: 340f, maxSpeed: 16f, driveIndex: 2, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
+        body.AddJoint(shaft, toe, toes, -1.20f, 0.90f, maxTorque: 110f, maxSpeed: 16f, driveIndex: 3, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
     }
 
+    /// <summary>50 kg red kangaroo: long shanks and feet, and a tail heavy enough to balance the trunk.</summary>
     private static void BuildKangaroo(Ragdoll body)
     {
-        body.MaxTilt = 1.25f;
-        body.MinTorsoRatio = 0.42f;
+        body.MaxTilt = 1.0f;
+        body.MinTorsoRatio = 0.5f;
 
-        int torso = body.AddSegment(new(-0.16f, 0.72f), new(0.24f, 1.14f), 0.14f, 0.11f, 15.5f,
-            SegmentKind.Torso, SegmentLayer.Body, friction: 0.7f, fallOnGround: true);
-        int head = body.AddSegment(new(0.24f, 1.18f), new(0.45f, 1.24f), 0.078f, 0.048f, 1.9f,
-            SegmentKind.Head, SegmentLayer.Body, friction: 0.6f, fallOnGround: true);
-        int tail = body.AddSegment(new(-0.18f, 0.70f), new(-0.92f, 0.36f), 0.082f, 0.034f, 4.2f,
-            SegmentKind.Tail, SegmentLayer.Body, friction: 0.45f);
+        Vector2 throat = new(0.36f, 1.06f), skull = new(0.47f, 1.24f), rump = new(-0.20f, 0.68f), midTail = new(-0.60f, 0.46f), tailTip = new(-1.08f, 0.33f);
+        int torso = body.AddSegment(new(-0.13f, 0.72f), new(0.33f, 1.00f), 0.15f, 0.10f, 24f, SegmentKind.Torso, SegmentLayer.Body, friction: 0.7f, fallOnGround: true);
+        int neck = body.AddSegment(throat, skull, 0.065f, 0.050f, 1.8f, SegmentKind.Neck, SegmentLayer.Body, friction: 0.6f, fallOnGround: true);
+        int head = body.AddSegment(skull, new(0.64f, 1.21f), 0.060f, 0.032f, 1.4f, SegmentKind.Head, SegmentLayer.Body, friction: 0.6f, fallOnGround: true);
+        int tail = body.AddSegment(rump, midTail, 0.085f, 0.055f, 3.8f, SegmentKind.Tail, SegmentLayer.Body, friction: 0.45f);
+        int tip = body.AddSegment(midTail, tailTip, 0.052f, 0.026f, 1.8f, SegmentKind.Tail, SegmentLayer.Body, friction: 0.45f);
 
-        body.AddJoint(torso, head, new(0.24f, 1.16f), -0.35f, 0.35f, maxTorque: 22f, motorKp: 14f,
-            driveIndex: 4, phaseOffset: 0f, ownContactGroup: 0, otherContactGroup: 1);
-        body.AddJoint(torso, tail, new(-0.18f, 0.70f), -0.85f, 0.85f, maxTorque: 95f, motorKp: 14f, maxSpeed: 12f,
-            driveIndex: 3, phaseOffset: 0f, ownContactGroup: 0, otherContactGroup: 1);
+        body.AddJoint(torso, neck, throat, -0.6f, 0.6f, maxTorque: 45f, stabilize: 0.6f);
+        body.AddJoint(neck, head, skull, -0.6f, 0.6f, maxTorque: 18f, stabilize: 0.4f);
+        body.AddJoint(torso, tail, rump, -0.70f, 0.80f, maxTorque: 170f, driveIndex: 3, ownContactGroup: 0, otherContactGroup: 1);
+        body.AddJoint(tail, tip, midTail, -0.50f, 0.70f, maxTorque: 40f, stiffness: 45f);
 
-        // Synchronized hind legs (0 phase offset) for hopping
+        // The hind legs hop almost together
         AddKangarooLeg(body, torso, SegmentLayer.Near, 0f, ownGroup: 0, otherGroup: 1);
-        AddKangarooLeg(body, torso, SegmentLayer.Far, 0f, ownGroup: 1, otherGroup: 0);
+        AddKangarooLeg(body, torso, SegmentLayer.Far, 0.02f, ownGroup: 1, otherGroup: 0);
+
+        Vector2 shoulder = new(0.30f, 0.94f), paw = new(0.40f, 0.72f);
+        foreach (var layer in (ReadOnlySpan<SegmentLayer>)[SegmentLayer.Near, SegmentLayer.Far])
+        {
+            int arm = body.AddSegment(shoulder, paw, 0.035f, 0.022f, 0.6f, SegmentKind.Arm, layer, friction: 0.5f);
+            body.AddJoint(torso, arm, shoulder, -0.8f, 0.8f, maxTorque: 8f, stiffness: 7f);
+        }
     }
 
     private static void AddKangarooLeg(Ragdoll body, int torso, SegmentLayer layer, float phaseOffset, int ownGroup, int otherGroup)
     {
-        Vector2 hip = new(-0.12f, 0.70f), knee = new(0.10f, 0.44f), ankle = new(-0.08f, 0.09f);
-        int thigh = body.AddSegment(hip, knee, 0.075f, 0.052f, 3.6f, SegmentKind.UpperLeg, layer, friction: 0.8f);
-        int shin = body.AddSegment(knee, ankle, 0.048f, 0.034f, 1.9f, SegmentKind.LowerLeg, layer, friction: 0.8f);
-        int foot = body.AddSegment(new(-0.10f, 0.055f), new(0.22f, 0.055f), 0.038f, 0.032f, 1.1f,
-            SegmentKind.Foot, layer, friction: 1.5f, isFoot: true, contactGroup: ownGroup);
+        Vector2 hip = new(-0.09f, 0.68f), knee = new(0.18f, 0.49f), ankle = new(-0.19f, 0.12f);
+        int thigh = body.AddSegment(hip, knee, 0.12f, 0.065f, 4.6f, SegmentKind.UpperLeg, layer, friction: 0.8f);
+        int shin = body.AddSegment(knee, ankle, 0.055f, 0.032f, 2.0f, SegmentKind.LowerLeg, layer, friction: 0.8f);
+        int foot = body.AddSegment(new(-0.20f, 0.075f), new(0.18f, 0.025f), 0.032f, 0.025f, 1.0f,
+            SegmentKind.Foot, layer, friction: 1.4f, isFoot: true, contactGroup: ownGroup);
 
-        body.AddJoint(torso, thigh, hip, -1.1f, 1.25f, maxTorque: 200f, motorKp: 16f, maxSpeed: 14f,
-            driveIndex: 0, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
-        body.AddJoint(thigh, shin, knee, -1.6f, 0.45f, maxTorque: 170f, motorKp: 16f, maxSpeed: 14f,
-            driveIndex: 1, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
-        body.AddJoint(shin, foot, ankle, -0.95f, 0.75f, maxTorque: 130f, motorKp: 16f, maxSpeed: 14f,
-            driveIndex: 2, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
+        // Deeply folded at rest, so there is much more room to extend than to flex
+        body.AddJoint(torso, thigh, hip, -1.25f, 0.55f, maxTorque: 300f, driveIndex: 0, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
+        body.AddJoint(thigh, shin, knee, -0.60f, 1.25f, maxTorque: 280f, driveIndex: 1, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
+        body.AddJoint(shin, foot, ankle, -1.35f, 0.45f, maxTorque: 260f, maxSpeed: 16f, driveIndex: 2, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
     }
 }
 
@@ -318,7 +362,7 @@ public sealed class CreaturePage : DemoPage<Creature, ArenaFrame<Ragdoll>>
     private static readonly string[] SpeciesNames =
         ["Cheetah (quadruped)", "Runner (human biped)", "Ostrich (bird biped)", "Kangaroo (hopper)"];
 
-    private readonly Arena<Ragdoll> _arena = new(CreatureRenderer.Draw, 4.6);
+    private readonly Arena<Ragdoll> _arena = new(CreatureRenderer.Draw, 3.7);
     private readonly ComboBox _species;
     private readonly NumericUpDown _gravity, _seconds, _effort, _sliding;
     private CreatureSpecies _lastSpecies;
@@ -326,7 +370,7 @@ public sealed class CreaturePage : DemoPage<Creature, ArenaFrame<Ragdoll>>
 
     protected override bool HasConstraints => true;
 
-    public CreaturePage() : base(new EngineDefaults(Population: 160, Tournament: 3, MutationRate: 0.10, GenerationsPerSecond: 10))
+    public CreaturePage() : base(new EngineDefaults(Population: 160, Tournament: 3, MutationRate: 0.04, CrossoverRate: 0.5, GenerationsPerSecond: 10))
     {
         _species = new ComboBox { ItemsSource = SpeciesNames, SelectedIndex = 0 };
         _species.SelectionChanged += (_, _) => RestartIfActive();
@@ -334,10 +378,10 @@ public sealed class CreaturePage : DemoPage<Creature, ArenaFrame<Ragdoll>>
         _gravity = AddNumber("Gravity (m/s²)", 1, 25, 9.8, 0.2);
         _seconds = AddNumber("Seconds", 4, 25, 10, 1);
         _effort = AddNumber("Effort penalty (%)", 0, 100, 15, 5);
-        _sliding = AddNumber("Max. sliding (%)", 0, 1000, 60, 5);
+        _sliding = AddNumber("Max. sliding (%)", 0, 1000, 20, 5);
 
         Build("Running Creatures", Group("Race arena", Ui.Well(_arena)),
-            "Articulated creatures learning to run with a rhythmic CPG and balance reflexes. Try switching species or lowering gravity to the Moon (1.6 m/s²).");
+            "Creatures with the proportions, muscles and joints of real animals learn to run with a rhythm and balance reflexes. Metres count only in a natural posture. Try switching species or lowering gravity to the Moon (1.6 m/s²).");
     }
 
     private CreatureSpecies SelectedSpecies => SpeciesList[Math.Clamp(_species.SelectedIndex, 0, SpeciesList.Length - 1)];
@@ -369,298 +413,4 @@ public sealed class CreaturePage : DemoPage<Creature, ArenaFrame<Ragdoll>>
     }
 
     protected override void Show(ArenaFrame<Ragdoll> frame) => _arena.Show(frame);
-}
-
-/// <summary>Depth-layered 2D silhouette renderer for each articulated creature species.</summary>
-internal static class CreatureRenderer
-{
-    private readonly record struct Palette(
-        IBrush Body, IBrush NearLimb, IBrush FarLimb, IBrush Accent, IBrush Detail,
-        IPen Outline, IPen FarOutline, IBrush Eye, IBrush FootNear, IBrush FootFar);
-
-    private static readonly IBrush EyeDark = new SolidColorBrush(Color.Parse("#0F172A"));
-    private static readonly IBrush EyeLight = new SolidColorBrush(Color.Parse("#F8FAFC"));
-    private static readonly IBrush DustBrush = new SolidColorBrush(Color.Parse("#94A3B8"), 0.45);
-    private static readonly IBrush ShortsNear = new SolidColorBrush(Color.Parse("#1E293B"));
-    private static readonly IBrush ShortsFar = new SolidColorBrush(Color.Parse("#0F172A"));
-    private static readonly IBrush HairBrush = new SolidColorBrush(Color.Parse("#3B2314"));
-    private static readonly IBrush SoleBrush = new SolidColorBrush(Color.Parse("#F8FAFC"), 0.85);
-    private static readonly IBrush SpotBrush = new SolidColorBrush(Color.Parse("#3B2410"), 0.72);
-    private static readonly IBrush BeakBrush = new SolidColorBrush(Color.Parse("#F59E0B"));
-    private static readonly IBrush PlumeBrush = new SolidColorBrush(Color.Parse("#E2E8F0"));
-    private static readonly IBrush WingBrush = new SolidColorBrush(Color.Parse("#374151"));
-    private static readonly IBrush BellyBrush = new SolidColorBrush(Color.Parse("#F3DFC1"), 0.85);
-
-    private static readonly Palette[] Palettes =
-    [
-        // Cheetah
-        new(
-            Body: new SolidColorBrush(Color.Parse("#E4A537")),
-            NearLimb: new SolidColorBrush(Color.Parse("#F0B84D")),
-            FarLimb: new SolidColorBrush(Color.Parse("#A66F1B")),
-            Accent: new SolidColorBrush(Color.Parse("#1E1B18")),
-            Detail: new SolidColorBrush(Color.Parse("#F7DFA0")),
-            Outline: new Pen(new SolidColorBrush(Color.Parse("#5C3A0E")), 1.6),
-            FarOutline: new Pen(new SolidColorBrush(Color.Parse("#452A08")), 1.4),
-            Eye: EyeDark,
-            FootNear: new SolidColorBrush(Color.Parse("#D99B2E")),
-            FootFar: new SolidColorBrush(Color.Parse("#8C5B13"))),
-        // Human
-        new(
-            Body: new SolidColorBrush(Color.Parse("#2563EB")),
-            NearLimb: new SolidColorBrush(Color.Parse("#EAB58E")),
-            FarLimb: new SolidColorBrush(Color.Parse("#BA8460")),
-            Accent: new SolidColorBrush(Color.Parse("#60A5FA")),
-            Detail: new SolidColorBrush(Color.Parse("#1D4ED8")),
-            Outline: new Pen(new SolidColorBrush(Color.Parse("#1E293B"), 0.75), 1.5),
-            FarOutline: new Pen(new SolidColorBrush(Color.Parse("#1E293B"), 0.65), 1.3),
-            Eye: EyeDark,
-            FootNear: new SolidColorBrush(Color.Parse("#EF4444")),
-            FootFar: new SolidColorBrush(Color.Parse("#991B1B"))),
-        // Ostrich
-        new(
-            Body: new SolidColorBrush(Color.Parse("#1F2937")),
-            NearLimb: new SolidColorBrush(Color.Parse("#E4AA8F")),
-            FarLimb: new SolidColorBrush(Color.Parse("#B37C63")),
-            Accent: PlumeBrush,
-            Detail: WingBrush,
-            Outline: new Pen(new SolidColorBrush(Color.Parse("#0F172A"), 0.8), 1.5),
-            FarOutline: new Pen(new SolidColorBrush(Color.Parse("#3B2820"), 0.7), 1.3),
-            Eye: EyeDark,
-            FootNear: new SolidColorBrush(Color.Parse("#C98E73")),
-            FootFar: new SolidColorBrush(Color.Parse("#96644E"))),
-        // Kangaroo
-        new(
-            Body: new SolidColorBrush(Color.Parse("#C86D3B")),
-            NearLimb: new SolidColorBrush(Color.Parse("#DC7F4B")),
-            FarLimb: new SolidColorBrush(Color.Parse("#8F4A23")),
-            Accent: BellyBrush,
-            Detail: new SolidColorBrush(Color.Parse("#5C2D12")),
-            Outline: new Pen(new SolidColorBrush(Color.Parse("#4A220D")), 1.6),
-            FarOutline: new Pen(new SolidColorBrush(Color.Parse("#381808")), 1.4),
-            Eye: EyeDark,
-            FootNear: new SolidColorBrush(Color.Parse("#9E4F24")),
-            FootFar: new SolidColorBrush(Color.Parse("#6E3415"))),
-    ];
-
-    public static void Draw(DrawingContext context, Ragdoll body, Func<Vector2, Point> toScreen, double scale)
-    {
-        var species = (CreatureSpecies)body.SpeciesId;
-        var palette = Palettes[Math.Clamp(body.SpeciesId, 0, Palettes.Length - 1)];
-
-        // Depth-layered passes: Far limbs -> Body/Head/Tail -> Near limbs
-        DrawLayer(context, body, species, palette, SegmentLayer.Far, toScreen, scale);
-        DrawLayer(context, body, species, palette, SegmentLayer.Body, toScreen, scale);
-        DrawLayer(context, body, species, palette, SegmentLayer.Near, toScreen, scale);
-    }
-
-    private static void DrawLayer(
-        DrawingContext context, Ragdoll body, CreatureSpecies species, in Palette p,
-        SegmentLayer layer, Func<Vector2, Point> toScreen, double scale)
-    {
-        foreach (ref readonly var s in body.Segments)
-        {
-            if (s.Layer != layer) continue;
-
-            if (s.IsFoot && s.Touching)
-            {
-                var contactPt = toScreen(s.EndPoint - new Vector2(0, s.EndRadius * 0.6f));
-                context.DrawEllipse(DustBrush, null, contactPt, 5.5, 2.2);
-            }
-
-            switch (s.Kind)
-            {
-                case SegmentKind.Torso:
-                    DrawTorso(context, in s, species, in p, toScreen, scale);
-                    break;
-                case SegmentKind.Neck:
-                    var neckBrush = species == CreatureSpecies.Ostrich ? p.NearLimb : p.Body;
-                    DrawCapsule(context, s.StartPoint, s.EndPoint, s.StartRadius, s.EndRadius, neckBrush, p.Outline, toScreen, scale);
-                    break;
-                case SegmentKind.Head:
-                    DrawHead(context, in s, species, in p, toScreen, scale);
-                    break;
-                case SegmentKind.Tail:
-                    DrawTail(context, in s, species, in p, toScreen, scale);
-                    break;
-                case SegmentKind.Arm:
-                    DrawCapsule(context, s.StartPoint, s.EndPoint, s.StartRadius, s.EndRadius,
-                        layer == SegmentLayer.Near ? p.NearLimb : p.FarLimb,
-                        layer == SegmentLayer.Near ? p.Outline : p.FarOutline, toScreen, scale);
-                    break;
-                case SegmentKind.Foot:
-                    DrawFoot(context, in s, species, layer == SegmentLayer.Near ? p.FootNear : p.FootFar,
-                        layer == SegmentLayer.Near ? p.Outline : p.FarOutline, toScreen, scale);
-                    break;
-                default:
-                    DrawLimb(context, in s, species, in p, layer == SegmentLayer.Near, toScreen, scale);
-                    break;
-            }
-        }
-    }
-
-    private static void DrawTorso(DrawingContext ctx, in RagdollSegment s, CreatureSpecies species, in Palette p, Func<Vector2, Point> toScreen, double scale)
-    {
-        DrawCapsule(ctx, s.StartPoint, s.EndPoint, s.StartRadius, s.EndRadius, p.Body, p.Outline, toScreen, scale);
-
-        if (species == CreatureSpecies.Cheetah)
-        {
-            // Light belly strip + spots
-            Vector2 down = s.Rotate(new(0, -1));
-            DrawCapsule(ctx, s.StartPoint + down * 0.045f, s.EndPoint + down * 0.045f, 0.045f, 0.055f, p.Detail, null, toScreen, scale);
-            ReadOnlySpan<Vector2> spots = [new(-0.28f, 0.03f), new(-0.12f, 0.06f), new(0.05f, 0.03f), new(0.22f, 0.06f), new(-0.02f, -0.02f), new(0.16f, -0.02f)];
-            foreach (var sp in spots)
-                ctx.DrawEllipse(SpotBrush, null, toScreen(s.ToWorld(sp)), 0.026 * scale, 0.022 * scale);
-        }
-        else if (species == CreatureSpecies.Human)
-        {
-            // Athletic racing stripe on jersey
-            DrawCapsule(ctx, s.ToWorld(new(-0.08f, 0.03f)), s.ToWorld(new(0.14f, 0.03f)), 0.022f, 0.022f, p.Accent, null, toScreen, scale);
-        }
-        else if (species == CreatureSpecies.Ostrich)
-        {
-            // Layered wing feather contour
-            DrawCapsule(ctx, s.ToWorld(new(-0.18f, 0.01f)), s.ToWorld(new(0.16f, 0.03f)), 0.085f, 0.095f, p.Detail, null, toScreen, scale);
-            DrawCapsule(ctx, s.ToWorld(new(-0.22f, -0.01f)), s.ToWorld(new(-0.04f, -0.02f)), 0.055f, 0.045f, p.Accent, null, toScreen, scale);
-        }
-        else if (species == CreatureSpecies.Kangaroo)
-        {
-            // Cream belly + tucked little forepaws on chest
-            DrawCapsule(ctx, s.ToWorld(new(-0.15f, -0.05f)), s.ToWorld(new(0.18f, -0.05f)), 0.055f, 0.045f, p.Accent, null, toScreen, scale);
-            Vector2 chest = s.ToWorld(new(0.17f, -0.06f));
-            Vector2 paw = s.ToWorld(new(0.06f, -0.22f));
-            DrawCapsule(ctx, chest, paw, 0.032f, 0.022f, p.NearLimb, p.Outline, toScreen, scale);
-        }
-    }
-
-    private static void DrawHead(DrawingContext ctx, in RagdollSegment s, CreatureSpecies species, in Palette p, Func<Vector2, Point> toScreen, double scale)
-    {
-        if (species == CreatureSpecies.Cheetah)
-        {
-            // Pointed feline ear behind crown
-            DrawTriangle(ctx, s.ToWorld(new(-0.05f, 0.04f)), s.ToWorld(new(-0.09f, 0.14f)), s.ToWorld(new(0.02f, 0.07f)), p.Body, p.Outline, toScreen);
-            DrawCapsule(ctx, s.StartPoint, s.EndPoint, s.StartRadius, s.EndRadius, p.Body, p.Outline, toScreen, scale);
-            // Dark nose + tear mark + eye
-            ctx.DrawEllipse(p.Accent, null, toScreen(s.ToWorld(new(s.HalfLength + 0.035f, 0.005f))), 0.024 * scale, 0.02 * scale);
-            ctx.DrawEllipse(p.Eye, null, toScreen(s.ToWorld(new(0.02f, 0.025f))), 0.017 * scale, 0.017 * scale);
-            ctx.DrawLine(new Pen(p.Accent, 1.5), toScreen(s.ToWorld(new(0.02f, 0.01f))), toScreen(s.ToWorld(new(0.06f, -0.03f))));
-        }
-        else if (species == CreatureSpecies.Human)
-        {
-            var center = toScreen(s.Position);
-            double r = s.StartRadius * scale;
-            ctx.DrawEllipse(p.NearLimb, p.Outline, center, r, r);
-            // Hair cap on top-back of head
-            DrawCapsule(ctx, s.ToWorld(new(-0.03f, 0.04f)), s.ToWorld(new(0.05f, 0.04f)), 0.068f, 0.062f, HairBrush, null, toScreen, scale);
-            ctx.DrawEllipse(p.Eye, null, toScreen(s.ToWorld(new(0.03f, 0.04f))), 0.014 * scale, 0.014 * scale);
-        }
-        else if (species == CreatureSpecies.Ostrich)
-        {
-            // Rounded skull + sharp golden beak
-            ctx.DrawEllipse(p.NearLimb, p.Outline, toScreen(s.StartPoint), s.StartRadius * scale, s.StartRadius * scale);
-            DrawTriangle(ctx, s.ToWorld(new(-0.02f, 0.03f)), s.ToWorld(new(s.HalfLength + 0.05f, -0.005f)), s.ToWorld(new(-0.02f, -0.03f)),
-                BeakBrush, p.Outline, toScreen);
-            var eyePos = toScreen(s.ToWorld(new(-0.04f, 0.018f)));
-            ctx.DrawEllipse(EyeLight, null, eyePos, 0.022 * scale, 0.022 * scale);
-            ctx.DrawEllipse(p.Eye, null, eyePos, 0.013 * scale, 0.013 * scale);
-        }
-        else // Kangaroo
-        {
-            // Tall kangaroo ears
-            DrawCapsule(ctx, s.ToWorld(new(-0.06f, 0.05f)), s.ToWorld(new(-0.11f, 0.21f)), 0.026f, 0.018f, p.Body, p.Outline, toScreen, scale);
-            DrawCapsule(ctx, s.ToWorld(new(-0.02f, 0.05f)), s.ToWorld(new(-0.04f, 0.20f)), 0.026f, 0.018f, p.NearLimb, p.Outline, toScreen, scale);
-            DrawCapsule(ctx, s.StartPoint, s.EndPoint, s.StartRadius, s.EndRadius, p.Body, p.Outline, toScreen, scale);
-            ctx.DrawEllipse(p.Detail, null, toScreen(s.ToWorld(new(s.HalfLength + 0.03f, 0.005f))), 0.022 * scale, 0.018 * scale);
-            ctx.DrawEllipse(p.Eye, null, toScreen(s.ToWorld(new(0.01f, 0.025f))), 0.017 * scale, 0.017 * scale);
-        }
-    }
-
-    private static void DrawTail(DrawingContext ctx, in RagdollSegment s, CreatureSpecies species, in Palette p, Func<Vector2, Point> toScreen, double scale)
-    {
-        var brush = species == CreatureSpecies.Ostrich ? p.Accent : p.Body;
-        DrawCapsule(ctx, s.StartPoint, s.EndPoint, s.StartRadius, s.EndRadius, brush, p.Outline, toScreen, scale);
-        if (species == CreatureSpecies.Cheetah)
-            DrawCapsule(ctx, s.ToWorld(new(s.HalfLength * 0.55f, 0)), s.EndPoint, s.EndRadius * 1.15f, s.EndRadius, p.Accent, null, toScreen, scale);
-    }
-
-    private static void DrawLimb(DrawingContext ctx, in RagdollSegment s, CreatureSpecies species, in Palette p, bool near, Func<Vector2, Point> toScreen, double scale)
-    {
-        var brush = near ? p.NearLimb : p.FarLimb;
-        var pen = near ? p.Outline : p.FarOutline;
-        if (species == CreatureSpecies.Human && s.Kind == SegmentKind.UpperLeg)
-        {
-            // Shorts on upper thigh, skin on lower thigh
-            DrawCapsule(ctx, s.StartPoint, s.EndPoint, s.StartRadius, s.EndRadius, brush, pen, toScreen, scale);
-            DrawCapsule(ctx, s.StartPoint, s.Position + s.Axis * (s.HalfLength * 0.1f), s.StartRadius * 1.04f, s.StartRadius * 0.92f,
-                near ? ShortsNear : ShortsFar, pen, toScreen, scale);
-            return;
-        }
-
-        DrawCapsule(ctx, s.StartPoint, s.EndPoint, s.StartRadius, s.EndRadius, brush, pen, toScreen, scale);
-
-        if (species == CreatureSpecies.Cheetah)
-        {
-            if (s.Kind == SegmentKind.UpperLeg)
-                ctx.DrawEllipse(SpotBrush, null, toScreen(s.Position), 0.022 * scale, 0.022 * scale);
-            else if (s.IsFoot)
-                ctx.DrawEllipse(near ? p.FootNear : p.FootFar, pen, toScreen(s.EndPoint + new Vector2(0.015f, 0)), s.EndRadius * 1.15 * scale, s.EndRadius * 0.9 * scale);
-        }
-    }
-
-    private static void DrawFoot(DrawingContext ctx, in RagdollSegment s, CreatureSpecies species, IBrush brush, IPen pen, Func<Vector2, Point> toScreen, double scale)
-    {
-        DrawCapsule(ctx, s.StartPoint, s.EndPoint, s.StartRadius, s.EndRadius, brush, pen, toScreen, scale);
-        if (species == CreatureSpecies.Human)
-        {
-            Vector2 down = s.Rotate(new(0, -s.StartRadius * 0.65f));
-            ctx.DrawLine(new Pen(SoleBrush, Math.Max(1.5, 0.018 * scale), lineCap: PenLineCap.Round),
-                toScreen(s.StartPoint + down), toScreen(s.EndPoint + down));
-        }
-    }
-
-    private static void DrawCapsule(
-        DrawingContext ctx, Vector2 start, Vector2 end, float rStart, float rEnd,
-        IBrush fill, IPen? pen, Func<Vector2, Point> toScreen, double scale)
-    {
-        var diff = end - start;
-        float len = diff.Length();
-        if (len < 1e-4f)
-        {
-            double r = rStart * scale;
-            ctx.DrawEllipse(fill, pen, toScreen(start), r, r);
-            return;
-        }
-        Vector2 dir = diff / len;
-        Vector2 perp = new(-dir.Y, dir.X);
-
-        Point a1 = toScreen(start + perp * rStart);
-        Point a2 = toScreen(start - perp * rStart);
-        Point b1 = toScreen(end + perp * rEnd);
-        Point b2 = toScreen(end - perp * rEnd);
-
-        var geom = new StreamGeometry();
-        using (var g = geom.Open())
-        {
-            g.BeginFigure(a1, isFilled: true);
-            g.LineTo(b1);
-            g.ArcTo(b2, new Size(rEnd * scale, rEnd * scale), 0, false, SweepDirection.Clockwise);
-            g.LineTo(a2);
-            g.ArcTo(a1, new Size(rStart * scale, rStart * scale), 0, false, SweepDirection.Clockwise);
-            g.EndFigure(isClosed: true);
-        }
-        ctx.DrawGeometry(fill, pen, geom);
-    }
-
-    private static void DrawTriangle(DrawingContext ctx, Vector2 a, Vector2 b, Vector2 c, IBrush fill, IPen? pen, Func<Vector2, Point> toScreen)
-    {
-        var geom = new StreamGeometry();
-        using (var g = geom.Open())
-        {
-            g.BeginFigure(toScreen(a), isFilled: true);
-            g.LineTo(toScreen(b));
-            g.LineTo(toScreen(c));
-            g.EndFigure(isClosed: true);
-        }
-        ctx.DrawGeometry(fill, pen, geom);
-    }
 }

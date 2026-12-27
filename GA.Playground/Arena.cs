@@ -4,7 +4,6 @@ using System.Numerics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
-using Avalonia.Threading;
 
 namespace GA.Playground;
 
@@ -20,6 +19,9 @@ public interface IArenaBody
     float CenterX();
     void Restart();
     void Step();
+
+    /// <summary>Prepares drawing a moment between the last two steps; 1 is after the last one.</summary>
+    void Interpolate(float fraction) { }
 }
 
 /// <summary>Bodies of one generation, ready to run. Body 0 is the best ever.</summary>
@@ -35,22 +37,22 @@ public sealed class Arena<TBody> : Control where TBody : IArenaBody
     private static readonly IPen FinishPen = new Pen(new SolidColorBrush(FinishColor), 2.5, new DashStyle([6, 4], 0));
     private static readonly IBrush FinishBrush = new SolidColorBrush(FinishColor);
 
-    private readonly DrawBody<TBody> _draw;
+    private readonly DrawBody<TBody> _draw, _drawOthers;
     private readonly double _metres;
-    private readonly DispatcherTimer _timer;
     private ArenaFrame<TBody>? _shown, _newest;
     private Vector2 _camera;
-    private int _rest;
+    private Vector2 _cameraSpeed;
+    private double _rest; // seconds since the last body finished
+    private bool _attached, _requested;
     private long _lastTick;
     private double _unplayed; // part of a time step
 
     /// <param name="draw">Draws a body.</param>
     /// <param name="metres">Height of the visible part of the world.</param>
-    public Arena(DrawBody<TBody> draw, double metres)
+    /// <param name="drawOthers">Draws the bodies behind the best one; by default like the best one.</param>
+    public Arena(DrawBody<TBody> draw, double metres, DrawBody<TBody>? drawOthers = null)
     {
-        (_draw, _metres) = (draw, metres);
-        _timer = new DispatcherTimer(TimeSpan.FromMilliseconds(16), DispatcherPriority.Background, (_, _) => Advance());
-        _timer.Stop();
+        (_draw, _metres, _drawOthers) = (draw, metres, drawOthers ?? draw);
         ClipToBounds = true;
     }
 
@@ -76,19 +78,35 @@ public sealed class Arena<TBody> : Control where TBody : IArenaBody
     {
         foreach (var body in frame.Bodies) body.Restart(); // the same frame again during a pause
         (_shown, _rest) = (frame, 0);
-        _camera = Focus();
+        (_camera, _cameraSpeed, _unplayed) = (Focus(), default, 0);
     }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
-        _timer.Start();
+        _attached = true;
+        _lastTick = Stopwatch.GetTimestamp();
+        RequestFrame();
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
-        _timer.Stop();
+        _attached = false;
         base.OnDetachedFromVisualTree(e);
+    }
+
+    /// <summary>In step with the display, which a timer is not.</summary>
+    private void RequestFrame()
+    {
+        if (_requested || TopLevel.GetTopLevel(this) is not { } window) return;
+        _requested = true;
+        window.RequestAnimationFrame(_ =>
+        {
+            _requested = false;
+            if (!_attached) return;
+            Advance();
+            RequestFrame();
+        });
     }
 
     private Vector2 Focus()
@@ -108,10 +126,24 @@ public sealed class Arena<TBody> : Control where TBody : IArenaBody
         int steps = (int)_unplayed;
         _unplayed -= steps;
         foreach (var body in _shown.Bodies)
+        {
             for (int i = 0; i < steps; i++) body.Step();
-        _camera = Vector2.Lerp(_camera, Focus(), 0.08f);
-        if (_shown.Bodies.All(b => b.Finished) && ++_rest > 40) Skip();
+            body.Interpolate((float)_unplayed);
+        }
+        Follow(Focus(), (float)seconds);
+        if (_shown.Bodies.All(b => b.Finished) && (_rest += seconds) > 0.7) Skip();
         InvalidateVisual();
+    }
+
+    /// <summary>A critically damped spring, so that the camera glides when the leader stumbles or changes.</summary>
+    private void Follow(Vector2 target, float seconds)
+    {
+        const float pull = 7f; // 1/s
+        var offset = _camera - target;
+        var push = (_cameraSpeed + pull * offset) * seconds;
+        float left = MathF.Exp(-pull * seconds);
+        _cameraSpeed = (_cameraSpeed - pull * push) * left;
+        _camera = target + (offset + push) * left;
     }
 
     public override void Render(DrawingContext context)
@@ -187,6 +219,11 @@ public sealed class Arena<TBody> : Control where TBody : IArenaBody
         // Distance markers along ground
         var markBrush = Ui.Resolve(this, Ui.TextMuted);
         var markPen = new Pen(markBrush, 1.2);
+        for (int x = (int)MathF.Ceiling(left); x <= right; x++)
+        {
+            var at = ToScreen(new Vector2(x, ground.Height(x)));
+            context.DrawLine(gridPen, at, at + new Point(0, 5));
+        }
         for (int x = (int)MathF.Ceiling(left / 5) * 5; x <= right; x += 5)
         {
             var at = ToScreen(new Vector2(x, ground.Height(x)));
@@ -209,9 +246,14 @@ public sealed class Arena<TBody> : Control where TBody : IArenaBody
         }
 
         // Bodies: runners translucent behind, best ever solid on top
+        const float reach = 4; // metres; no body extends further from its center
         for (int i = _shown.Bodies.Length - 1; i >= 0; i--)
+        {
+            float x = _shown.Bodies[i].CenterX();
+            if (x < left - reach || x > right + reach) continue;
             using (context.PushOpacity(i == 0 ? 1 : 0.22))
-                _draw(context, _shown.Bodies[i], ToScreen, scale);
+                (i == 0 ? _draw : _drawOthers)(context, _shown.Bodies[i], ToScreen, scale);
+        }
 
         // Floating HUD pills
         var best = _shown.Bodies[0];
