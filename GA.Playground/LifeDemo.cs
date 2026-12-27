@@ -123,8 +123,18 @@ public sealed class LifeBoard
 /// dense exact still lifes, and period-2 oscillators.
 /// </summary>
 [Problem]
-public sealed partial class LifeProblem(LifeGoal goal, int ticks, int maxSeedCells)
+public sealed partial class LifeProblem(LifeGoal goal, int ticks, int maxSeedCells, bool mirrored = false)
 {
+    /// <summary>Optionally keeps the seed left-right symmetric.</summary>
+    [Repair]
+    public void Mirror(LifeSeed g)
+    {
+        if (!mirrored) return;
+        for (int row = 0; row < LifeSeed.Side; row++)
+            for (int col = 0; col < LifeSeed.Side / 2; col++)
+                g.Cells.Set(row * LifeSeed.Side + LifeSeed.Side - 1 - col, g.Cells[row * LifeSeed.Side + col]);
+    }
+
     public LifeGoal GoalKind => goal;
     public int Ticks => ticks;
     public int MaxSeedCells => maxSeedCells;
@@ -486,6 +496,9 @@ public sealed class LifeView : UnitCanvas
 
 public sealed class LifePage : DemoPage<LifeSeed, LifeFrame>
 {
+    protected override string FitnessName => "score";
+    protected override string FormatFitness(double value) => FormattableString.Invariant($"{value:0.0}");
+
     private static readonly (string Name, LifeGoal Goal)[] Modes =
     [
         ("Explosive growth (Methuselah)", LifeGoal.ExplosiveGrowth),
@@ -498,6 +511,8 @@ public sealed class LifePage : DemoPage<LifeSeed, LifeFrame>
     private readonly ComboBox _mode;
     private readonly NumericUpDown _ticks, _seedBudget;
 
+    private readonly CheckBox _mirrored = new() { Content = "Mirror-symmetric seed" };
+
     public LifePage() : base(new EngineDefaults(Population: 200, Tournament: 4, MutationRate: 0.015, GenerationsPerSecond: 60))
     {
         AddButton("Replay", () => _view.Replay());
@@ -505,6 +520,7 @@ public sealed class LifePage : DemoPage<LifeSeed, LifeFrame>
         AddParameter("Objective", _mode);
         _ticks = AddNumber("Sim ticks", 20, 240, 100, 10);
         _seedBudget = AddNumber("Max seed cells", 4, 40, 12, 1);
+        AddParameter("Shape", _mirrored);
 
         _mode.SelectionChanged += (_, _) =>
         {
@@ -519,7 +535,7 @@ public sealed class LifePage : DemoPage<LifeSeed, LifeFrame>
     protected override bool HasConstraints => true;
 
     protected override IProblem<LifeSeed> CreateProblem() =>
-        new LifeProblem(Modes[Math.Max(0, _mode.SelectedIndex)].Goal, ReadInt(_ticks), ReadInt(_seedBudget));
+        new LifeProblem(Modes[Math.Max(0, _mode.SelectedIndex)].Goal, ReadInt(_ticks), ReadInt(_seedBudget), _mirrored.IsChecked == true);
 
     protected override LifeFrame Capture(GeneticAlgorithm<LifeSeed> ga)
     {

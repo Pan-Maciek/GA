@@ -3,8 +3,8 @@ using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
-using Avalonia.Controls.Shapes;
 using Avalonia.Layout;
+using Avalonia.LogicalTree;
 using Avalonia.Media;
 using Avalonia.Threading;
 
@@ -20,15 +20,35 @@ public sealed class RunContext(Func<RunContext, bool> isCurrent, Func<int> gener
 
     public CancellationToken Token => _cancel.Token;
 
+    private volatile bool _paused;
+    private int _stepRequested; // 1: run one generation, then pause again
+
     public bool IsPaused
     {
-        get => !_resume.IsSet;
-        set { if (value) _resume.Reset(); else _resume.Set(); }
+        get => _paused;
+        set
+        {
+            _paused = value;
+            Interlocked.Exchange(ref _stepRequested, 0);
+            if (value) _resume.Reset(); else _resume.Set();
+        }
+    }
+
+    /// <summary>Lets a paused run go on for one generation.</summary>
+    public void Step()
+    {
+        if (!_paused) return;
+        Interlocked.Exchange(ref _stepRequested, 1);
+        _resume.Set();
     }
 
     public void Cancel() => _cancel.Cancel();
 
-    public void WaitWhilePaused() => _resume.Wait(Token);
+    public void WaitWhilePaused()
+    {
+        _resume.Wait(Token);
+        if (Interlocked.Exchange(ref _stepRequested, 0) == 1 && _paused) _resume.Reset();
+    }
 
     /// <summary>Draws on the UI thread, unless the run was stopped or replaced in the meantime.</summary>
     public void Post(Action draw)
@@ -64,91 +84,116 @@ public sealed class RunContext(Func<RunContext, bool> isCurrent, Func<int> gener
     }
 }
 
-/// <summary>What every page has: header, status badge, transport controls, speed bar, inspector parameters, and engine thread.</summary>
+/// <summary>What every page has: header bar with the run controls and the view switch, inspector, history, speed, and engine thread.</summary>
 public abstract class RunPage : Decorator
 {
     private static readonly (string Name, int PerSecond)[] Speeds = [("1/s", 1), ("10/s", 10), ("60/s", 60), ("Max", 0)];
 
-    private readonly Button _start, _stop, _pause;
-    private readonly TextBlock _pauseLabel = new() { Text = "Pause", VerticalAlignment = VerticalAlignment.Center };
-    private readonly ContentControl _pauseIcon = new() { VerticalAlignment = VerticalAlignment.Center };
+    private enum ViewMode { Solution, Split, Plots }
+
+    private static ViewMode _viewMode = ViewMode.Split; // shared, so that it stays while switching between demos
+    private static bool _showInspector = true;
+
+    private readonly Button _run, _step, _reset, _inspectorToggle;
+    private readonly TextBlock _runLabel = new() { VerticalAlignment = VerticalAlignment.Center };
+    private readonly ContentControl _runIcon = new() { VerticalAlignment = VerticalAlignment.Center };
     private readonly Button[] _speedButtons = new Button[Speeds.Length];
+    private readonly Button[] _viewButtons = new Button[3];
     private readonly List<Button> _actionButtons = [];
     private readonly StackPanel _problemParams = new() { Spacing = 8 };
     private readonly StackPanel _engineParams = new() { Spacing = 8 };
-    private readonly TextBlock _title = new() { FontSize = 20, FontWeight = FontWeight.Bold, LetterSpacing = -0.3 };
-    private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12.5, LineHeight = 18 };
-    private readonly Border _stateBadge;
-    private readonly Ellipse _stateHalo = new() { Width = 13, Height = 13, Opacity = 0.28, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
-    private readonly Ellipse _stateDot = new() { Width = 7, Height = 7, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
-    private readonly TextBlock _stateText = new() { FontSize = 11.5, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+    private readonly StackPanel _advancedParams = new() { Spacing = 8 };
+    private readonly TextBlock _title = new() { FontSize = 14, FontWeight = FontWeight.Bold, HorizontalAlignment = HorizontalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+    private readonly TextBlock _subtitle = new() { FontSize = 11.5, HorizontalAlignment = HorizontalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+    private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12, LineHeight = 17 };
+    private readonly TextBlock _lockedHint = new() { Text = "Reset the run to change these settings.", FontSize = 11.5, IsVisible = false, TextWrapping = TextWrapping.Wrap };
+    private readonly Slider _history = new() { Minimum = 0, Maximum = 0, SmallChange = 1, LargeChange = 5, MinHeight = 32, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _historyLabel = new() { FontSize = 11.5, MinWidth = 190, VerticalAlignment = VerticalAlignment.Center };
+    private readonly Control _historyBar;
 
-    private RunContext? _run;
+    private Border? _inspector;
+    private Grid? _stage;
+    private Control? _pictures;
+    private Grid? _plots;
+    private readonly List<(Control Chart, double Height)> _charts = [];
+    private TextBlock? _progressText; // the first statistic: the generation or batch
+
+    private RunContext? _active;
+    private bool _finished;
     private volatile int _generationsPerSecond;
 
     protected RunPage(int generationsPerSecond)
     {
-        _start = IconButton(Ui.Icons.Play, "Start", "primary", filled: true);
-        _pause = new Button
+        _run = new Button
         {
-            Classes = { "tool" },
-            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Classes = { "primary" },
+            MinWidth = 96,
             HorizontalContentAlignment = HorizontalAlignment.Center,
-            Content = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 6,
-                VerticalAlignment = VerticalAlignment.Center,
-                Children = { _pauseIcon, _pauseLabel },
-            },
+            Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7, Children = { _runIcon, _runLabel } },
         };
-        _stop = IconButton(Ui.Icons.Stop, "Stop", "danger", filled: true);
+        _step = HeaderButton(Ui.FilledIcon(Ui.Icons.Step, 13), "Run one generation");
+        _reset = HeaderButton(Ui.Icon(Ui.Icons.Reset, 16), "Reset");
+        _inspectorToggle = HeaderButton(Ui.Icon(Ui.Icons.Panel, 17), "Show or hide the inspector");
 
         _generationsPerSecond = generationsPerSecond;
         int initialSpeed = Math.Max(0, Array.FindIndex(Speeds, s => s.PerSecond == generationsPerSecond));
         for (int i = 0; i < Speeds.Length; i++)
         {
             int idx = i;
-            var btn = new Button
-            {
-                Classes = { "seg" },
-                Content = Speeds[i].Name,
-                Padding = new Thickness(4, 4.5),
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-            };
+            var btn = new Button { Classes = { "seg" }, Content = Speeds[i].Name, Padding = new Thickness(9, 4) };
             btn.Classes.Set("active", i == initialSpeed);
             btn.Click += (_, _) => SelectSpeed(idx);
             _speedButtons[i] = btn;
         }
-
-        _start.Click += (_, _) => Start(warm: false);
-        _stop.Click += (_, _) => Stop();
-        _pause.Click += (_, _) => SetPaused(_run is { IsPaused: false });
-
-        _status[!TextBlock.ForegroundProperty] = Ui.Dynamic(Ui.TextSecondary);
-
-        var dotStack = new Panel
+        for (int i = 0; i < _viewButtons.Length; i++)
         {
-            Width = 13,
-            Height = 13,
-            VerticalAlignment = VerticalAlignment.Center,
-            Children = { _stateHalo, _stateDot },
-        };
-        _stateBadge = new Border
+            var mode = (ViewMode)i;
+            var btn = new Button { Classes = { "seg" }, Content = mode.ToString(), Padding = new Thickness(10, 4) };
+            btn.Click += (_, _) => { _viewMode = mode; ApplyLayout(); };
+            _viewButtons[i] = btn;
+        }
+
+        _run.Click += (_, _) =>
         {
-            CornerRadius = new CornerRadius(14),
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(10, 4.5),
-            VerticalAlignment = VerticalAlignment.Top,
-            Child = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 6,
-                Children = { dotStack, _stateText },
-            },
+            if (_active == null || _finished) Start(warm: false);
+            else SetPaused(!_active.IsPaused);
         };
+        _step.Click += (_, _) => StepOnce();
+        _reset.Click += (_, _) => Stop();
+        _inspectorToggle.Click += (_, _) => { _showInspector = !_showInspector; ApplyLayout(); };
+        _history.ValueChanged += (_, _) => OnHistoryMoved();
+
+        _status[!TextBlock.ForegroundProperty] = Ui.Dynamic(Ui.TextMuted);
+        _subtitle[!TextBlock.ForegroundProperty] = Ui.Dynamic(Ui.TextMuted);
+        _historyLabel[!TextBlock.ForegroundProperty] = Ui.Dynamic(Ui.TextSecondary);
+        var historyTitle = new TextBlock { Text = "History", FontWeight = FontWeight.SemiBold, FontSize = 12, Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center };
+        var history = new DockPanel { IsVisible = false };
+        DockPanel.SetDock(historyTitle, Dock.Left);
+        DockPanel.SetDock(_historyLabel, Dock.Right);
+        _historyLabel.Margin = new Thickness(12, 0, 0, 0);
+        history.Children.Add(historyTitle);
+        history.Children.Add(_historyLabel);
+        history.Children.Add(_history);
+        _historyBar = history;
 
         UpdateButtons();
+    }
+
+    private static Button HeaderButton(Control icon, string tip)
+    {
+        var button = new Button { Classes = { "flat" }, Content = icon, Width = 34, Height = 34 };
+        ToolTip.SetTip(button, tip);
+        return button;
+    }
+
+    /// <summary>A track of <see cref="Button"/>s of which one is chosen.</summary>
+    private static Border Segmented(IEnumerable<Button> buttons)
+    {
+        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
+        panel.Children.AddRange(buttons);
+        var track = new Border { CornerRadius = new CornerRadius(9), Padding = new Thickness(3), VerticalAlignment = VerticalAlignment.Center, Child = panel };
+        track[!Border.BackgroundProperty] = Ui.Dynamic(Ui.BgWell);
+        return track;
     }
 
     private void SelectSpeed(int idx)
@@ -165,7 +210,7 @@ public abstract class RunPage : Decorator
     protected virtual string EngineBadge => "Genetic Algorithm";
 
     /// <summary>Whether a run exists, running or paused.</summary>
-    protected bool IsActive => _run != null;
+    protected bool IsActive => _active != null;
 
     /// <summary>Reads the inputs (UI thread) and returns the work for the thread of the run, which must not touch controls.</summary>
     protected abstract Action<RunContext> Prepare(bool warm);
@@ -175,101 +220,94 @@ public abstract class RunPage : Decorator
     {
         _title.Text = title;
         _status.Text = hint;
+        _pictures = pictures;
 
-        // Top page header bar with algorithm pill and live status badge
-        DockPanel.SetDock(_stateBadge, Dock.Right);
-        var titleLine = new StackPanel
+        // Statistics go to the inspector, everything else below the pictures is a plot.
+        var stats = below.OfType<StatList>().FirstOrDefault();
+        if (stats?.First is { } first)
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 10,
-            VerticalAlignment = VerticalAlignment.Center,
-            Children = { _title, Ui.TagPill(EngineBadge) },
-        };
-        var header = new DockPanel
-        {
-            Margin = new Thickness(0, 0, 0, 12),
-            Children =
-            {
-                _stateBadge,
-                new StackPanel
-                {
-                    Spacing = 4,
-                    Margin = new Thickness(0, 0, 14, 0),
-                    Children = { titleLine, _status },
-                },
-            },
-        };
-        DockPanel.SetDock(header, Dock.Top);
-
-        // Center stage + bottom telemetry dock
-        var stage = new DockPanel { Margin = new Thickness(20, 16, 20, 16) };
-        stage.Children.Add(header);
-        if (below.Length > 0)
-        {
-            var bottom = new StackPanel { Spacing = 10, Margin = new Thickness(0, 12, 0, 0) };
-            bottom.Children.AddRange(below);
-            DockPanel.SetDock(bottom, Dock.Bottom);
-            stage.Children.Add(bottom);
+            _progressText = first;
+            first.PropertyChanged += (_, e) => { if (e.Property == TextBlock.TextProperty) UpdateSubtitle(); };
         }
-        stage.Children.Add(pictures);
+        var plots = below.Where(c => c is not StatList).ToArray();
+        _plots = new Grid { Margin = new Thickness(0, 12, 0, 0) };
+        for (int i = 0; i < plots.Length; i++)
+        {
+            _plots.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+            Grid.SetRow(plots[i], i);
+            if (i > 0) plots[i].Margin = new Thickness(0, 10, 0, 0);
+            _plots.Children.Add(plots[i]);
+        }
+        foreach (var chart in plots.SelectMany(c => c.GetLogicalDescendants().OfType<Control>().Prepend(c)))
+            if (!double.IsNaN(chart.Height) && chart.GetType().Name.EndsWith("Chart", StringComparison.Ordinal))
+                _charts.Add((chart, chart.Height));
 
-        // Right inspector panel
-        var inspector = BuildInspector();
-        DockPanel.SetDock(inspector, Dock.Right);
+        _stage = new Grid { RowDefinitions = new RowDefinitions("*,Auto"), Margin = new Thickness(14, 12) };
+        Grid.SetRow(_plots, 1);
+        _stage.Children.Add(pictures);
+        _stage.Children.Add(_plots);
 
-        Child = new DockPanel { Children = { inspector, stage } };
+        var header = BuildHeader();
+        DockPanel.SetDock(header, Dock.Top);
+        var footer = BuildFooter();
+        DockPanel.SetDock(footer, Dock.Bottom);
+        var center = new DockPanel { Children = { header, footer, _stage } };
+
+        _inspector = BuildInspector(stats);
+        DockPanel.SetDock(_inspector, Dock.Right);
+
+        Child = new DockPanel { Children = { _inspector, center } };
+        ApplyLayout();
     }
 
-    private Border BuildInspector()
+    private Border BuildHeader()
     {
-        var secondaryRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,8,*") };
-        Grid.SetColumn(_pause, 0);
-        Grid.SetColumn(_stop, 2);
-        secondaryRow.Children.Add(_pause);
-        secondaryRow.Children.Add(_stop);
-
-        var speedGrid = new UniformGrid { Columns = Speeds.Length };
-        foreach (var btn in _speedButtons) speedGrid.Children.Add(btn);
-        var speedBar = new Border
+        var transport = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center, Children = { _run, _step, _reset } };
+        var right = new StackPanel
         {
-            CornerRadius = new CornerRadius(8),
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(3),
-            Child = speedGrid,
-        };
-        speedBar[!Border.BackgroundProperty] = Ui.Dynamic(Ui.BgWell);
-        speedBar[!Border.BorderBrushProperty] = Ui.Dynamic(Ui.BorderSubtle);
-
-        var speedLabel = new TextBlock { Text = "SPEED", FontSize = 9.5, FontWeight = FontWeight.SemiBold, LetterSpacing = 0.75 };
-        speedLabel[!TextBlock.ForegroundProperty] = Ui.Dynamic(Ui.TextMuted);
-        var speedBlock = new StackPanel
-        {
-            Spacing = 5,
-            Margin = new Thickness(0, 4, 0, 0),
-            Children = { speedLabel, speedBar },
-        };
-
-        var transport = new StackPanel
-        {
+            Orientation = Orientation.Horizontal,
             Spacing = 8,
-            Margin = new Thickness(14, 16, 14, 14),
-            Children = { SectionHeading("Simulation"), _start, secondaryRow, speedBlock },
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Children = { Segmented(_viewButtons), _inspectorToggle },
         };
-        DockPanel.SetDock(transport, Dock.Top);
+        var titles = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0), Children = { _title, _subtitle } };
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), Margin = new Thickness(10, 0) };
+        Grid.SetColumn(titles, 1);
+        Grid.SetColumn(right, 2);
+        grid.Children.Add(transport);
+        grid.Children.Add(titles);
+        grid.Children.Add(right);
+        return Bar(grid, height: 50, new Thickness(0, 0, 0, 1));
+    }
 
-        var sections = new StackPanel { Spacing = 14, Margin = new Thickness(14, 14, 14, 16) };
-        bool hasAnySection = false;
-        void AddSection(string heading, Control body)
-        {
-            if (hasAnySection)
-            {
-                var sep = new Border { Height = 1, Margin = new Thickness(0, 0, 0, 2) };
-                sep[!Border.BackgroundProperty] = Ui.Dynamic(Ui.BorderSubtle);
-                sections.Children.Add(sep);
-            }
-            hasAnySection = true;
+    private Border BuildFooter()
+    {
+        var speedLabel = new TextBlock { Text = "Speed", FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
+        speedLabel[!TextBlock.ForegroundProperty] = Ui.Dynamic(Ui.TextMuted);
+        var speed = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Children = { speedLabel, Segmented(_speedButtons) } };
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,20,Auto"), Margin = new Thickness(14, 0) };
+        Grid.SetColumn(speed, 2);
+        row.Children.Add(_historyBar);
+        row.Children.Add(speed);
+        return Bar(row, height: 50, new Thickness(0, 1, 0, 0));
+    }
+
+    private static Border Bar(Control content, double height, Thickness line)
+    {
+        var bar = new Border { Height = height, BorderThickness = line, Child = content };
+        bar[!Border.BackgroundProperty] = Ui.Dynamic(Ui.BgCanvas);
+        bar[!Border.BorderBrushProperty] = Ui.Dynamic(Ui.BorderSubtle);
+        return bar;
+    }
+
+    private Border BuildInspector(StatList? stats)
+    {
+        var sections = new StackPanel { Spacing = 18, Margin = new Thickness(14, 14, 14, 16) };
+        void AddSection(string heading, Control body) =>
             sections.Children.Add(new StackPanel { Spacing = 8, Children = { SectionHeading(heading), body } });
-        }
+
+        if (stats != null) sections.Children.Add(stats);
+        sections.Children.Add(_status);
 
         if (_actionButtons.Count > 0)
         {
@@ -284,51 +322,61 @@ public abstract class RunPage : Decorator
             AddSection("Actions", grid);
         }
 
+        _lockedHint[!TextBlock.ForegroundProperty] = Ui.Dynamic(Ui.Warning);
+        sections.Children.Add(_lockedHint);
         if (_problemParams.Children.Count > 0) AddSection("Problem", _problemParams);
-        if (_engineParams.Children.Count > 0) AddSection("Engine", _engineParams);
-
-        var divider = new Border { Height = 1 };
-        divider[!Border.BackgroundProperty] = Ui.Dynamic(Ui.BorderSubtle);
-        DockPanel.SetDock(divider, Dock.Top);
-
-        var panel = new DockPanel
+        if (_engineParams.Children.Count > 0)
         {
-            Children =
-            {
-                transport,
-                divider,
-                new ScrollViewer
-                {
-                    Content = sections,
-                    VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                    HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                },
-            },
-        };
+            var engine = new StackPanel { Spacing = 8, Children = { _engineParams } };
+            if (_advancedParams.Children.Count > 0)
+                engine.Children.Add(new Expander { Header = "Advanced", Content = _advancedParams, HorizontalAlignment = HorizontalAlignment.Stretch });
+            AddSection("Engine", engine);
+        }
 
         var border = new Border
         {
-            Width = 288,
+            Width = 296,
             BorderThickness = new Thickness(1, 0, 0, 0),
-            Child = panel,
+            Child = new ScrollViewer
+            {
+                Content = sections,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            },
         };
-        border[!Border.BackgroundProperty] = Ui.Dynamic(Ui.BgCard);
+        border[!Border.BackgroundProperty] = Ui.Dynamic(Ui.BgRail);
         border[!Border.BorderBrushProperty] = Ui.Dynamic(Ui.BorderSubtle);
         return border;
     }
 
-    private static TextBlock SectionHeading(string text)
+    private void ApplyLayout()
     {
-        var tb = new TextBlock
-        {
-            Text = text.ToUpperInvariant(),
-            FontSize = 10,
-            FontWeight = FontWeight.SemiBold,
-            LetterSpacing = 0.85,
-        };
-        tb[!TextBlock.ForegroundProperty] = Ui.Dynamic(Ui.TextMuted);
-        return tb;
+        if (_stage == null || _plots == null || _pictures == null || _inspector == null) return;
+        bool plotsOnly = _viewMode == ViewMode.Plots && _plots.Children.Count > 0;
+        _pictures.IsVisible = !plotsOnly;
+        _plots.IsVisible = _viewMode != ViewMode.Solution;
+        _plots.Margin = new Thickness(0, plotsOnly ? 0 : 12, 0, 0);
+        _stage.RowDefinitions[0].Height = plotsOnly ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+        _stage.RowDefinitions[1].Height = plotsOnly ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
+        foreach (var row in _plots.RowDefinitions) row.Height = plotsOnly ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
+        foreach (var (chart, height) in _charts) chart.Height = plotsOnly ? double.NaN : height;
+        OnPlotsExpanded(plotsOnly);
+
+        _inspector.IsVisible = _showInspector;
+        _inspectorToggle.Classes.Set("checked", _showInspector);
+        for (int i = 0; i < _viewButtons.Length; i++) _viewButtons[i].Classes.Set("active", i == (int)_viewMode);
     }
+
+    /// <summary>The plots have the whole window, or give it back.</summary>
+    protected virtual void OnPlotsExpanded(bool expanded) { }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        ApplyLayout(); // another page may have changed the view
+    }
+
+    private static TextBlock SectionHeading(string text) => new() { Text = text, FontSize = 13, FontWeight = FontWeight.Bold };
 
     /// <summary>A framed visualization card with a subtle title header.</summary>
     protected static Border Group(string title, Control content, Control? headerRight = null, bool well = false) =>
@@ -354,6 +402,22 @@ public abstract class RunPage : Decorator
     protected NumericUpDown AddEngineNumber(string label, double min, double max, double value, double step) =>
         AddNumberTo(_engineParams, label, min, max, value, step);
 
+    protected NumericUpDown AddAdvancedNumber(string label, double min, double max, double value, double step) =>
+        AddNumberTo(_advancedParams, label, min, max, value, step);
+
+    /// <summary>Adds the seed setting; the result reads it, null meaning a random one.</summary>
+    protected Func<ulong?> AddSeed()
+    {
+        var box = AddAdvancedNumber("Seed (0=any)", 0, 1_000_000, 0, 1);
+        return () => ReadInt(box) is var seed and > 0 ? (ulong)seed : null;
+    }
+
+    protected void AddAdvanced(string label, Control control) => AddLabelled(_advancedParams, label, control);
+
+    protected void AddAdvanced(Control control) => _advancedParams.Children.Add(control);
+
+    protected void AddParameter(string label, Control control) => AddLabelled(_problemParams, label, control);
+
     private static NumericUpDown AddNumberTo(StackPanel target, string label, double min, double max, double value, double step)
     {
         var box = new NumericUpDown
@@ -366,7 +430,7 @@ public abstract class RunPage : Decorator
             NumberFormat = CultureInfo.InvariantCulture.NumberFormat,
             HorizontalAlignment = HorizontalAlignment.Stretch,
         };
-        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,6,118") };
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,6,132") };
         var text = new TextBlock { Text = label, FontSize = 12, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
         text[!TextBlock.ForegroundProperty] = Ui.Dynamic(Ui.TextSecondary);
         Grid.SetColumn(box, 2);
@@ -376,13 +440,13 @@ public abstract class RunPage : Decorator
         return box;
     }
 
-    protected void AddParameter(string label, Control control)
+    private static void AddLabelled(StackPanel target, string label, Control control)
     {
         control.HorizontalAlignment = HorizontalAlignment.Stretch;
         if (control is ComboBox combo) combo.Width = double.NaN;
-        var text = new TextBlock { Text = label, FontSize = 11.5, Margin = new Thickness(0, 0, 0, 4) };
+        var text = new TextBlock { Text = label, FontSize = 12, Margin = new Thickness(0, 0, 0, 4) };
         text[!TextBlock.ForegroundProperty] = Ui.Dynamic(Ui.TextSecondary);
-        _problemParams.Children.Add(new StackPanel { Children = { text, control } });
+        target.Children.Add(new StackPanel { Children = { text, control } });
     }
 
     /// <summary>The number in the box; an emptied box counts as its minimum.</summary>
@@ -392,15 +456,20 @@ public abstract class RunPage : Decorator
 
     protected void SetStatus(string text) => _status.Text = text;
 
-    public void Start(bool warm)
+    public void Start(bool warm) => Start(warm, paused: warm && _active is { IsPaused: true });
+
+    private void Start(bool warm, bool paused)
     {
-        bool paused = warm && _run is { IsPaused: true };
         Stop();
         var work = Prepare(warm);
-        var run = _run = new RunContext(r => r == _run, () => _generationsPerSecond) { IsPaused = paused };
+        var run = _active = new RunContext(r => r == _active, () => _generationsPerSecond) { IsPaused = paused };
         new Thread(() =>
         {
-            try { work(run); }
+            try
+            {
+                work(run);
+                run.Post(() => { _finished = true; UpdateButtons(); }); // the generation limit was reached
+            }
             catch (OperationCanceledException) { }
             catch (Exception e)
             {
@@ -414,10 +483,19 @@ public abstract class RunPage : Decorator
         UpdateButtons();
     }
 
+    private void StepOnce()
+    {
+        if (_finished) return;
+        if (_active == null) Start(warm: false, paused: true);
+        else if (!_active.IsPaused) SetPaused(true);
+        _active?.Step();
+    }
+
     public void Stop()
     {
-        _run?.Cancel();
-        _run = null;
+        _active?.Cancel();
+        _active = null;
+        _finished = false;
         UpdateButtons();
     }
 
@@ -429,8 +507,9 @@ public abstract class RunPage : Decorator
 
     private void SetPaused(bool paused)
     {
-        if (_run == null) return;
-        _run.IsPaused = paused;
+        if (_active == null) return;
+        _active.IsPaused = paused;
+        if (!paused) ShowHistoryEnd();
         UpdateButtons();
     }
 
@@ -441,49 +520,55 @@ public abstract class RunPage : Decorator
         base.OnDetachedFromVisualTree(e);
     }
 
+    /// <summary>Whether the history slider is at a moment before the newest one.</summary>
+    protected bool IsViewingPast => _history.Value < _history.Maximum;
+
+    /// <summary>Sets how many moments can be looked at; the slider stays at the end unless the user moved it back.</summary>
+    protected void SetHistory(int count, bool removedOld = false)
+    {
+        bool atEnd = !IsViewingPast;
+        double value = _history.Value;
+        _history.Maximum = Math.Max(0, count - 1);
+        _history.Value = atEnd ? _history.Maximum : Math.Min(removedOld ? Math.Ceiling(value / 2) : value, _history.Maximum);
+        _historyBar.IsVisible = count > 1;
+        OnHistoryMoved(redraw: false);
+    }
+
+    /// <summary>Draws a remembered moment and describes it.</summary>
+    protected virtual string ShowHistory(int index, bool redraw) => "";
+
+    private void ShowHistoryEnd() => _history.Value = _history.Maximum;
+
+    private bool _wasPast;
+
+    private void OnHistoryMoved(bool redraw = true)
+    {
+        if (!_historyBar.IsVisible) { _wasPast = false; return; }
+        bool past = IsViewingPast;
+        string text = ShowHistory((int)Math.Round(_history.Value), redraw && (past || _wasPast));
+        _historyLabel.Text = past ? text : "Now";
+        _wasPast = past;
+    }
+
+    private void UpdateSubtitle()
+    {
+        string state = _active == null ? "Ready" : _finished ? "Finished" : _active.IsPaused ? "Paused" : "Running";
+        string? progress = _active == null ? null : _progressText?.Text;
+        _subtitle.Text = progress is { Length: > 0 } && progress != "–" ? $"{state} · generation {progress}" : state;
+    }
+
     private void UpdateButtons()
     {
         bool active = IsActive;
-        bool paused = _run is { IsPaused: true };
+        bool paused = _active is { IsPaused: true };
+        bool running = active && !paused && !_finished;
 
-        _start.IsEnabled = !active;
-        _stop.IsEnabled = _pause.IsEnabled = active;
-        _pauseLabel.Text = paused ? "Resume" : "Pause";
-        _pauseIcon.Content = Ui.FilledIcon(paused ? Ui.Icons.Play : Ui.Icons.Pause, 11.5);
-        _problemParams.IsEnabled = !active;
-        _engineParams.IsEnabled = !active;
-        _problemParams.Opacity = active ? 0.80 : 1;
-        _engineParams.Opacity = active ? 0.80 : 1;
-
-        string bgKey, fgKey, borderKey, label;
-        if (!active) (bgKey, fgKey, borderKey, label) = (Ui.BgWell, Ui.TextMuted, Ui.BorderSubtle, "Ready");
-        else if (paused) (bgKey, fgKey, borderKey, label) = (Ui.WarningSoft, Ui.Warning, Ui.WarningBorder, "Paused");
-        else (bgKey, fgKey, borderKey, label) = (Ui.SuccessSoft, Ui.Success, Ui.SuccessBorder, "Running");
-
-        _stateBadge[!Border.BackgroundProperty] = Ui.Dynamic(bgKey);
-        _stateBadge[!Border.BorderBrushProperty] = Ui.Dynamic(borderKey);
-        _stateDot[!Shape.FillProperty] = Ui.Dynamic(fgKey);
-        _stateHalo[!Shape.FillProperty] = Ui.Dynamic(fgKey);
-        _stateHalo.Opacity = active && !paused ? 0.34 : 0;
-        _stateText[!TextBlock.ForegroundProperty] = Ui.Dynamic(fgKey);
-        _stateText.Text = label;
+        _runLabel.Text = running ? "Pause" : paused && !_finished ? "Resume" : active ? "Restart" : "Run";
+        _runIcon.Content = Ui.FilledIcon(running ? Ui.Icons.Pause : Ui.Icons.Play, 12);
+        _step.IsEnabled = !_finished;
+        _reset.IsEnabled = active;
+        _problemParams.IsEnabled = _engineParams.IsEnabled = _advancedParams.IsEnabled = !active;
+        _lockedHint.IsVisible = active;
+        UpdateSubtitle();
     }
-
-    private static Button IconButton(string iconPath, string text, string cssClass, bool filled = false) => new()
-    {
-        Classes = { cssClass },
-        HorizontalAlignment = HorizontalAlignment.Stretch,
-        HorizontalContentAlignment = HorizontalAlignment.Center,
-        Content = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 6,
-            VerticalAlignment = VerticalAlignment.Center,
-            Children =
-            {
-                filled ? Ui.FilledIcon(iconPath, 11.5) : Ui.Icon(iconPath, 14),
-                new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center },
-            },
-        },
-    };
 }

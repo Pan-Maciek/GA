@@ -159,8 +159,11 @@ public sealed partial class LanderProblem
     public const float SafeTilt = 0.24f;
     public const float LanderRadius = 0.014f;
 
-    public LanderProblem(LanderCourse course, int hiddenNeurons)
+    private readonly float _gravity, _maxThrust, _safeSpeed;
+
+    public LanderProblem(LanderCourse course, int hiddenNeurons, float gravity = Gravity, float maxThrust = MaxThrust, float safeSpeed = SafeSpeed)
     {
+        (_gravity, _maxThrust, _safeSpeed) = (gravity, maxThrust, safeSpeed);
         Course = course;
         Hidden = Math.Clamp(hiddenNeurons, 4, 16);
         PadY = TerrainAt(course.Profile, course.PadX);
@@ -203,7 +206,7 @@ public sealed partial class LanderProblem
         double dy = Math.Abs(sim.EndY - PadY);
         double distPad = Math.Sqrt(dx * dx + dy * dy);
         double padMiss = Math.Max(0.0, dx - Course.PadHalfWidth * 0.92);
-        double speedViol = Math.Max(0.0, sim.TouchdownSpeed - SafeSpeed);
+        double speedViol = Math.Max(0.0, sim.TouchdownSpeed - _safeSpeed);
         double tiltViol = Math.Max(0.0, Math.Abs(sim.EndAngle) - SafeTilt);
         double outPenalty = sim.OutOfBounds ? 1.2 : 0.0;
         double violation = distPad * 2.5 + padMiss * 5.0 + speedViol * 3.8 + tiltViol * 1.4 + outPenalty + (sim.ReachedGround ? 0.0 : 0.6);
@@ -251,8 +254,8 @@ public sealed partial class LanderProblem
 
             // Angle = 0 means pointing straight up (thrust accelerates along (+sin(a), -cos(a)))
             var (sin, cos) = MathF.SinCos(angle);
-            float ax = sin * thrust * MaxThrust + wind;
-            float ay = Gravity - cos * thrust * MaxThrust;
+            float ax = sin * thrust * _maxThrust + wind;
+            float ay = _gravity - cos * thrust * _maxThrust;
 
             vx += ax * Dt;
             vy += ay * Dt;
@@ -271,7 +274,7 @@ public sealed partial class LanderProblem
             {
                 float speed = MathF.Sqrt(vx * vx + vy * vy);
                 bool onPad = !oob && MathF.Abs(x - padX) <= Course.PadHalfWidth;
-                bool safe = onPad && speed <= SafeSpeed && MathF.Abs(angle) <= SafeTilt;
+                bool safe = onPad && speed <= _safeSpeed && MathF.Abs(angle) <= SafeTilt;
                 float endY = oob ? y : newGroundY - LanderRadius;
                 if (!trace.IsEmpty && step < trace.Length)
                     trace[step] = new(x, endY, angle, 0f, 0f, fuel, (byte)(safe ? 1 : 2));
@@ -817,6 +820,9 @@ public sealed class LanderPage : RunPage
 
     protected override string EngineBadge => "SHADE DE";
 
+    private readonly Func<(float Gravity, float Thrust, float SafeSpeed)> _physics;
+    private readonly Func<ulong?> _seed;
+
     public LanderPage() : base(generationsPerSecond: 60)
     {
         _course = new ComboBox { ItemsSource = LanderCourse.All, SelectedIndex = 0 };
@@ -826,6 +832,14 @@ public sealed class LanderPage : RunPage
         });
         AddParameter("Lunar canyon", _course);
         _hidden = AddNumber("Hidden neurons", 4, 14, 8, 2);
+        var gravity = AddNumber("Gravity (%)", 25, 200, 100, 25);
+        var thrust = AddNumber("Engine thrust (%)", 50, 200, 100, 10);
+        var touchdown = AddNumber("Safe speed (%)", 25, 300, 100, 25);
+        _physics = () => (
+            LanderProblem.Gravity * (float)Read(gravity) / 100,
+            LanderProblem.MaxThrust * (float)Read(thrust) / 100,
+            LanderProblem.SafeSpeed * (float)Read(touchdown) / 100);
+        _seed = AddSeed();
 
         _showSwarm = new CheckBox { Content = "Show full lander swarm", IsChecked = true };
         _showTrails = new CheckBox { Content = "Show trajectory trails", IsChecked = true };
@@ -872,10 +886,12 @@ public sealed class LanderPage : RunPage
     protected override Action<RunContext> Prepare(bool warm)
     {
         int hidden = ReadInt(_hidden);
-        var problem = new LanderProblem(_canvas.Course, hidden);
+        var (gravity, thrust, safeSpeed) = _physics();
+        var problem = new LanderProblem(_canvas.Course, hidden, gravity, thrust, safeSpeed);
         bool adaptive = _adaptiveShade.IsChecked == true;
         var options = new DeOptions
         {
+            Seed = _seed(),
             PopulationSize = ReadInt(_population),
             Strategy = _strategy.SelectedItem is DeStrategy s ? s : DeStrategy.CurrentToPBest1,
             ScaleFactor = adaptive ? null : 0.55f,

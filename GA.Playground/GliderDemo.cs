@@ -386,8 +386,8 @@ public sealed class AirfoilTunnelCanvas : UnitCanvas
             }
 
             var cand = _frame.Candidates[_selectedIndex];
-            double chord = 0.56;
-            double originX = 0.22;
+            double chord = 0.68;
+            double originX = 0.16;
             double originY = 0.52;
             double aoaRad = cand.AoADeg * Math.PI / 180.0;
             double cosA = Math.Cos(aoaRad), sinA = Math.Sin(aoaRad);
@@ -632,7 +632,7 @@ public sealed class Pareto3DCanvas : Control
 
         double cx = Bounds.Width * 0.50;
         double cy = Bounds.Height * 0.52;
-        double scale = Math.Min(Bounds.Width, Bounds.Height) * 0.35;
+        double scale = Math.Min(Bounds.Width, Bounds.Height) * 0.56;
         double cyaw = Math.Cos(_yaw), syaw = Math.Sin(_yaw);
         double cpitch = Math.Cos(_pitch), spitch = Math.Sin(_pitch);
 
@@ -862,6 +862,9 @@ public sealed class GliderPage : RunPage
 
     protected override string EngineBadge => "3D NSGA-II";
 
+    private readonly NumericUpDown _crossoverRate;
+    private readonly Func<ulong?> _seed;
+
     public GliderPage() : base(generationsPerSecond: 60)
     {
         AddButton("Best L/D", () => SelectExtreme(c => c.GlideRatio));
@@ -877,6 +880,8 @@ public sealed class GliderPage : RunPage
 
         _population = AddEngineNumber("Population size", 36, 240, 96, 12);
         _mutationRate = AddEngineNumber("Mutation rate", 0, 1, 0.14, 0.02);
+        _crossoverRate = AddEngineNumber("Crossover rate", 0, 1, 0.90, 0.05);
+        _seed = AddSeed();
 
         _regime.SelectionChanged += (_, _) => RestartIfActive();
         _pareto3d.SelectionChanged += (idx, pinned) =>
@@ -969,7 +974,8 @@ public sealed class GliderPage : RunPage
         {
             PopulationSize = ReadInt(_population),
             MutationRate = Rate.Fixed((float)Read(_mutationRate)),
-            CrossoverRate = 0.90f,
+            CrossoverRate = (float)Read(_crossoverRate),
+            Seed = _seed(),
             MaxDegreeOfParallelism = EngineThreads,
         };
 

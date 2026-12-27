@@ -357,6 +357,8 @@ public sealed partial class RunningProblem(CreatureSpecies species, float gravit
 
 public sealed class CreaturePage : DemoPage<Creature, ArenaFrame<Ragdoll>>
 {
+    protected override bool HasHistory => false; // the pictures are animated
+
     private static readonly CreatureSpecies[] SpeciesList =
         [CreatureSpecies.Cheetah, CreatureSpecies.Human, CreatureSpecies.Ostrich, CreatureSpecies.Kangaroo];
     private static readonly string[] SpeciesNames =

@@ -39,13 +39,16 @@ public sealed partial class BridgeProblem
     public const double PanelLength = 4;
 
     private const int Band = 2 * (Rows + 1) + 2; // neighbours differ by at most Rows + 1 joints
-    private const double Elasticity = 200e9, Yield = 235e6, Density = 7850, Connection = 50;
+    private const double Elasticity = 200e9, Density = 7850, Connection = 50;
 
     private readonly double[] _loads;
     private readonly int _beamGenes;
 
-    public BridgeProblem(double[] loads)
+    private readonly double _yield, _sagRatio;
+
+    public BridgeProblem(double[] loads, double yield = 235e6, double sagRatio = 100)
     {
+        (_yield, _sagRatio) = (yield, sagRatio);
         _loads = loads;
         Columns = loads.Length;
         Joints = Columns * Rows;
@@ -60,7 +63,7 @@ public sealed partial class BridgeProblem
     public int Unknowns { get; }
     public int FreeJoints { get; }
     public double Span { get; }
-    public double MaxDeflection => Span / 100;
+    public double MaxDeflection => Span / _sagRatio;
 
     /// <summary>Every possible beam with the gene that describes it. Beams of the road are always present.</summary>
     public (int A, int B, int Gene, bool Road)[] AllBeams { get; }
@@ -151,7 +154,7 @@ public sealed partial class BridgeProblem
         var (dx, dy, length) = Direction(g, beam);
         double area = Area(section);
         double stretch = (displacement[2 * b] - displacement[2 * a]) * dx + (displacement[2 * b + 1] - displacement[2 * a + 1]) * dy;
-        double force = stretch * Elasticity * area / length, capacity = Yield * area;
+        double force = stretch * Elasticity * area / length, capacity = _yield * area;
         if (force < 0) // Euler, for a tube whose radius is ten times its wall
             capacity = Math.Min(capacity, Math.PI * Math.PI * Elasticity * 0.8 * area * area / (length * length));
         return force / capacity;
@@ -431,14 +434,23 @@ public sealed class BridgeView : Control
 
 public sealed class BridgePage : DemoPage<Bridge, BridgeFrame>
 {
+    protected override string FitnessName => "steel mass";
+    protected override string FormatFitness(double value) => FormattableString.Invariant($"{value:0.000} t");
+
     private readonly BridgeView _view = new();
     private readonly NumericUpDown _panels;
 
     protected override bool HasConstraints => true;
 
+    private static readonly string[] Grades = ["S235", "S355", "S460"];
+    private readonly ComboBox _grade = new() { ItemsSource = Grades, SelectedIndex = 0 };
+    private readonly NumericUpDown _sagRatio;
+
     public BridgePage() : base(new EngineDefaults(Population: 300, Tournament: 3, MutationRate: 0.02, GenerationsPerSecond: 60))
     {
         _panels = AddNumber("Panels (even)", 4, 16, 8, 2);
+        AddParameter("Steel grade", _grade);
+        _sagRatio = AddNumber("Max. sag (span / N)", 50, 800, 100, 50);
         _panels.ValueChanged += (_, _) => _view.SetPanels(EvenPanels());
         AddButton("Clear loads", () => { Array.Clear(_view.Loads); _view.InvalidateVisual(); RestartIfActive(); });
         _view.Edited += RestartIfActive;
@@ -451,7 +463,7 @@ public sealed class BridgePage : DemoPage<Bridge, BridgeFrame>
     protected override IProblem<Bridge> CreateProblem()
     {
         _view.SetPanels(EvenPanels());
-        return new BridgeProblem([.. _view.Loads]);
+        return new BridgeProblem([.. _view.Loads], double.Parse(Grades[_grade.SelectedIndex][1..]) * 1e6, Read(_sagRatio));
     }
 
     protected override void SeedWarm(GeneticAlgorithm<Bridge> ga, Solution<Bridge> previous, int count)

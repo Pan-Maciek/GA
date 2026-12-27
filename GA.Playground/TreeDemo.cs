@@ -329,6 +329,9 @@ public sealed class TreeSpecimenCanvas : UnitCanvas
     private int _selectedCell = -1;
     private double _windPhase;
 
+    private const double Zoom = 0.88;
+    private const int Leaflets = 5;
+
     public TreeSpecimenCanvas()
     {
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(25) };
@@ -426,7 +429,8 @@ public sealed class TreeSpecimenCanvas : UnitCanvas
                 {
                     double heightAbove = Math.Max(0, TreeProblem.GroundY - p.Y);
                     double sx = p.X + sway * heightAbove * heightAbove * 2.4;
-                    return ToScreen(sx, p.Y);
+                    // Leaves may reach past the unit square; shrink towards the root so that the whole canopy is in the picture.
+                    return ToScreen(TreeProblem.RootX + (sx - TreeProblem.RootX) * Zoom, TreeProblem.GroundY - (TreeProblem.GroundY - p.Y) * Zoom);
                 }
 
                 // Branches (woody bark with subtle highlight)
@@ -434,7 +438,7 @@ public sealed class TreeSpecimenCanvas : UnitCanvas
                 var barkLight = Color.Parse(dark ? "#92684B" : "#795548");
                 foreach (var br in spec.Branches)
                 {
-                    double w = Math.Max(1.4, br.Thickness * sq.Width);
+                    double w = Math.Max(1.4, br.Thickness * sq.Width * Zoom);
                     var a = Sway(br.A);
                     var b = Sway(br.B);
                     context.DrawLine(new Pen(new SolidColorBrush(barkDark), w + 1.2, lineCap: PenLineCap.Round), a, b);
@@ -443,14 +447,23 @@ public sealed class TreeSpecimenCanvas : UnitCanvas
 
                 // Sunlit translucent foliage clusters
                 var (shadeCol, litCol) = Palette(spec.Style);
-                foreach (var lf in spec.Leaves)
+                var glow = Color.Parse("#FEF08A");
+                for (int i = spec.Leaves.Length - 1; i >= 0; i--) // sorted from the sun down, so the sunlit ones end up in front
                 {
+                    var lf = spec.Leaves[i];
                     var pt = Sway(lf.Pos);
-                    double r = lf.Radius * sq.Width;
-                    var col = LerpColor(shadeCol, litCol, Math.Clamp(lf.Sunlit, 0f, 1f));
-                    context.DrawEllipse(new SolidColorBrush(col, dark ? 0.56 : 0.62), null, pt, r, r * 0.88);
-                    if (lf.Sunlit > 0.45f)
-                        context.DrawEllipse(new SolidColorBrush(Color.Parse("#FEF08A"), lf.Sunlit * 0.22), null, pt - new Point(r * 0.2, r * 0.2), r * 0.55, r * 0.5);
+                    double r = lf.Radius * sq.Width * Zoom;
+                    float lit = Math.Clamp(lf.Sunlit, 0f, 1f);
+                    var fill = new SolidColorBrush(LerpColor(shadeCol, litCol, lit * 0.85f), 0.72);
+                    context.DrawEllipse(new SolidColorBrush(LerpColor(shadeCol, litCol, lit * 0.45f), 0.6), null, pt, r * 0.8, r * 0.72);
+                    // A ring of leaflets, turned differently in each cluster, stays within the radius that catches the light.
+                    for (int k = 0; k < Leaflets; k++)
+                    {
+                        var (sin, cos) = Math.SinCos(i * 2.4 + k * Math.Tau / Leaflets);
+                        context.DrawEllipse(fill, null, pt + new Point(cos * r * 0.55, sin * r * 0.5), r * 0.45, r * 0.38);
+                    }
+                    if (lit > 0.45f)
+                        context.DrawEllipse(new SolidColorBrush(glow, lit * 0.25), null, pt - new Point(r * 0.2, r * 0.3), r * 0.4, r * 0.32);
                 }
 
                 string hud = FormattableString.Invariant(
@@ -639,6 +652,9 @@ public sealed class TreePage : RunPage
 
     protected override string EngineBadge => "MAP-Elites";
 
+    private readonly NumericUpDown _woodCost, _crossoverRate;
+    private readonly Func<ulong?> _seed;
+
     public TreePage() : base(generationsPerSecond: 60)
     {
         _tourButton = AddButton("Tour forest", ToggleTour);
@@ -652,6 +668,9 @@ public sealed class TreePage : RunPage
         _sunAngle = AddNumber("Sun angle (°)", -45, 45, 8, 5);
         _windLoad = AddNumber("Wind load", 0.2, 1.5, 0.45, 0.1);
         _bins = AddNumber("Atlas grid", 6, 14, 10, 2);
+        _woodCost = AddNumber("Wood cost (%)", 0, 300, 100, 25);
+        _crossoverRate = AddEngineNumber("Crossover rate", 0, 1, 0.55, 0.05);
+        _seed = AddSeed();
 
         _batchSize = AddEngineNumber("Batch size", 16, 256, 64, 16);
         _mutationRate = AddEngineNumber("Mutation rate", 0, 1, 0.14, 0.02);
@@ -754,7 +773,7 @@ public sealed class TreePage : RunPage
         float sun = (float)Read(_sunAngle);
         float wind = (float)Read(_windLoad);
         int bins = ReadInt(_bins);
-        var problem = new TreeProblem(sun, wind, biome.WoodCost);
+        var problem = new TreeProblem(sun, wind, biome.WoodCost * (float)Read(_woodCost) / 100);
         var options = new MapElitesOptions
         {
             BatchSize = ReadInt(_batchSize),
@@ -762,7 +781,8 @@ public sealed class TreePage : RunPage
             Bins = [bins, bins],
             ClampDescriptors = true,
             MutationRate = Rate.Fixed((float)Read(_mutationRate)),
-            CrossoverRate = 0.55f,
+            CrossoverRate = (float)Read(_crossoverRate),
+            Seed = _seed(),
             MaxDegreeOfParallelism = EngineThreads,
         };
 

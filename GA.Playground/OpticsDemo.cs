@@ -68,7 +68,7 @@ public sealed record OpticsPreset(
     public override string ToString() => Name;
 }
 
-/// <summary>Per-thread scratch buffers for smooth Catmull-Rom lens surfaces (zero allocations during evaluation).</summary>
+/// <summary>Per-thread scratch buffers for the lens surfaces (zero allocations during evaluation).</summary>
 public sealed class OpticsWorkspace(int samples)
 {
     public readonly Vector2[] Front0 = new Vector2[samples];
@@ -132,6 +132,7 @@ public sealed partial class OpticsProblem
     public Vector2 TargetA { get; }
     public Vector2 TargetB { get; }
     public int ControlPoints { get; }
+    private bool HasCrease => Mode == OpticsMode.DualSplit;
 
     /// <summary>Crown glass (BK7-inspired, low chromatic dispersion).</summary>
     public static float CrownIndex(float lambda) => 1.52f + 0.045f * (lambda - 0.5f);
@@ -168,7 +169,7 @@ public sealed partial class OpticsProblem
         for (int i = 0; i < k; i++)
         {
             float u = Symmetric ? (float)i / Math.Max(1, k - 1) : (2f * i / Math.Max(1, k - 1) - 1f);
-            float u2 = u * u;
+            float u2 = Symmetric && !HasCrease ? u : u * u; // see SampleSurface
             f0[i] = Math.Clamp(c0 * u2 + tilt0 * u + (rng.NextFloat() - 0.5f) * 0.008f, -0.120f, 0.120f);
             th0[i] = Math.Clamp(t0Center + (t0Edge - t0Center) * u2 + (rng.NextFloat() - 0.5f) * 0.006f, 0.010f, 0.150f);
         }
@@ -185,7 +186,7 @@ public sealed partial class OpticsProblem
             for (int i = 0; i < k; i++)
             {
                 float u = Symmetric ? (float)i / Math.Max(1, k - 1) : (2f * i / Math.Max(1, k - 1) - 1f);
-                float u2 = u * u;
+                float u2 = Symmetric && !HasCrease ? u : u * u;
                 f1[i] = Math.Clamp(c1 * u2 + (rng.NextFloat() - 0.5f) * 0.008f, -0.075f, 0.075f);
                 th1[i] = Math.Clamp(t1Center + (t1Edge - t1Center) * u2 + (rng.NextFloat() - 0.5f) * 0.008f, 0.010f, 0.135f);
             }
@@ -267,19 +268,16 @@ public sealed partial class OpticsProblem
         OpticsWorkspace ws,
         out double glassArea, out double overlapViolation, out double smoothnessPenalty)
     {
-        int fullK = Symmetric ? ControlPoints * 2 - 1 : ControlPoints;
-        Span<float> f0Ctrl = ws.ControlBufA.AsSpan(0, fullK);
-        Span<float> b0Ctrl = ws.ControlBufB.AsSpan(0, fullK);
-
-        FillControlArray(front0, f0Ctrl, BaseX0, Symmetric);
-        for (int i = 0; i < fullK; i++)
+        Span<float> f0Ctrl = ws.ControlBufA.AsSpan(0, ControlPoints);
+        Span<float> b0Ctrl = ws.ControlBufB.AsSpan(0, ControlPoints);
+        for (int i = 0; i < ControlPoints; i++)
         {
-            int src = Symmetric ? Math.Abs(i - (ControlPoints - 1)) : i;
-            b0Ctrl[i] = f0Ctrl[i] + thick0[src];
+            f0Ctrl[i] = BaseX0 + front0[i];
+            b0Ctrl[i] = f0Ctrl[i] + thick0[i];
         }
 
-        SampleCatmullRom(f0Ctrl, ws.Front0);
-        SampleCatmullRom(b0Ctrl, ws.Back0);
+        SampleSurface(f0Ctrl, ws.Front0);
+        SampleSurface(b0Ctrl, ws.Back0);
 
         smoothnessPenalty = ControlRoughness(f0Ctrl) + ControlRoughness(b0Ctrl);
         overlapViolation = 0;
@@ -295,18 +293,17 @@ public sealed partial class OpticsProblem
 
         if (IsDoublet)
         {
-            Span<float> f1Ctrl = ws.ControlBufA.AsSpan(0, fullK);
-            Span<float> b1Ctrl = ws.ControlBufB.AsSpan(0, fullK);
+            Span<float> f1Ctrl = ws.ControlBufA.AsSpan(0, ControlPoints);
+            Span<float> b1Ctrl = ws.ControlBufB.AsSpan(0, ControlPoints);
             // Element 1 sits directly behind Element 0 + airGap + local offset
-            for (int i = 0; i < fullK; i++)
+            for (int i = 0; i < ControlPoints; i++)
             {
-                int src = Symmetric ? Math.Abs(i - (ControlPoints - 1)) : i;
-                f1Ctrl[i] = b0Ctrl[i] + airGap + front1Offset[src];
-                b1Ctrl[i] = f1Ctrl[i] + thick1[src];
+                f1Ctrl[i] = b0Ctrl[i] + airGap + front1Offset[i];
+                b1Ctrl[i] = f1Ctrl[i] + thick1[i];
             }
 
-            SampleCatmullRom(f1Ctrl, ws.Front1);
-            SampleCatmullRom(b1Ctrl, ws.Back1);
+            SampleSurface(f1Ctrl, ws.Front1);
+            SampleSurface(b1Ctrl, ws.Back1);
             smoothnessPenalty += ControlRoughness(f1Ctrl) + ControlRoughness(b1Ctrl);
 
             for (int i = 0; i < SurfaceSamples; i++)
@@ -333,24 +330,6 @@ public sealed partial class OpticsProblem
         glassArea = area;
     }
 
-    private static void FillControlArray(ReadOnlySpan<float> src, Span<float> dst, float baseX, bool symmetric)
-    {
-        if (symmetric)
-        {
-            int k = src.Length;
-            for (int i = 0; i < k; i++)
-            {
-                float v = baseX + src[i];
-                dst[k - 1 + i] = v;
-                dst[k - 1 - i] = v;
-            }
-        }
-        else
-        {
-            for (int i = 0; i < src.Length; i++) dst[i] = baseX + src[i];
-        }
-    }
-
     private static double ControlRoughness(ReadOnlySpan<float> c)
     {
         if (c.Length < 3) return 0;
@@ -363,30 +342,24 @@ public sealed partial class OpticsProblem
         return Math.Sqrt(sum / (c.Length - 2));
     }
 
-    private static void SampleCatmullRom(ReadOnlySpan<float> ctrl, Span<Vector2> dst)
+    /// <summary>
+    /// Samples a surface as a Bézier polynomial of its control values. A symmetric lens is a polynomial in the squared height
+    /// above the axis, which is how real aspheres are specified: always even, and flat at the vertex. A beam splitter uses the
+    /// plain height instead, because it needs a crease on the axis to send the two halves apart. A Bézier curve wiggles no
+    /// more than its control values do and stays within their range, so positive thickness genes give positive thickness.
+    /// </summary>
+    private void SampleSurface(ReadOnlySpan<float> control, Span<Vector2> surface)
     {
-        int n = ctrl.Length;
-        int m = dst.Length;
-        for (int i = 0; i < m; i++)
+        Span<float> work = stackalloc float[control.Length];
+        for (int i = 0; i < surface.Length; i++)
         {
-            float frac = (float)i / (m - 1);
-            float y = ApertureTop + frac * (ApertureBottom - ApertureTop);
-            float s = frac * (n - 1);
-            int idx = Math.Min((int)s, n - 2);
-            float t = s - idx;
-
-            float p0 = ctrl[Math.Max(0, idx - 1)];
-            float p1 = ctrl[idx];
-            float p2 = ctrl[idx + 1];
-            float p3 = ctrl[Math.Min(n - 1, idx + 2)];
-
-            float t2 = t * t;
-            float t3 = t2 * t;
-            float x = 0.5f * ((2f * p1)
-                + (-p0 + p2) * t
-                + (2f * p0 - 5f * p1 + 4f * p2 - p3) * t2
-                + (-p0 + 3f * p1 - 3f * p2 + p3) * t3);
-            dst[i] = new(x, y);
+            float frac = (float)i / (surface.Length - 1);
+            float height = Math.Abs(2 * frac - 1);
+            float t = !Symmetric ? frac : HasCrease ? height : height * height;
+            control.CopyTo(work);
+            for (int last = work.Length - 1; last > 0; last--) // de Casteljau
+                for (int k = 0; k < last; k++) work[k] += t * (work[k + 1] - work[k]);
+            surface[i] = new(work[0], ApertureTop + frac * (ApertureBottom - ApertureTop));
         }
     }
 
@@ -1318,6 +1291,8 @@ public sealed class OpticsPage : RunPage
 
     protected override string EngineBadge => "NSGA-II";
 
+    private readonly Func<ulong?> _seed;
+
     public OpticsPage() : base(generationsPerSecond: 60)
     {
         _sweepButton = AddButton("Sweep Pareto", ToggleSweep);
@@ -1327,12 +1302,13 @@ public sealed class OpticsPage : RunPage
 
         _preset = new ComboBox { ItemsSource = OpticsPreset.All, SelectedIndex = 0 };
         AddParameter("Optical system", _preset);
-        _controlPoints = AddNumber("Surface knots", 4, 10, 6, 1);
+        _controlPoints = AddNumber("Surface terms", 4, 10, 6, 1);
         _beamDensity = AddNumber("Display rays", 7, 25, 17, 2);
 
         _population = AddEngineNumber("Population size", 24, 300, 96, 12);
         _mutationRate = AddEngineNumber("Mutation rate", 0, 1, 0.14, 0.02);
         _crossoverRate = AddEngineNumber("Crossover rate", 0, 1, 0.90, 0.05);
+        _seed = AddSeed();
 
         _preset.SelectionChanged += (_, _) =>
         {
@@ -1461,6 +1437,7 @@ public sealed class OpticsPage : RunPage
             PopulationSize = ReadInt(_population),
             MutationRate = Rate.Fixed((float)Read(_mutationRate)),
             CrossoverRate = (float)Read(_crossoverRate),
+            Seed = _seed(),
             MaxDegreeOfParallelism = EngineThreads,
         };
 

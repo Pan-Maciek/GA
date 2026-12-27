@@ -489,6 +489,9 @@ public sealed class LightView : UnitCanvas
 
 public sealed class LightPage : DemoPage<LightPlan, LightFrame>
 {
+    protected override string FitnessName => "cost";
+    protected override string FormatFitness(double value) => FormattableString.Invariant($"{value:0.00}");
+
     private readonly LightView _view = new();
     private readonly ComboBox _preset;
     private readonly NumericUpDown _maxLamps, _range, _targetCoverage;
@@ -519,7 +522,7 @@ public sealed class LightPage : DemoPage<LightPlan, LightFrame>
         _view.Edited += RestartIfActive;
 
         Build("Art Gallery Lights", Group("Raycast visibility & shadows", _view, headerRight: Ui.HintBadge("Drag to draw wall · Right-click to erase")),
-            "Variable-length runtime-sized genome under a coverage constraint. First adds lamps to eliminate shadows, then prunes redundant fixtures to light the whole gallery with as few lamps as possible.");
+            "Variable-length runtime-sized genome under a coverage constraint. First adds lamps to eliminate shadows, then prunes redundant fixtures to light the whole gallery with as few lamps as possible. The cost is the number of lamps plus a small part for their distance.");
     }
 
     protected override bool HasConstraints => true;

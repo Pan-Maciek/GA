@@ -98,7 +98,7 @@ public sealed class OrbitWorkspace(int maxBurns)
 /// target without crashing; once feasible, Deb's rules minimize total fuel (Δv) to discover natural gravity assists.
 /// </summary>
 [Problem]
-public sealed partial class OrbitProblem(Vector2 launch, Vector2 target, GravityBody[] bodies, Vector2[] beacons, int burnCount)
+public sealed partial class OrbitProblem(Vector2 launch, Vector2 target, GravityBody[] bodies, Vector2[] beacons, int burnCount, float burnStrength = 1)
 {
     public const int MaxSteps = 420;
     public const float Dt = 0.008f;
@@ -144,7 +144,7 @@ public sealed partial class OrbitProblem(Vector2 launch, Vector2 target, Gravity
         {
             var b = burns[i];
             int step = 16 + (int)Math.Clamp((b.Time + 1f) * 0.5f * (MaxSteps - 48), 0, MaxSteps - 48);
-            var dv = new Vector2(b.DvX, b.DvY) * MaxBurnDv;
+            var dv = new Vector2(b.DvX, b.DvY) * (MaxBurnDv * burnStrength);
             float mag = dv.Length();
             if (mag < 0.012f)
             {
@@ -547,15 +547,21 @@ public sealed class OrbitView : UnitCanvas
 
 public sealed class OrbitPage : DemoPage<MissionPlan, OrbitFrame>
 {
+    protected override string FitnessName => "fuel (Δv)";
+
     private readonly OrbitView _view = new();
     private readonly ComboBox _preset;
     private readonly NumericUpDown _burns;
+
+    private readonly NumericUpDown _burnStrength, _gravity;
 
     public OrbitPage() : base(new EngineDefaults(Population: 220, Tournament: 4, MutationRate: 0.14, GenerationsPerSecond: 60))
     {
         _preset = new ComboBox { ItemsSource = OrbitPreset.All, SelectedIndex = 0 };
         AddParameter("Mission preset", _preset);
         _burns = AddNumber("Max burns", 1, 6, 3, 1);
+        _burnStrength = AddNumber("Burn strength (%)", 0, 300, 100, 25);
+        _gravity = AddNumber("Gravity (%)", 0, 300, 100, 25);
 
         _preset.SelectionChanged += (_, _) =>
         {
@@ -580,7 +586,8 @@ public sealed class OrbitPage : DemoPage<MissionPlan, OrbitFrame>
     }
 
     protected override IProblem<MissionPlan> CreateProblem() =>
-        new OrbitProblem(_view.Launch, _view.Target, [.. _view.Bodies], [.. _view.Beacons], ReadInt(_burns));
+        new OrbitProblem(_view.Launch, _view.Target, [.. _view.Bodies.Select(b => b with { Mass = b.Mass * (float)Read(_gravity) / 100 })], [.. _view.Beacons], ReadInt(_burns),
+            (float)Read(_burnStrength) / 100);
 
     protected override void SeedWarm(GeneticAlgorithm<MissionPlan> ga, Solution<MissionPlan> previous, int count)
     {

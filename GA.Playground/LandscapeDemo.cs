@@ -30,6 +30,22 @@ public sealed record Landscape(string Name, double Min, double Max, Func<double,
             - x * Math.Sin(Math.Sqrt(Math.Abs(x - y - 47))), (512, 404.2319)),
     ];
 
+    /// <summary>The same function turned about the centre, which couples the two variables.</summary>
+    public Landscape Rotated(double degrees)
+    {
+        if (degrees == 0) return this;
+        var (sin, cos) = Math.SinCos(degrees * Math.PI / 180);
+        double centre = (Min + Max) / 2;
+        (double X, double Y) Turn(double x, double y, double s) =>
+            (centre + cos * (x - centre) - s * (y - centre), centre + s * (x - centre) + cos * (y - centre));
+        var value = Value;
+        return this with
+        {
+            Value = (x, y) => { var p = Turn(x, y, sin); return value(Math.Clamp(p.X, Min, Max), Math.Clamp(p.Y, Min, Max)); },
+            Minima = [.. Minima.Select(m => Turn(m.X, m.Y, -sin)).Where(m => m.X >= Min && m.X <= Max && m.Y >= Min && m.Y <= Max)],
+        };
+    }
+
     public double At(double u, double v) => Value(Min + u * (Max - Min), Min + v * (Max - Min));
 
     public Point ToUnit((double X, double Y) p) => new((p.X - Min) / (Max - Min), (p.Y - Min) / (Max - Min));
@@ -160,13 +176,18 @@ public sealed class LandscapeView : UnitCanvas
 
 public sealed class LandscapePage : DemoPage<Spot, SpotsFrame>
 {
+    protected override string FitnessName => "height";
+
     private readonly LandscapeView _view = new();
 
     public LandscapePage() : base(new EngineDefaults(Population: 100, Tournament: 2, MutationRate: 0.2, GenerationsPerSecond: 10))
     {
         var function = new ComboBox { ItemsSource = Landscape.All, SelectedIndex = 0 };
-        function.SelectionChanged += (_, _) => _view.Landscape = (Landscape)function.SelectedItem!;
         AddParameter("Function", function);
+        var rotation = AddNumber("Rotation (°)", 0, 355, 0, 15);
+        void Apply() => _view.Landscape = ((Landscape)function.SelectedItem!).Rotated(Read(rotation));
+        function.SelectionChanged += (_, _) => Apply();
+        rotation.ValueChanged += (_, _) => Apply();
         Build("Function Landscape", Group("Population terrain", _view),
             "Every dot is an individual seeking the darkest valley; global minima are marked with crosshairs. Experiment with tournament size and mutation rate.");
     }

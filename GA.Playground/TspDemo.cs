@@ -17,9 +17,9 @@ public readonly ref partial struct CityTour
 }
 
 [Problem]
-public sealed partial class CityTourProblem(Point[] cities, bool twoOpt)
+public sealed partial class CityTourProblem(Point[] cities, bool twoOpt, bool manhattan = false)
 {
-    private readonly float[] _distances = Distances(cities);
+    private readonly float[] _distances = Distances(cities, manhattan);
 
     public int Count => cities.Length;
     public Point[] Cities => cities;
@@ -27,7 +27,7 @@ public sealed partial class CityTourProblem(Point[] cities, bool twoOpt)
     [Shape]
     public CityTour.Shape Shape() => new(orderLength: Math.Max(1, cities.Length));
 
-    private static float[] Distances(Point[] cities)
+    private static float[] Distances(Point[] cities, bool manhattan)
     {
         int n = cities.Length;
         var distances = new float[n * n];
@@ -35,7 +35,7 @@ public sealed partial class CityTourProblem(Point[] cities, bool twoOpt)
             for (int b = a + 1; b < n; b++)
             {
                 double dx = cities[a].X - cities[b].X, dy = cities[a].Y - cities[b].Y;
-                float d = (float)Math.Sqrt(dx * dx + dy * dy);
+                float d = (float)(manhattan ? Math.Abs(dx) + Math.Abs(dy) : Math.Sqrt(dx * dx + dy * dy));
                 distances[a * n + b] = distances[b * n + a] = d;
             }
         return distances;
@@ -194,13 +194,19 @@ public sealed class TspView : UnitCanvas
 
 public sealed class TspPage : DemoPage<CityTour, TourFrame>
 {
+    protected override string FitnessName => "tour length";
+    protected override string FormatFitness(double value) => FormattableString.Invariant($"{value:0.000}");
+
     private readonly TspView _view = new();
     private readonly NumericUpDown _count;
-    private readonly CheckBox _twoOpt = new() { Content = "2-opt as [Repair]" };
+    private readonly CheckBox _twoOpt = new() { Content = "2-opt sweep as [Mutation]" };
+
+    private readonly ComboBox _metric = new() { ItemsSource = new[] { "Straight line", "City blocks (Manhattan)" }, SelectedIndex = 0 };
 
     public TspPage() : base(new EngineDefaults(Population: 300, Tournament: 4, MutationRate: 0.5))
     {
         _count = AddNumber("Cities to place", 3, TspView.MaxCities, 60, 10);
+        AddParameter("Distance between cities", _metric);
         AddParameter("Local search", _twoOpt);
         AddButton("Random", () => Place(_ => new Point(0.03 + 0.94 * Random.Shared.NextDouble(), 0.03 + 0.94 * Random.Shared.NextDouble())));
         AddButton("Circle", () =>
@@ -224,13 +230,20 @@ public sealed class TspPage : DemoPage<CityTour, TourFrame>
                 return new Point(Math.Clamp(c.X + radius * Math.Cos(angle), 0.03, 0.97), Math.Clamp(c.Y + radius * Math.Sin(angle), 0.03, 0.97));
             });
         });
+        AddButton("Grid", () =>
+        {
+            int n = ReadInt(_count), side = (int)Math.Ceiling(Math.Sqrt(n));
+            var order = Enumerable.Range(0, n).ToArray();
+            Random.Shared.Shuffle(order);
+            Place(i => new Point(0.05 + 0.9 * (order[i] % side) / Math.Max(1, side - 1), 0.05 + 0.9 * (order[i] / side) / Math.Max(1, side - 1)));
+        });
         AddButton("Clear", () => { Stop(); _view.Cities.Clear(); ClearTour(); });
 
         _view.Edited += () => { _view.Tour = []; _view.InvalidateVisual(); RestartIfActive(); };
         var random = new Random(1);
         for (int i = 0; i < 60; i++) _view.Cities.Add(new Point(0.03 + 0.94 * random.NextDouble(), 0.03 + 0.94 * random.NextDouble()));
         Build("Travelling Salesman", Group("Tour map", _view, headerRight: Ui.HintBadge("Click add · Right-click remove")),
-            "Sized at run time with Gene.Runtime (up to 2,000 cities). Click to add a city or right-click to remove one — even mid-run.");
+            "Sized at run time with Gene.Runtime (up to 2,000 cities). Click to add a city or right-click to remove one — even mid-run. Plain evolution often settles a few percent above the shortest tour; the 2-opt sweep closes that gap within a few generations.");
     }
 
     private void Place(Func<int, Point> position)
@@ -245,12 +258,13 @@ public sealed class TspPage : DemoPage<CityTour, TourFrame>
 
     private void ClearTour()
     {
+        ClearHistory();
         _view.Tour = [];
         _view.InvalidateVisual();
     }
 
     protected override IProblem<CityTour> CreateProblem() =>
-        new CityTourProblem([.. _view.Cities], _twoOpt.IsChecked == true);
+        new CityTourProblem([.. _view.Cities], _twoOpt.IsChecked == true, _metric.SelectedIndex == 1);
 
     protected override void SeedWarm(GeneticAlgorithm<CityTour> ga, Solution<CityTour> previous, int count)
     {

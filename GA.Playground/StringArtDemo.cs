@@ -226,7 +226,7 @@ public sealed record StringArtSubject(string Name, float[] TargetDarkness)
         {
             using var stream = AssetLoader.Open(new Uri("avares://GA.Playground/Assets/mona-lisa.jpg"));
             using var bmp = new Bitmap(stream);
-            return FromBitmap("Mona Lisa", bmp);
+            return FromBitmap("Mona Lisa", bmp, new Rect(0.09, 0.02, 0.78, 0.78)); // head and shoulders: threads can't show more
         }
         catch
         {
@@ -234,26 +234,34 @@ public sealed record StringArtSubject(string Name, float[] TargetDarkness)
         }
     }
 
-    public static StringArtSubject FromBitmap(string name, Bitmap bitmap)
+    /// <summary>Reads the darkness of a picture.</summary>
+    /// <param name="crop">The part to use, as fractions of the picture; by default the largest square in the middle.</param>
+    public static StringArtSubject FromBitmap(string name, Bitmap bitmap, Rect? crop = null)
     {
         const int n = LoomChordTable.GridSize;
-        using var small = bitmap.CreateScaledBitmap(new PixelSize(n, n), BitmapInterpolationMode.HighQuality);
+        double width = bitmap.PixelSize.Width, height = bitmap.PixelSize.Height, side = Math.Min(width, height);
+        var part = crop ?? new Rect((1 - side / width) / 2, (1 - side / height) / 2, side / width, side / height);
+        // Scale the whole picture so that the part is n x n pixels.
+        int w = Math.Max(n, (int)Math.Round(n / part.Width)), h = Math.Max(n, (int)Math.Round(n / part.Height));
+        int left = Math.Clamp((int)Math.Round(part.X * w), 0, w - n), top = Math.Clamp((int)Math.Round(part.Y * h), 0, h - n);
+        using var small = bitmap.CreateScaledBitmap(new PixelSize(w, h), BitmapInterpolationMode.HighQuality);
         var raw = new byte[n * n * 4];
         var handle = GCHandle.Alloc(raw, GCHandleType.Pinned);
-        try { small.CopyPixels(new PixelRect(0, 0, n, n), handle.AddrOfPinnedObject(), raw.Length, n * 4); }
+        try { small.CopyPixels(new PixelRect(left, top, n, n), handle.AddrOfPinnedObject(), raw.Length, n * 4); }
         finally { handle.Free(); }
 
         var dark = new float[n * n];
+        var inside = new List<float>(n * n);
         for (int i = 0; i < n * n; i++)
         {
-            float b = raw[i * 4] / 255f;
-            float g = raw[i * 4 + 1] / 255f;
-            float r = raw[i * 4 + 2] / 255f;
-            float lum = 0.299f * r + 0.587f * g + 0.114f * b;
-            // Gentle contrast S-curve so dark features stand out crisply in thread art
-            float d = Math.Clamp((1f - lum - 0.08f) * 1.18f, 0f, 1f);
-            dark[i] = LoomChordTable.InsideMask[i] ? d * d * (3f - 2f * d) : 0f;
+            dark[i] = 1 - (0.299f * raw[i * 4 + 2] + 0.587f * raw[i * 4 + 1] + 0.114f * raw[i * 4]) / 255f;
+            if (LoomChordTable.InsideMask[i]) inside.Add(dark[i]);
         }
+        // Threads can only add darkness, so use the full range from bare board to black.
+        inside.Sort();
+        float low = inside[inside.Count * 3 / 100], high = Math.Max(low + 0.05f, inside[inside.Count * 97 / 100]);
+        for (int i = 0; i < dark.Length; i++)
+            dark[i] = LoomChordTable.InsideMask[i] ? Math.Clamp((dark[i] - low) / (high - low), 0f, 1f) : 0f;
         return new(name, dark);
     }
 
@@ -346,8 +354,8 @@ public sealed record StringArtSubject(string Name, float[] TargetDarkness)
 public sealed partial class StringArtProblem(float[] targetDarkness, int chordCount, float inkWeight, bool guidedPolish = true)
 {
     public float[] TargetDarkness => targetDarkness;
-    public int ChordCount { get; } = Math.Clamp(chordCount, 60, 900);
-    public float InkWeight { get; } = Math.Clamp(inkWeight, 0.04f, 0.35f);
+    public int ChordCount { get; } = Math.Clamp(chordCount, 60, 2400);
+    public float InkWeight { get; } = Math.Clamp(inkWeight, 0.01f, 0.35f);
     public bool GuidedPolish => guidedPolish;
 
     [Shape]
@@ -412,8 +420,10 @@ public sealed partial class StringArtProblem(float[] targetDarkness, int chordCo
             for (int k = 0; k < px.Length; k++) canvas[px[k]] += ink;
         }
 
-        // Refine 3 random interior vertices by checking 6 candidate pins along the rim
-        for (int step = 0; step < 3; step++)
+        // Drawing the whole thread above is the expensive part, so refine enough interior vertices to make it worthwhile,
+        // checking 6 candidate pins for each
+        int steps = Math.Max(3, n / 16);
+        for (int step = 0; step < steps; step++)
         {
             int pos = 1 + rng.NextInt(n - 2);
             int prev = pins[pos - 1], cur = pins[pos], next = pins[pos + 1];
@@ -537,7 +547,21 @@ public sealed record StringArtFrame(
     MigrationTopology Topology,
     byte[] BestPins,
     float[] TargetDarkness,
+    float Ink,
     IslandSummary[] Islands);
+
+/// <summary>
+/// Dark thread on a pale board in both themes: a crossing thread makes the picture darker, as the fitness assumes. Light
+/// thread on a dark board would show the negative of the portrait.
+/// </summary>
+internal static class StringArtLook
+{
+    public static readonly Color Board = Color.Parse("#FAF7EF"), Thread = Color.Parse("#111827");
+
+    /// <summary>A pen that covers as much of a grid cell as the thread darkens it in the fitness.</summary>
+    public static Pen Pen(float ink, double loomSize, double width) =>
+        new(new SolidColorBrush(Thread, Math.Clamp(ink * loomSize / LoomChordTable.GridSize / width, 0.02, 1)), width);
+}
 
 /// <summary>Museum-lit circular string art loom canvas with 144 brass pins and translucent thread chords.</summary>
 public sealed class StringArtLoomCanvas : UnitCanvas
@@ -599,7 +623,7 @@ public sealed class StringArtLoomCanvas : UnitCanvas
         context.FillRectangle(new SolidColorBrush(Color.Parse(dark ? "#0B0F19" : "#F1F5F9")), sq, 6);
 
         // Circular museum board
-        var boardFill = new SolidColorBrush(Color.Parse(dark ? "#0F172A" : "#FCFBF7"));
+        var boardFill = new SolidColorBrush(StringArtLook.Board);
         var framePen = new Pen(new SolidColorBrush(Color.Parse(dark ? "#334155" : "#CBD5E1")), 3);
         context.DrawEllipse(boardFill, framePen, center, rimR + 4, rimR + 4);
 
@@ -609,8 +633,8 @@ public sealed class StringArtLoomCanvas : UnitCanvas
         {
             int n = LoomChordTable.GridSize;
             double cell = sq.Width / n;
-            double alphaScale = _frame == null ? (dark ? 0.35 : 0.42) : (dark ? 0.22 : 0.20);
-            var tint = dark ? Color.Parse("#38BDF8") : Color.Parse("#0F172A");
+            double alphaScale = _frame == null ? 0.6 : 0.3;
+            var tint = StringArtLook.Thread;
             for (int y = 0; y < n; y++)
             {
                 for (int x = 0; x < n; x++)
@@ -628,9 +652,7 @@ public sealed class StringArtLoomCanvas : UnitCanvas
         {
             var pins = _frame.BestPins;
             int count = Math.Min(pins.Length - 1, _weaveLimit);
-            double alpha = Math.Clamp(58.0 / Math.Max(120, pins.Length), 0.09, 0.24);
-            var threadColor = dark ? Color.Parse("#E2E8F0") : Color.Parse("#0F172A");
-            var pen = new Pen(new SolidColorBrush(threadColor, alpha), 0.95);
+            var pen = StringArtLook.Pen(_frame.Ink, sq.Width, 1.3);
 
             for (int i = 0; i < count; i++)
             {
@@ -644,7 +666,7 @@ public sealed class StringArtLoomCanvas : UnitCanvas
         }
 
         // 144 brass loom pins around the rim
-        var pinBrush = new SolidColorBrush(Color.Parse(dark ? "#F59E0B" : "#92400E"), 0.85);
+        var pinBrush = new SolidColorBrush(Color.Parse("#92400E"), 0.85);
         for (int i = 0; i < ThreadLoom.PinCount; i++)
         {
             var p = LoomChordTable.PinPositions[i];
@@ -660,7 +682,7 @@ public sealed class StringArtLoomCanvas : UnitCanvas
         else
         {
             Ui.DrawEmptyState(context, this, sq, "Circular loom ready",
-                "Press Start to evolve 4 heterogeneous islands exchanging string-art portraits");
+                "Press Run to evolve 4 heterogeneous islands exchanging string-art portraits");
         }
 
         context.DrawRectangle(null, new Pen(Ui.Resolve(this, Ui.BorderSubtle), 1), sq, 6, 6);
@@ -751,8 +773,7 @@ public sealed class ArchipelagoCanvas : Control
         }
 
         // Island nodes with live mini-loom previews
-        var threadColor = dark ? Color.Parse("#E2E8F0") : Color.Parse("#0F172A");
-        var miniThreadPen = new Pen(new SolidColorBrush(threadColor, 0.26), 0.65);
+        var miniThreadPen = StringArtLook.Pen(_frame.Ink, nodeR * 1.9, 0.5);
 
         for (int i = 0; i < count; i++)
         {
@@ -764,14 +785,13 @@ public sealed class ArchipelagoCanvas : Control
                 context.DrawEllipse(new SolidColorBrush(Color.Parse("#FACC15"), 0.20), null, c, nodeR + 6, nodeR + 6);
 
             context.DrawEllipse(
-                new SolidColorBrush(Color.Parse(dark ? "#0F172A" : "#FCFBF7")),
+                new SolidColorBrush(StringArtLook.Board),
                 new Pen(new SolidColorBrush(isBest ? Color.Parse("#FACC15") : Color.Parse(dark ? "#475569" : "#94A3B8")), isBest ? 2.4 : 1.5),
                 c, nodeR, nodeR);
 
-            // Mini string-art threads inside each island node (subsampled for 60 FPS speed)
+            // Mini string-art threads inside each island node
             var pins = isl.BestPins;
-            int step = Math.Max(1, pins.Length / 110);
-            for (int k = 0; k < pins.Length - 1; k += step)
+            for (int k = 0; k < pins.Length - 1; k++)
             {
                 int a = pins[k], b = pins[k + 1];
                 int diff = Math.Abs(a - b);
@@ -849,6 +869,9 @@ public sealed class StringArtPage : RunPage
 
     protected override string EngineBadge => "IslandModel";
 
+    private readonly NumericUpDown _ink, _migrants;
+    private readonly Func<ulong?> _seed;
+
     public StringArtPage() : base(generationsPerSecond: 0)
     {
         AddButton("Replay weave", () => _loom.ReplayWeave());
@@ -860,7 +883,10 @@ public sealed class StringArtPage : RunPage
 
         _subjectBox = new ComboBox { ItemsSource = _subjects, SelectedIndex = 0 };
         AddParameter("Portrait target", _subjectBox);
-        _chords = AddNumber("Thread chords", 100, 750, 380, 40);
+        _chords = AddNumber("Thread chords", 100, 2400, 1000, 100);
+        _ink = AddNumber("Thread darkness (%)", 25, 300, 100, 25);
+        _migrants = AddEngineNumber("Migrants", 1, 8, 2, 1);
+        _seed = AddSeed();
         _showRef = new CheckBox { Content = "Overlay reference target", IsChecked = false };
         _guidedPolish = new CheckBox { Content = "Problem-aware pin polish", IsChecked = true };
         AddParameter("Display & search", new StackPanel { Spacing = 4, Children = { _showRef, _guidedPolish } });
@@ -930,7 +956,7 @@ public sealed class StringArtPage : RunPage
     protected override Action<RunContext> Prepare(bool warm)
     {
         int chords = ReadInt(_chords);
-        float ink = Math.Clamp(48f / chords, 0.08f, 0.24f);
+        float ink = Math.Clamp(60f / chords, 0.025f, 0.24f) * (float)Read(_ink) / 100;
         var problem = new StringArtProblem(_currentSubject.TargetDarkness, chords, ink, _guidedPolish.IsChecked == true);
 
         int count = ReadInt(_islandCount);
@@ -942,7 +968,8 @@ public sealed class StringArtPage : RunPage
         {
             Count = count,
             MigrationInterval = ReadInt(_migrationInterval),
-            MigrantCount = 2,
+            MigrantCount = ReadInt(_migrants),
+            Seed = _seed(),
             Topology = topo,
             MaxDegreeOfParallelism = EngineThreads,
         };
@@ -996,7 +1023,7 @@ public sealed class StringArtPage : RunPage
             var frame = new StringArtFrame(
                 islands.Generation, islands.Migrations, islands.BestIslandIndex,
                 islands.BestFitness, genMs, islands.Elapsed, islandOptions.Topology,
-                islands.Best.Pins.ToArray(), problem.TargetDarkness, summaries);
+                islands.Best.Pins.ToArray(), problem.TargetDarkness, problem.InkWeight, summaries);
 
             Improvement[] newImps = [.. improvements];
             improvements.Clear();

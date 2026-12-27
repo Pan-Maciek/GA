@@ -59,26 +59,26 @@ public static class Ui
     {
         var light = new ResourceDictionary
         {
-            [BgRail] = Brush("#ECEFF5"),
-            [BgCanvas] = Brush("#F4F6FA"),
+            [BgRail] = Brush("#EBEBED"),
+            [BgCanvas] = Brush("#FAFAFB"),
             [BgCard] = Brush("#FFFFFF"),
-            [BgWell] = Brush("#F1F4F9"),
+            [BgWell] = Brush("#F0F0F2"),
             [BgElevated] = Brush("#FFFFFF"),
-            [BgHover] = Brush("#E4EAF3"),
-            [BgSelected] = Brush("#E0ECFF"),
+            [BgHover] = Brush("#000006", 0.07),
+            [BgSelected] = Brush("#000006", 0.11),
             [BgHud] = Brush("#FFFFFF", 0.92),
-            [BorderSubtle] = Brush("#E1E7F0"),
-            [BorderStrong] = Brush("#CBD5E1"),
-            [BorderCard] = Brush("#DDE4EE"),
-            [TextPrimary] = Brush("#0F172A"),
-            [TextSecondary] = Brush("#475569"),
-            [TextMuted] = Brush("#64748B"),
-            [Accent] = Brush("#2563EB"),
-            [AccentBright] = Brush("#3B82F6"),
-            [AccentSoft] = Brush("#2563EB", 0.10),
-            [AccentBorder] = Brush("#2563EB", 0.28),
-            [AccentGradient] = Linear("#3B82F6", "#2563EB"),
-            [AccentGradientHover] = Linear("#2563EB", "#1D4ED8"),
+            [BorderSubtle] = Brush("#000006", 0.11),
+            [BorderStrong] = Brush("#000006", 0.22),
+            [BorderCard] = Brush("#000006", 0.09),
+            [TextPrimary] = Brush("#202024"),
+            [TextSecondary] = Brush("#4E4E55"),
+            [TextMuted] = Brush("#73737A"),
+            [Accent] = Brush("#1C71D8"),
+            [AccentBright] = Brush("#1C71D8"),
+            [AccentSoft] = Brush("#3584E4", 0.12),
+            [AccentBorder] = Brush("#3584E4", 0.3),
+            [AccentGradient] = Linear("#3584E4", "#3584E4"),
+            [AccentGradientHover] = Linear("#4A90E8", "#4A90E8"),
             [Success] = Brush("#059669"),
             [SuccessSoft] = Brush("#059669", 0.12),
             [SuccessBorder] = Brush("#059669", 0.30),
@@ -98,26 +98,26 @@ public static class Ui
 
         var dark = new ResourceDictionary
         {
-            [BgRail] = Brush("#0B0E14"),
-            [BgCanvas] = Brush("#10141D"),
-            [BgCard] = Brush("#161B27"),
-            [BgWell] = Brush("#0D111A"),
-            [BgElevated] = Brush("#1C2232"),
-            [BgHover] = Brush("#21283B"),
-            [BgSelected] = Brush("#172A47"),
-            [BgHud] = Brush("#0E131E", 0.90),
-            [BorderSubtle] = Brush("#222A3B"),
-            [BorderStrong] = Brush("#33405A"),
-            [BorderCard] = Brush("#242D40"),
-            [TextPrimary] = Brush("#F1F5F9"),
-            [TextSecondary] = Brush("#A3B3CA"),
-            [TextMuted] = Brush("#6E809B"),
-            [Accent] = Brush("#3B82F6"),
-            [AccentBright] = Brush("#60A5FA"),
-            [AccentSoft] = Brush("#3B82F6", 0.15),
-            [AccentBorder] = Brush("#3B82F6", 0.36),
-            [AccentGradient] = Linear("#4F8DF8", "#2563EB"),
-            [AccentGradientHover] = Linear("#60A5FA", "#3B82F6"),
+            [BgRail] = Brush("#2E2E32"),
+            [BgCanvas] = Brush("#222226"),
+            [BgCard] = Brush("#1D1D20"),
+            [BgWell] = Brush("#FFFFFF", 0.07),
+            [BgElevated] = Brush("#FFFFFF", 0.08),
+            [BgHover] = Brush("#FFFFFF", 0.09),
+            [BgSelected] = Brush("#FFFFFF", 0.15),
+            [BgHud] = Brush("#2E2E32", 0.92),
+            [BorderSubtle] = Brush("#000000", 0.45),
+            [BorderStrong] = Brush("#FFFFFF", 0.2),
+            [BorderCard] = Brush("#FFFFFF", 0.07),
+            [TextPrimary] = Brush("#FFFFFF"),
+            [TextSecondary] = Brush("#C9C9CE"),
+            [TextMuted] = Brush("#9A9AA0"),
+            [Accent] = Brush("#3584E4"),
+            [AccentBright] = Brush("#62A0EA"),
+            [AccentSoft] = Brush("#3584E4", 0.18),
+            [AccentBorder] = Brush("#3584E4", 0.4),
+            [AccentGradient] = Linear("#3584E4", "#3584E4"),
+            [AccentGradientHover] = Linear("#4A90E8", "#4A90E8"),
             [Success] = Brush("#10B981"),
             [SuccessSoft] = Brush("#10B981", 0.15),
             [SuccessBorder] = Brush("#10B981", 0.34),
@@ -272,6 +272,30 @@ public static class Ui
             },
         });
 
+        styles.Add(new Style(x => x.OfType<Button>().Class("flat"))
+        {
+            Setters =
+            {
+                new Setter(TemplatedControl.BackgroundProperty, Brushes.Transparent),
+                new Setter(TemplatedControl.ForegroundProperty, Dynamic(TextPrimary)),
+                new Setter(TemplatedControl.PaddingProperty, new Thickness(0)),
+                new Setter(ContentControl.HorizontalContentAlignmentProperty, HorizontalAlignment.Center),
+                new Setter(ContentControl.VerticalContentAlignmentProperty, VerticalAlignment.Center),
+            },
+        });
+        styles.Add(new Style(x => x.OfType<Button>().Class("flat").Class("checked"))
+        {
+            Setters = { new Setter(TemplatedControl.BackgroundProperty, Dynamic(BgSelected)) },
+        });
+        styles.Add(new Style(x => x.OfType<Button>().Class("flat").Class(":pointerover").Template().OfType<ContentPresenter>())
+        {
+            Setters = { new Setter(ContentPresenter.BackgroundProperty, Dynamic(BgHover)) },
+        });
+        styles.Add(new Style(x => x.OfType<Button>().Class("flat").Class(":disabled").Template().OfType<ContentPresenter>())
+        {
+            Setters = { new Setter(ContentPresenter.BackgroundProperty, Brushes.Transparent) },
+        });
+
         // Navigation rail buttons
         styles.Add(new Style(x => x.OfType<Button>().Class("nav"))
         {
@@ -302,9 +326,7 @@ public static class Ui
             Setters =
             {
                 new Setter(TemplatedControl.BackgroundProperty, Dynamic(BgSelected)),
-                new Setter(TemplatedControl.BorderBrushProperty, Dynamic(AccentBorder)),
-                new Setter(TemplatedControl.ForegroundProperty, Dynamic(AccentBright)),
-                new Setter(TemplatedControl.FontWeightProperty, FontWeight.SemiBold),
+                new Setter(TemplatedControl.ForegroundProperty, Dynamic(TextPrimary)),
             },
         });
         styles.Add(new Style(x => x.OfType<Button>().Class("nav").Class("active").Class(":pointerover").Template().OfType<ContentPresenter>())
@@ -312,8 +334,7 @@ public static class Ui
             Setters =
             {
                 new Setter(ContentPresenter.BackgroundProperty, Dynamic(BgSelected)),
-                new Setter(ContentPresenter.BorderBrushProperty, Dynamic(AccentBorder)),
-                new Setter(ContentPresenter.ForegroundProperty, Dynamic(AccentBright)),
+                new Setter(ContentPresenter.ForegroundProperty, Dynamic(TextPrimary)),
             },
         });
 
@@ -346,7 +367,7 @@ public static class Ui
             Setters =
             {
                 new Setter(TemplatedControl.BackgroundProperty, Dynamic(BgSelected)),
-                new Setter(TemplatedControl.ForegroundProperty, Dynamic(AccentBright)),
+                new Setter(TemplatedControl.ForegroundProperty, Dynamic(TextPrimary)),
             },
         });
         styles.Add(new Style(x => x.OfType<Button>().Class("seg").Class("active").Class(":pointerover").Template().OfType<ContentPresenter>())
@@ -354,7 +375,7 @@ public static class Ui
             Setters =
             {
                 new Setter(ContentPresenter.BackgroundProperty, Dynamic(BgSelected)),
-                new Setter(ContentPresenter.ForegroundProperty, Dynamic(AccentBright)),
+                new Setter(ContentPresenter.ForegroundProperty, Dynamic(TextPrimary)),
             },
         });
 
@@ -368,6 +389,7 @@ public static class Ui
                 new Setter(TemplatedControl.FontFamilyProperty, MonoFont),
                 new Setter(Layoutable.MinHeightProperty, 29.0),
                 new Setter(TemplatedControl.PaddingProperty, new Thickness(0)),
+                new Setter(NumericUpDown.VerticalContentAlignmentProperty, VerticalAlignment.Center),
                 new Setter(TemplatedControl.BackgroundProperty, Dynamic(BgWell)),
                 new Setter(TemplatedControl.BorderBrushProperty, Dynamic(BorderSubtle)),
                 new Setter(TemplatedControl.ForegroundProperty, Dynamic(TextPrimary)),
@@ -377,24 +399,29 @@ public static class Ui
         {
             Setters =
             {
-                new Setter(TemplatedControl.PaddingProperty, new Thickness(7, 2, 4, 2)),
+                new Setter(TemplatedControl.PaddingProperty, new Thickness(8, 0, 2, 0)),
                 new Setter(TextBox.VerticalContentAlignmentProperty, VerticalAlignment.Center),
                 new Setter(Layoutable.MinWidthProperty, 0.0),
-                new Setter(Layoutable.MinHeightProperty, 27.0),
+                new Setter(Layoutable.MinHeightProperty, 0.0),
             },
         });
-        styles.Add(new Style(x => x.OfType<NumericUpDown>().Template().OfType<ButtonSpinner>().Template().OfType<RepeatButton>())
+        styles.Add(new Style(x => x.OfType<ButtonSpinner>().Template().OfType<RepeatButton>())
         {
             Setters =
             {
-                new Setter(Layoutable.MinWidthProperty, 22.0),
-                new Setter(Layoutable.WidthProperty, 22.0),
-                new Setter(TemplatedControl.PaddingProperty, new Thickness(0)),
+                new Setter(Layoutable.MinWidthProperty, 24.0),
+                new Setter(Layoutable.WidthProperty, 24.0),
+                new Setter(TemplatedControl.PaddingProperty, new Thickness(3)),
                 new Setter(TemplatedControl.BackgroundProperty, Brushes.Transparent),
-                new Setter(TemplatedControl.BorderBrushProperty, Dynamic(BorderSubtle)),
-                new Setter(TemplatedControl.ForegroundProperty, Dynamic(TextMuted)),
+                new Setter(TemplatedControl.BorderThicknessProperty, new Thickness(0)),
+                new Setter(TemplatedControl.ForegroundProperty, Dynamic(TextSecondary)),
             },
         });
+
+        resources["ExpanderHeaderBackground"] = Brushes.Transparent;
+        resources["ExpanderHeaderBackgroundPointerOver"] = Brushes.Transparent;
+        resources["ExpanderHeaderBackgroundPressed"] = Brushes.Transparent;
+        resources["ExpanderContentBackground"] = Brushes.Transparent;
 
         styles.Add(new Style(x => x.OfType<ComboBox>())
         {
@@ -457,10 +484,9 @@ public static class Ui
             {
                 var label = new TextBlock
                 {
-                    Text = title.ToUpperInvariant(),
-                    FontSize = 10.5,
+                    Text = title,
+                    FontSize = 12,
                     FontWeight = FontWeight.SemiBold,
-                    LetterSpacing = 0.75,
                     VerticalAlignment = VerticalAlignment.Center,
                     TextTrimming = TextTrimming.CharacterEllipsis,
                     Margin = new Thickness(0, 0, headerRight != null ? 8 : 0, 0),
@@ -476,13 +502,11 @@ public static class Ui
         {
             CornerRadius = new CornerRadius(12),
             BorderThickness = new Thickness(1),
-            Padding = padding ?? new Thickness(12),
-            ClipToBounds = false,
+            Padding = padding ?? new Thickness(10),
             Child = body,
         };
         border[!Border.BackgroundProperty] = Dynamic(well ? BgWell : BgCard);
-        border[!Border.BorderBrushProperty] = Dynamic(well ? BorderSubtle : BorderCard);
-        border[!Border.BoxShadowProperty] = Dynamic(well ? WellShadow : CardShadow);
+        border[!Border.BorderBrushProperty] = Dynamic(BorderCard);
         return border;
     }
 
@@ -610,42 +634,8 @@ public static class Ui
         return tb;
     }
 
-    /// <summary>Creates a polished 4×2 grid of recessed telemetry metric tiles.</summary>
-    public static Border KpiStrip(params (string Label, TextBlock Value)[] items)
-    {
-        var grid = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("*,8,*,8,*,8,*"),
-            RowDefinitions = new RowDefinitions("Auto,8,Auto"),
-        };
-        for (int i = 0; i < items.Length; i++)
-        {
-            bool primary = items[i].Value.Classes.Contains("kpi-primary");
-            var label = new TextBlock
-            {
-                Text = items[i].Label.ToUpperInvariant(),
-                FontSize = 9.5,
-                FontWeight = FontWeight.SemiBold,
-                LetterSpacing = 0.6,
-            };
-            label[!TextBlock.ForegroundProperty] = Dynamic(primary ? AccentBright : TextMuted);
-
-            var tile = new Border
-            {
-                CornerRadius = new CornerRadius(8),
-                BorderThickness = new Thickness(1),
-                Padding = new Thickness(10, 6),
-                Child = new StackPanel { Spacing = 2, Children = { label, items[i].Value } },
-            };
-            tile[!Border.BackgroundProperty] = Dynamic(primary ? AccentSoft : BgWell);
-            tile[!Border.BorderBrushProperty] = Dynamic(primary ? AccentBorder : BorderSubtle);
-
-            Grid.SetRow(tile, i / 4 * 2);
-            Grid.SetColumn(tile, i % 4 * 2);
-            grid.Children.Add(tile);
-        }
-        return Card(grid, padding: new Thickness(8));
-    }
+    /// <summary>Creates the list of statistics of the inspector; the highlighted value stands out on top.</summary>
+    public static StatList KpiStrip(params (string Label, TextBlock Value)[] items) => new(items);
 
     /// <summary>Creates an inset canvas well with rounded corners and clipped content.</summary>
     public static Border Well(Control content, Thickness? padding = null)
@@ -795,6 +785,10 @@ public static class Ui
         public const string StringArt = "M12 3 A9 9 0 1 0 12 21 A9 9 0 1 0 12 3 Z M6 6 L18 18 M18 6 L6 18 M12 3 L19 15 M12 3 L5 15 M5 9 L19 9";
         public const string Wing = "M3 14 C6 8, 13 7, 21 13 C15 14.5, 8 16, 3 14 Z M3 7 H16 M3 18 H18";
         public const string Race = "M5 4 V20 M5 5 H18 L16 9 L18 13 H5";
+        public const string Step = "M5 5 L15 12 L5 19 Z M16 5 H19 V19 H16 Z";
+        public const string Reset = "M4 12 A8 8 0 1 0 7 5.8 M6.5 2 L7 6.5 L11.5 6";
+        public const string Panel = "M3 5 H21 V19 H3 Z M15 5 V19";
+        public const string Search = "M10 10 m-6 0 a6 6 0 1 0 12 0 a6 6 0 1 0 -12 0 M14.5 14.5 L20 20";
         public const string Play = "M7 5 L19 12 L7 19 Z";
         public const string Pause = "M7 5 H10 V19 H7 Z M14 5 H17 V19 H14 Z";
         public const string Stop = "M6 6 H18 V18 H6 Z";

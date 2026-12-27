@@ -25,15 +25,17 @@ public sealed partial class RocketProblem
     public static readonly Vector2 Launch = new(0.5f, 0.95f);
 
     private const int Cells = 64;
-    private const float Acceleration = 0.0006f;
 
     private readonly Rect[] _walls;
     private readonly Vector2 _target;
     private readonly int _thrusts;
     private readonly float[] _distances = new float[Cells * Cells]; // way around the walls to the target
 
-    public RocketProblem(Rect[] walls, Vector2 target, int thrusts)
+    private readonly float _acceleration, _wind;
+
+    public RocketProblem(Rect[] walls, Vector2 target, int thrusts, float power = 1, float wind = 0)
     {
+        (_acceleration, _wind) = (0.0006f * power, 0.0006f * wind);
         (_walls, _target, _thrusts) = (walls, target, thrusts);
         MeasureDistances();
     }
@@ -59,7 +61,7 @@ public sealed partial class RocketProblem
         float closest = DistanceToTarget(position);
         for (int step = 0; step < Steps; step++)
         {
-            velocity += plan[step / StepsPerThrust] * Acceleration;
+            velocity += plan[step / StepsPerThrust] * _acceleration + new Vector2(_wind, 0);
             position += velocity;
             if (!path.IsEmpty) path[step] = position;
             if (Vector2.Distance(position, _target) < TargetRadius) return (step + 1, true, 0);
@@ -312,26 +314,37 @@ public sealed class RocketView : UnitCanvas
 
 public sealed class RocketPage : DemoPage<FlightPlan, FlightFrame>
 {
+    protected override string FitnessName => "score";
+    protected override string FormatFitness(double value) => FormattableString.Invariant($"{value:0.000}");
+
+    protected override bool HasHistory => false; // the pictures are animated
+
     private const int MaxShown = 100;
 
     private readonly RocketView _view = new();
     private readonly NumericUpDown _thrusts;
+
+    private readonly Func<(float Power, float Wind)> _flight;
 
     public RocketPage() : base(new EngineDefaults(Population: 200, Tournament: 3, MutationRate: 0.05, GenerationsPerSecond: 10))
     {
         _thrusts = AddNumber("Thrust count", 10, 200, 40, 5);
         _view.Walls.Add(new Rect(0.0, 0.62, 0.62, 0.04));
         _view.Walls.Add(new Rect(0.38, 0.32, 0.62, 0.04));
+        var power = AddNumber("Thrust power (%)", 25, 300, 100, 25);
+        var wind = AddNumber("Side wind (%)", -100, 100, 0, 10);
+        _flight = () => ((float)Read(power) / 100, (float)Read(wind) / 100);
         AddButton("Clear walls", () => { _view.Walls.Clear(); _view.InvalidateVisual(); RestartIfActive(); });
         _view.Edited += RestartIfActive;
         Build("Smart Rockets", Group("Flight arena", _view, headerRight: Ui.HintBadge("Click target · Drag wall · Right-click remove")),
-            "Flight plan length sized at run time via Gene.Runtime. Click to move the target, drag to add a wall, right-click a wall to remove it.");
+            "Flight plan length sized at run time via Gene.Runtime. The score is below 1 for a hit, the sooner the lower, and above 1 for a miss. Click to move the target, drag to add a wall, right-click a wall to remove it.");
     }
 
     protected override IProblem<FlightPlan> CreateProblem()
     {
         _view.Reset();
-        return new RocketProblem([.. _view.Walls], _view.Target, ReadInt(_thrusts));
+        var (power, wind) = _flight();
+        return new RocketProblem([.. _view.Walls], _view.Target, ReadInt(_thrusts), power, wind);
     }
 
     protected override void SeedWarm(GeneticAlgorithm<FlightPlan> ga, Solution<FlightPlan> previous, int count)

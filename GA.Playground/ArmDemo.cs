@@ -1526,6 +1526,8 @@ public sealed class ArmPage : RunPage
 
     protected override string EngineBadge => "MAP-Elites";
 
+    private readonly Func<ulong?> _seed;
+
     public ArmPage() : base(generationsPerSecond: 60)
     {
         _tourButton = AddButton("Tour archive", ToggleTour);
@@ -1551,6 +1553,7 @@ public sealed class ArmPage : RunPage
         AddParameter("Archive selection", _selectionMode);
         _useLineDd = new CheckBox { Content = "Iso+LineDD variation (σ₂=0.2)", IsChecked = true };
         AddParameter("Emitter", _useLineDd);
+        _seed = AddSeed();
 
         _course.SelectionChanged += (_, _) =>
         {
@@ -1638,6 +1641,7 @@ public sealed class ArmPage : RunPage
             ClampDescriptors = true,
             Selection = _selectionMode.SelectedItem is MapElitesSelection sel ? sel : MapElitesSelection.FeasiblePriority,
             LineVariation = _useLineDd.IsChecked == true ? 0.2f : null,
+            Seed = _seed(),
             MutationRate = Rate.Fixed((float)Read(_mutationRate)),
             CrossoverRate = (float)Read(_crossoverRate),
             MaxDegreeOfParallelism = EngineThreads,

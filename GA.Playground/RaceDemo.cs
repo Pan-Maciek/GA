@@ -211,6 +211,9 @@ public sealed class RacePage : RunPage
 
     protected override string EngineBadge => "4-Way Race";
 
+    private readonly NumericUpDown _crossover;
+    private readonly Func<ulong?> _seed;
+
     public RacePage() : base(generationsPerSecond: 60)
     {
         _problem = new ComboBox { ItemsSource = new object[] { "Travelling salesman" }.Concat(Landscape.All).ToArray(), SelectedIndex = 0 };
@@ -218,6 +221,8 @@ public sealed class RacePage : RunPage
         _cities = AddNumber("Cities", 10, 500, 60, 10);
         _population = AddEngineNumber("Population size", 10, 1000, 100, 10);
         _rate = AddEngineNumber("Mutation rate", 0, 1, 0.2, 0.01);
+        _crossover = AddEngineNumber("Crossover rate", 0, 1, 0.9, 0.05);
+        _seed = AddSeed();
 
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,10,*"), RowDefinitions = new RowDefinitions("*,10,*") };
         int[] selections = [0, 1, 2, 7];
@@ -313,7 +318,8 @@ public sealed class RacePage : RunPage
     protected override Action<RunContext> Prepare(bool warm)
     {
         _chart.Clear();
-        ulong seed = (ulong)Random.Shared.NextInt64(); // the same for all, so nobody starts with better luck
+        ulong seed = _seed() ?? (ulong)Random.Shared.NextInt64(); // the same for all, so nobody starts with better luck
+        float crossover = (float)Read(_crossover);
         int population = ReadInt(_population);
         float rate = (float)Read(_rate);
         var landscape = _problem.SelectedItem as Landscape;
@@ -324,7 +330,7 @@ public sealed class RacePage : RunPage
             GaOptions Configure(GaOptions o) => o with
             {
                 Seed = seed, PopulationSize = population, EliteCount = Math.Max(1, population / 50), Selection = settings[i].Selection,
-                MutationRate = settings[i].Rate, MaxDegreeOfParallelism = EngineThreads,
+                MutationRate = settings[i].Rate, CrossoverRate = crossover, MaxDegreeOfParallelism = EngineThreads,
             };
             return landscape != null ? CreateLandscapeEngine(_lanes[i], landscape, Configure) : CreateTourEngine(_lanes[i], cities, Configure);
         }).ToArray());

@@ -204,6 +204,36 @@ public sealed partial class EpicycleProblem
     [Shape]
     public EpicycleChain.Shape Shape() => new(armsMaxLength: _maxArms);
 
+    /// <summary>
+    /// Keeps one wheel per harmonic, in the order 1, -1, 2, -2, ... Wheels of the same harmonic add up to a single one, so more
+    /// of them cost arms without drawing anything new. The order makes a splice take the low harmonics from one parent and the
+    /// high ones from the other.
+    /// </summary>
+    [Repair]
+    public void OneWheelPerHarmonic(EpicycleChain g)
+    {
+        var arms = g.Arms;
+        ulong taken = 0;
+        int count = 0;
+        for (int i = 0; i < arms.Length; i++)
+        {
+            var arm = arms[i];
+            int rank = Rank(arm);
+            if ((taken >> rank & 1) != 0) continue;
+            taken |= 1UL << rank;
+            int at = count++;
+            for (; at > 0 && Rank(arms[at - 1]) > rank; at--) arms[at] = arms[at - 1];
+            arms[at] = arm;
+        }
+        g.SetArmsLength(count);
+    }
+
+    private int Rank(Arm arm)
+    {
+        int f = arm.EffectiveFrequency(_maxHarmonic);
+        return 2 * Math.Abs(f) - (f > 0 ? 1 : 0);
+    }
+
     [Workspace]
     public CurveBuffer CreateBuffer() => new(_target.Length);
 
@@ -463,6 +493,9 @@ public sealed class EpicycleView : UnitCanvas
 
 public sealed class EpicyclePage : DemoPage<EpicycleChain, EpicycleFrame>
 {
+    protected override string FitnessName => "error";
+    protected override string FormatFitness(double value) => FormattableString.Invariant($"{value:0.00000}");
+
     private const string CustomLabel = "Custom sketch";
 
     private readonly EpicycleView _view = new();

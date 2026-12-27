@@ -107,10 +107,10 @@ public sealed partial class PolygonProblem
     private readonly float[] _target; // all red values, then green, then blue
     private readonly float[] _background = new float[3];
 
-    public PolygonProblem(float[] target, int width, int height, int polygons, int corners)
+    public PolygonProblem(float[] target, int width, int height, int polygons, int corners, float? background = null)
     {
         (_target, _width, _height, Polygons, Corners) = (target, width, height, polygons, corners);
-        for (int c = 0; c < 3; c++) _background[c] = target.AsSpan(c * width * height, width * height).ToArray().Average();
+        for (int c = 0; c < 3; c++) _background[c] = background ?? target.AsSpan(c * width * height, width * height).ToArray().Average();
     }
 
     public int Polygons { get; }
@@ -265,13 +265,19 @@ public sealed class PaintingView : Control
 
 public sealed class ImagePage : DemoPage<Painting, PaintingFrame>
 {
+    protected override string FitnessName => "similarity";
+    protected override string FormatFitness(double value) => FormattableString.Invariant($"{value * 100:0.00}%");
+
     private readonly Image _source = new() { Stretch = Stretch.Uniform };
     private readonly PaintingView _painting = new();
     private readonly NumericUpDown _change, _corners, _count, _width, _height;
     private Bitmap _bitmap;
 
+    private readonly ComboBox _background = new() { ItemsSource = new[] { "Average of the picture", "Black", "White" }, SelectedIndex = 0 };
+
     public ImagePage() : base(new EngineDefaults(Population: 50, Tournament: 2, MutationRate: 0.01))
     {
+        AddParameter("Canvas colour", _background);
         _change = AddNumber("Mutation change", 0.01, 1, 0.1, 0.01);
         _corners = AddNumber("Polygon corners", 3, Polygon.MaxCorners, 4, 1);
         _count = AddNumber("Polygon count", 1, 1000, 150, 10);
@@ -299,7 +305,8 @@ public sealed class ImagePage : DemoPage<Painting, PaintingFrame>
         PolygonMutation.Change = (float)Read(_change);
         PolygonMutation.Corners = ReadInt(_corners);
         int width = ReadInt(_width), height = ReadInt(_height);
-        return new PolygonProblem(ReadPixels(_bitmap, width, height), width, height, ReadInt(_count), ReadInt(_corners));
+        return new PolygonProblem(ReadPixels(_bitmap, width, height), width, height, ReadInt(_count), ReadInt(_corners),
+            _background.SelectedIndex switch { 1 => 0f, 2 => 1f, _ => null });
     }
 
     protected override PaintingFrame Capture(GeneticAlgorithm<Painting> ga)

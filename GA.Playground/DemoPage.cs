@@ -23,6 +23,20 @@ public abstract class DemoPage<TGenome, TFrame> : RunPage
     private readonly ConstraintChart _constraints = new() { Height = 80 };
     private Solution<TGenome>? _best; // of the last frame; a run that the user edits goes on from it
 
+    private static readonly string[] SelectionNames = ["Tournament", "Rank", "Truncation", "Fitness proportional", "Sigma scaled"];
+    private readonly ComboBox _selection = new() { ItemsSource = SelectionNames, SelectedIndex = 0 };
+    private readonly NumericUpDown _eliteShare, _seed, _limit;
+    private readonly CheckBox _mutateDuplicates = new() { Content = "Mutate duplicates" };
+    private readonly CheckBox _parallel = new() { Content = "Use all cores", IsChecked = true };
+
+    private readonly FitnessSpreadChart _spread = new() { Height = 80 };
+    private Border? _spreadCard;
+    private volatile bool _wantsSpread;
+
+    private const int HistoryLimit = 120;
+    private readonly List<(int Generation, double Fitness, TFrame Frame)> _past = []; // one per improvement of the best
+    private TFrame? _latest;
+
     private sealed record Stats(
         int Generation, double Fitness, double Mean, double Milliseconds, double BestFitness, double BestViolation, bool BestIsFeasible, int Stagnant, TimeSpan Elapsed);
 
@@ -32,10 +46,26 @@ public abstract class DemoPage<TGenome, TFrame> : RunPage
         _tournament = AddEngineNumber("Tournament size", 1, 20, defaults.Tournament, 1);
         _mutationRate = AddEngineNumber("Mutation rate", 0, 1, defaults.MutationRate, 0.01);
         _crossoverRate = AddEngineNumber("Crossover rate", 0, 1, defaults.CrossoverRate, 0.05);
+
+        AddAdvanced("Selection method", _selection);
+        _eliteShare = AddAdvancedNumber("Elites kept (%)", 0, 50, 2, 1);
+        _seed = AddAdvancedNumber("Seed (0=any)", 0, 1_000_000, 0, 1);
+        _limit = AddAdvancedNumber("Stop after (0=no)", 0, 10_000_000, 0, 100);
+        AddAdvanced(_mutateDuplicates);
+        AddAdvanced(_parallel);
     }
+
+    /// <summary>Override to false when a frame cannot be shown again later, e.g. because its pictures are animated.</summary>
+    protected virtual bool HasHistory => true;
 
     /// <summary>Override to true on constrained problems to show the feasibility &amp; violation plot alongside fitness.</summary>
     protected virtual bool HasConstraints => false;
+
+    /// <summary>What the fitness measures, in lower case, e.g. "tour length".</summary>
+    protected virtual string FitnessName => "fitness";
+
+    /// <summary>A fitness value with its unit.</summary>
+    protected virtual string FormatFitness(double value) => value.ToString("0.0000", CultureInfo.InvariantCulture);
 
     /// <summary>Builds the problem from the current inputs (UI thread). It must not read controls afterwards.</summary>
     protected abstract IProblem<TGenome> CreateProblem();
@@ -57,9 +87,9 @@ public abstract class DemoPage<TGenome, TFrame> : RunPage
     {
         var kpis = Ui.KpiStrip(
             ("Generation", _generation),
-            ("Best fitness", _bestFitness),
+            ($"Best {FitnessName}", _bestFitness),
             ("Current best", _fitness),
-            ("Mean fitness", _mean),
+            ($"Mean {FitnessName}", _mean),
             ("Best at gen", _bestGeneration),
             ("Stagnant", _stagnant),
             ("Time / gen", _time),
@@ -73,7 +103,7 @@ public abstract class DemoPage<TGenome, TFrame> : RunPage
         if (HasConstraints)
         {
             var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,10,*") };
-            var fitCard = Group("Best fitness", _progress, headerRight: axisToggles);
+            var fitCard = Group($"Best {FitnessName}", _progress, headerRight: axisToggles);
             var legend = Ui.ChartLegend(("Feasible %", Ui.Success), ("Best viol", Ui.Warning));
             var conCard = Group("Constraints", _constraints, headerRight: legend);
             Grid.SetColumn(conCard, 2);
@@ -83,33 +113,84 @@ public abstract class DemoPage<TGenome, TFrame> : RunPage
         }
         else
         {
-            charts = Group("Best fitness over the generations", _progress, headerRight: axisToggles);
+            charts = Group($"Best {FitnessName} over the generations", _progress, headerRight: axisToggles);
         }
 
-        Build(title, pictures, hint, kpis, charts);
+        _spreadCard = Group($"Population: how many have which {FitnessName} (left is lower)", _spread);
+        _spreadCard.IsVisible = false;
+
+        Build(title, pictures, hint, kpis, charts, _spreadCard);
+    }
+
+    protected override void OnPlotsExpanded(bool expanded)
+    {
+        _wantsSpread = expanded;
+        if (_spreadCard != null) _spreadCard.IsVisible = expanded;
+    }
+
+    /// <summary>Forgets the remembered moments, e.g. when they show another problem than the pictures do.</summary>
+    protected void ClearHistory()
+    {
+        _past.Clear();
+        _latest = null;
+        SetHistory(0);
+    }
+
+    protected override string ShowHistory(int index, bool redraw)
+    {
+        if (index < 0 || index >= _past.Count) return "";
+        var (generation, fitness, frame) = _past[index];
+        if (redraw) Show(IsViewingPast || _latest is null ? frame : _latest);
+        return FormattableString.Invariant($"gen {generation:N0} · {FormatFitness(fitness)}");
+    }
+
+    private void Remember(int generation, double fitness, TFrame frame)
+    {
+        _latest = frame;
+        if (!HasHistory || (_past.Count > 0 && _past[^1].Fitness == fitness)) return;
+        _past.Add((generation, fitness, frame));
+        bool thinned = _past.Count > HistoryLimit;
+        if (thinned)
+            for (int i = _past.Count - 2; i > 0; i -= 2) _past.RemoveAt(i); // the first and the last stay
+        SetHistory(_past.Count, thinned);
     }
 
     protected sealed override Action<RunContext> Prepare(bool warm)
     {
         var problem = CreateProblem();
         int population = ReadInt(_population);
-        var options = Configure(problem.CreateOptions() with
+        double elites = Read(_eliteShare);
+        int seed = ReadInt(_seed), limit = ReadInt(_limit);
+        var defaults = problem.CreateOptions();
+        var options = Configure(defaults with
         {
             PopulationSize = population,
-            EliteCount = Math.Max(1, population / 50),
-            Selection = Selection.Tournament(ReadInt(_tournament)),
+            EliteCount = elites == 0 ? 0 : Math.Clamp((int)(population * elites / 100), 1, population - 1),
+            Selection = _selection.SelectedIndex switch
+            {
+                1 => Selection.Rank(),
+                2 => Selection.Truncation(),
+                3 => Selection.Proportional(),
+                4 => Selection.SigmaScaled(),
+                _ => Selection.Tournament(ReadInt(_tournament)),
+            },
             MutationRate = Rate.Fixed((float)Read(_mutationRate)),
             CrossoverRate = (float)Read(_crossoverRate),
+            MutateDuplicates = defaults.MutateDuplicates || _mutateDuplicates.IsChecked == true,
+            Seed = seed == 0 ? defaults.Seed : (ulong)seed,
+            Parallel = _parallel.IsChecked == true,
             MaxDegreeOfParallelism = EngineThreads,
         });
         _progress.Clear();
         _constraints.Clear();
+        _spread.Values = [];
+        ClearHistory();
         if (!warm) _best = null;
         var start = _best;
-        return run => Work(run, problem, options, start);
+        return run => Work(run, problem, options, start, limit > 0 ? limit : int.MaxValue);
     }
 
-    private void Work(RunContext run, IProblem<TGenome> problem, GaOptions options, Solution<TGenome>? start)
+    private void Work(RunContext run, IProblem<TGenome> problem, GaOptions options, Solution<TGenome>? start, int generations)
     {
         var ga = new GeneticAlgorithm<TGenome>(problem, options);
         if (start is not null) SeedWarm(ga, start, Math.Clamp(ga.PopulationSize / 20, 1, 10));
@@ -141,7 +222,8 @@ public abstract class DemoPage<TGenome, TFrame> : RunPage
         };
         Publish();
         run.WaitWhilePaused(); // an edit during a pause
-        ga.Run(int.MaxValue, run.Token);
+        ga.Run(generations, run.Token);
+        Publish(); // where it ended
     }
 
     private void Publish(
@@ -162,6 +244,12 @@ public abstract class DemoPage<TGenome, TFrame> : RunPage
         var stats = new Stats(ga.Generation, ga.GetFitness(ga.BestIndex), sum / ga.PopulationSize, milliseconds,
             ga.BestFitness, ga.BestViolation, ga.BestIsFeasible, ga.StagnantGenerations, ga.Elapsed);
         var frame = Capture(ga);
+        double[] spread = [];
+        if (_wantsSpread)
+        {
+            spread = new double[ga.PopulationSize];
+            for (int i = 0; i < spread.Length; i++) spread[i] = ga.GetFitness(i);
+        }
         var best = ga.SnapshotBest();
         Improvement[] improvements = [.. newImprovements];
         Improvement[] violations = [.. newViolations];
@@ -171,7 +259,10 @@ public abstract class DemoPage<TGenome, TFrame> : RunPage
         run.Post(() =>
         {
             _best = best;
-            Show(frame);
+            if (stats.BestIsFeasible || _past.Count == 0) Remember(stats.Generation, stats.BestFitness, frame);
+            _latest = frame;
+            if (!IsViewingPast) Show(frame);
+            if (spread.Length > 0) _spread.Values = spread;
             Show(stats);
             _progress.Add(improvements, stats.Generation);
             if (constrained) _constraints.Add(violations, sample, stats.Generation);
@@ -181,17 +272,15 @@ public abstract class DemoPage<TGenome, TFrame> : RunPage
     private void Show(Stats s)
     {
         _generation.Text = s.Generation.ToString("N0", CultureInfo.InvariantCulture);
-        _fitness.Text = Format(s.Fitness);
+        _fitness.Text = FormatFitness(s.Fitness);
         if (s.Milliseconds > 0) _time.Text = s.Milliseconds.ToString("0.00", CultureInfo.InvariantCulture) + " ms";
-        _mean.Text = Format(s.Mean);
+        _mean.Text = FormatFitness(s.Mean);
         _bestGeneration.Text = (s.Generation - s.Stagnant).ToString("N0", CultureInfo.InvariantCulture);
         _bestFitness.Text = s.BestIsFeasible
-            ? Format(s.BestFitness)
+            ? FormatFitness(s.BestFitness)
             : FormattableString.Invariant($"viol {(s.BestViolation >= 100 ? s.BestViolation.ToString("0.0", CultureInfo.InvariantCulture) : s.BestViolation.ToString("0.000", CultureInfo.InvariantCulture))}");
         _bestFitness[!TextBlock.ForegroundProperty] = Ui.Dynamic(s.BestIsFeasible ? Ui.AccentBright : Ui.Warning);
         _elapsed.Text = s.Elapsed.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture) + " s";
         _stagnant.Text = s.Stagnant.ToString("N0", CultureInfo.InvariantCulture);
     }
-
-    private static string Format(double value) => value.ToString("0.0000", CultureInfo.InvariantCulture);
 }
