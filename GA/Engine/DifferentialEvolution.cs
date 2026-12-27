@@ -251,6 +251,12 @@ public sealed class DifferentialEvolution<TGenome> : IEngineLoop
         => new(_bestStore.CopyRecordBytes(0), _shape, BestFitness, _bestViolation);
 
     /// <summary>Advances the population by one Differential Evolution generation.</summary>
+    private static int MaxAdaptiveP(int n) => Math.Max(2, (int)Math.Round(0.2 * n));
+
+    /// <summary>How many of the best individuals current-to-pbest may pick its base from.</summary>
+    private int PBestPool(int n)
+        => Options.PBestFraction is float pf ? Math.Clamp((int)Math.Round(pf * n), 2, n) : MaxAdaptiveP(n);
+
     public void Step()
     {
         long start = Stopwatch.GetTimestamp();
@@ -259,7 +265,7 @@ public sealed class DifferentialEvolution<TGenome> : IEngineLoop
         {
             _ranking.Invalidate();
             // Materialize the worst-to-best ranking on the caller thread before parallel trial generation (no copy).
-            _ranked = _ranking.GetOrderArray(_scores, _violations);
+            _ranked = _ranking.GetTopOrderArray(_scores, _violations, PBestPool(PopulationSize));
         }
 
         ForRange(0, PopulationSize, _trialRange, ref _ticksPerIndividual);
@@ -359,7 +365,7 @@ public sealed class DifferentialEvolution<TGenome> : IEngineLoop
         bool adaptiveF = _adaptiveF, adaptiveCr = _adaptiveCr;
         float fixedF = _fixedF, fixedCr = _fixedCr;
         int fixedPCount = Options.PBestFraction is float pf ? Math.Clamp((int)Math.Round(pf * n), 2, n) : 0;
-        int maxAdaptiveP = Math.Max(2, (int)Math.Round(0.2 * n));
+        int maxAdaptiveP = MaxAdaptiveP(n);
         int bestIndex = _bestIndex;
         int[] ranked = _ranked;
 

@@ -26,6 +26,57 @@ internal sealed class PopulationRanking(bool hasConstraints)
         return _order;
     }
 
+    /// <summary>
+    /// Like <see cref="GetOrderArray"/>, but only the last <paramref name="top"/> entries are meaningful: the best
+    /// individuals, worst of them first. Sorting those alone is much cheaper than sorting the population.
+    /// </summary>
+    internal int[] GetTopOrderArray(ReadOnlySpan<double> scores, ReadOnlySpan<double> violations, int top)
+    {
+        int n = scores.Length;
+        if (_hasConstraints || top >= n / 2) return GetOrderArray(scores, violations);
+        if (_order.Length != n) (_order, _keys) = (new int[n], new double[n]);
+
+        // NaN is the worst score, as in the full sort; as -infinity it also compares consistently while selecting.
+        for (int i = 0; i < n; i++) _keys[i] = double.IsNaN(scores[i]) ? double.NegativeInfinity : scores[i];
+        double threshold = KthLargest(_keys, top);
+
+        // Gather everyone at or above the threshold (more than top only on ties) at the end, then sort that block.
+        int start = n;
+        for (int i = n - 1; i >= 0; i--)
+        {
+            double s = scores[i];
+            if ((double.IsNaN(s) ? double.NegativeInfinity : s) >= threshold) _order[--start] = i;
+        }
+        for (int p = start; p < n; p++) _keys[p] = scores[_order[p]];
+        _keys.AsSpan(start).Sort(_order.AsSpan(start));
+        _valid = false; // the head of the array is stale
+        return _order;
+    }
+
+    /// <summary>The <paramref name="k"/>-th largest of <paramref name="values"/> (quickselect; reorders them, no NaN).</summary>
+    private static double KthLargest(Span<double> values, int k)
+    {
+        int target = values.Length - k, lo = 0, hi = values.Length - 1;
+        // Median-of-three can be driven quadratic by an adversarial order, so give up and sort after too many rounds.
+        for (int rounds = 2 * System.Numerics.BitOperations.Log2((uint)values.Length) + 8; lo < hi && rounds > 0; rounds--)
+        {
+            double a = values[lo], b = values[lo + (hi - lo) / 2], c = values[hi];
+            double pivot = Math.Max(Math.Min(a, b), Math.Min(Math.Max(a, b), c));
+            int i = lo, j = hi;
+            while (i <= j)
+            {
+                while (values[i] < pivot) i++;
+                while (values[j] > pivot) j--;
+                if (i <= j) { (values[i], values[j]) = (values[j], values[i]); i++; j--; }
+            }
+            if (target <= j) hi = j;
+            else if (target >= i) lo = i;
+            else return values[target];
+        }
+        if (lo < hi) values.Slice(lo, hi - lo + 1).Sort();
+        return values[target];
+    }
+
     private void Sort(ReadOnlySpan<double> scores, ReadOnlySpan<double> violations)
     {
         int n = scores.Length;
