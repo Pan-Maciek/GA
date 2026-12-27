@@ -42,6 +42,13 @@ public sealed record MapElitesOptions
     public int[]? Bins { get; init; }
 
     /// <summary>
+    /// Optional per-axis <c>(Min, Max)</c> bounds overriding each <see cref="DescriptorAttribute"/> range at run time.
+    /// When specified, its length must equal <see cref="IQualityDiversityProblem{TGenome}.DescriptorCount"/> and every
+    /// pair must have finite bounds with <c>Min &lt; Max</c>.
+    /// </summary>
+    public (double Min, double Max)[]? DescriptorBounds { get; init; }
+
+    /// <summary>
     /// Whether descriptor values outside <c>[Min, Max]</c> are clamped to the boundary bin (true, default) or
     /// discarded without entering the archive (false). NaN descriptors are always discarded.
     /// </summary>

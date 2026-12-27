@@ -166,6 +166,35 @@ public class CoreEngineUpgradeTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new MapElites<PlanarArm>(p, new MapElitesOptions { LineVariation = 0f }));
         Assert.Throws<ArgumentOutOfRangeException>(() => new MapElites<PlanarArm>(p, new MapElitesOptions { LineVariation = 2.5f }));
         Assert.Throws<ArgumentOutOfRangeException>(() => new MapElites<PlanarArm>(p, new MapElitesOptions { LineVariation = float.NaN }));
+        Assert.Throws<ArgumentException>(() => new MapElites<PlanarArm>(p, new MapElitesOptions { DescriptorBounds = [(0, 1)] }));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MapElites<PlanarArm>(p, new MapElitesOptions { DescriptorBounds = [(1, 1), (-1, 1)] }));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MapElites<PlanarArm>(p, new MapElitesOptions { DescriptorBounds = [(double.NaN, 1), (-1, 1)] }));
+    }
+
+    [Fact]
+    public void MapElites_runtime_descriptor_bounds_override_compile_time_axes()
+    {
+        var qd = new MapElites<PlanarArm>(new PlanarArmProblem(), new MapElitesOptions
+        {
+            BatchSize = 16,
+            InitialPopulationSize = 32,
+            Bins = [4, 5],
+            DescriptorBounds = [(-0.5, 0.5), (-0.25, 0.75)],
+            ClampDescriptors = false,
+            Seed = 11,
+            Parallel = false,
+        });
+
+        Assert.Equal(-0.5, qd.Descriptors[0].Min);
+        Assert.Equal(0.5, qd.Descriptors[0].Max);
+        Assert.Equal(4, qd.Descriptors[0].Bins);
+        Assert.Equal(-0.25, qd.Descriptors[1].Min);
+        Assert.Equal(0.75, qd.Descriptors[1].Max);
+        Assert.Equal(5, qd.Descriptors[1].Bins);
+        Assert.Equal(-1, qd.LocateCell([0.6, 0.0])); // outside overridden max=0.5 with ClampDescriptors=false
+        Assert.Equal(0, qd.LocateCell([-0.49, -0.24]));
+        qd.Run(5);
+        Assert.True(qd.FilledCells > 0);
     }
 
     [Fact]

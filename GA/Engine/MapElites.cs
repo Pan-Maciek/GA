@@ -117,6 +117,8 @@ public sealed class MapElites<TGenome> : IEvolutionEngine, IEngineLoop
 
         if (Options.Bins is { } overrideBins && overrideBins.Length != d)
             throw new ArgumentException($"Options.Bins has length {overrideBins.Length}, but problem has {d} descriptors.", nameof(MapElitesOptions.Bins));
+        if (Options.DescriptorBounds is { } overrideBounds && overrideBounds.Length != d)
+            throw new ArgumentException($"Options.DescriptorBounds has length {overrideBounds.Length}, but problem has {d} descriptors.", nameof(MapElitesOptions.DescriptorBounds));
 
         if (Options.Selection is not (MapElitesSelection.Uniform or MapElitesSelection.FeasiblePriority or MapElitesSelection.Curiosity))
             throw new ArgumentOutOfRangeException(nameof(MapElitesOptions.Selection), Options.Selection, "Unknown MAP-Elites parent selection mode.");
@@ -144,7 +146,8 @@ public sealed class MapElites<TGenome> : IEvolutionEngine, IEngineLoop
             var src = axesSpan[i];
             int bins = Options.Bins is not null ? Options.Bins[i] : src.Bins;
             ArgumentOutOfRangeException.ThrowIfLessThan(bins, 1, nameof(MapElitesOptions.Bins));
-            var axis = new DescriptorAxis(src.Name, src.Min, src.Max, bins);
+            (double min, double max) = Options.DescriptorBounds is not null ? Options.DescriptorBounds[i] : (src.Min, src.Max);
+            var axis = new DescriptorAxis(src.Name, min, max, bins);
             _descriptors[i] = axis;
             _mins[i] = axis.Min;
             _maxs[i] = axis.Max;

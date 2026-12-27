@@ -911,6 +911,7 @@ Console.WriteLine($"Filled {qd.FilledCells}/{qd.CellCount} ({qd.Coverage:P1}), Q
 | `BatchSize` | problem's default (at least 16) | Offspring bred and evaluated per `Step()` (`>= 1`) |
 | `InitialPopulationSize` | `2 * BatchSize` | Random initial individuals used to seed the archive (`>= 1`) |
 | `Bins` | each `[Descriptor]`'s `Bins` (default 10) | Optional runtime override of bin counts per descriptor axis |
+| `DescriptorBounds` | each `[Descriptor]`'s `(Min, Max)` | Optional runtime override of `(Min, Max)` bounds per descriptor axis |
 | `ClampDescriptors` | `true` | Clamp out-of-range descriptors to the boundary bin (`false` discards them; NaN is always discarded) |
 | `Selection` | `Uniform` | Parent sampling: `Uniform`, `FeasiblePriority` (favors feasible elites on constrained problems with probability `FeasibleSelectionProbability`, default `0.9`), or `Curiosity` (favors elites whose offspring recently discovered or improved cells) |
 | `LineVariation` | `null` | Optional Iso+LineDD directional variation scale `σ₂` in `(0, 2]` (e.g. `0.2`); perturbs along `(B - A) * N(0, σ₂)` via SIMD `DifferentialRecombine` before mutation |
