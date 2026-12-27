@@ -69,6 +69,9 @@ public sealed class Arena<TBody> : Control where TBody : IArenaBody
 
     public IArenaEffects<TBody>? Effects { get; init; }
 
+    /// <summary>The generation of the last race that was shown to its end; -1 without one.</summary>
+    public int WatchedGeneration { get; private set; } = -1;
+
     /// <param name="draw">Draws a body.</param>
     /// <param name="metres">Height of the visible part of the world.</param>
     /// <param name="drawOthers">Draws the bodies behind the best one; by default like the best one.</param>
@@ -81,6 +84,7 @@ public sealed class Arena<TBody> : Control where TBody : IArenaBody
     public void Reset()
     {
         _shown = _newest = null;
+        WatchedGeneration = -1;
         Effects?.Clear();
         InvalidateVisual();
     }
@@ -156,7 +160,11 @@ public sealed class Arena<TBody> : Control where TBody : IArenaBody
         }
         Effects?.Advance(_shown.Bodies, (float)seconds);
         Follow(Focus(), (float)seconds);
-        if (_shown.Bodies.All(b => b.Finished) && (_rest += seconds) > 0.7) Skip();
+        if (_shown.Bodies.All(b => b.Finished) && (_rest += seconds) > 0.7)
+        {
+            WatchedGeneration = _shown.Generation;
+            Skip();
+        }
         InvalidateVisual();
     }
 
@@ -260,6 +268,10 @@ public sealed class Arena<TBody> : Control where TBody : IArenaBody
         foreach (var section in ground.Sections)
             if (section.Start >= left - 8 && section.Start <= right) DrawSign(context, ToScreen(new Vector2(section.Start, ground.Height(section.Start))), section.Name, scale);
 
+        if (_shown.Bodies[0].FuelLevel is not null)
+            foreach (float station in ground.Stations)
+                if (station >= left - 2 && station <= right) DrawStation(context, ToScreen(new Vector2(station, ground.Height(station))));
+
         // Finish line banner
         float finish = _shown.Bodies[0].FinishLine;
         if (float.IsFinite(finish) && finish >= left - 2 && finish <= right + 2)
@@ -313,6 +325,18 @@ public sealed class Arena<TBody> : Control where TBody : IArenaBody
             var below = new Point(0, pen.Thickness / 2 - 1); // the wheels roll on its upper edge
             context.DrawLine(pen, toScreen(ground.Point(i)) + below, toScreen(ground.Point(i + 1)) + below);
         }
+    }
+
+    private static readonly IBrush PumpBrush = new SolidColorBrush(Color.Parse("#EF4444"));
+
+    private static void DrawStation(DrawingContext context, Point foot)
+    {
+        var pump = new Rect(foot.X - 22, foot.Y - 26, 15, 26);
+        context.DrawRectangle(PumpBrush, null, pump, 3, 3);
+        context.FillRectangle(Brushes.White, new Rect(pump.X + 3, pump.Y + 4, 9, 7));
+        var hose = new Pen(PumpBrush, 2);
+        context.DrawLine(hose, new Point(pump.X, pump.Y + 14), new Point(pump.X - 5, pump.Y + 10));
+        context.DrawLine(hose, new Point(pump.X - 5, pump.Y + 10), new Point(pump.X - 5, pump.Y + 20));
     }
 
     private void DrawFuel(DrawingContext context, float level)

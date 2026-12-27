@@ -21,6 +21,9 @@ public sealed class Ground(float[] heights, float spacing)
     /// <summary>In the order of the track.</summary>
     public TrackSection[] Sections { get; init; } = [];
 
+    /// <summary>Where tanks are filled up, in metres and in the order of the track.</summary>
+    public float[] Stations { get; init; } = [];
+
     /// <summary>The material of the piece that starts at a height.</summary>
     public Surface SurfaceOf(int index) => (uint)index < (uint)Surfaces.Length ? Surfaces[index] : Surface.Road;
 
@@ -103,7 +106,7 @@ public sealed class SoftBody(int maxNodes, int maxSprings, int maxStruts = 0) : 
     private readonly BodyNode[] _nodes = new BodyNode[maxNodes], _initial = new BodyNode[maxNodes];
     private readonly BodySpring[] _springs = new BodySpring[maxSprings];
     private readonly BodyStrut[] _struts = new BodyStrut[maxStruts];
-    private int _nodeCount, _springCount, _strutCount, _steps;
+    private int _nodeCount, _springCount, _strutCount, _steps, _stationsPassed;
     private float _startX, _furthest, _furthestAt;
 
     public Span<BodyNode> Nodes => _nodes.AsSpan(0, _nodeCount);
@@ -216,6 +219,7 @@ public sealed class SoftBody(int maxNodes, int maxSprings, int maxStruts = 0) : 
         _initial.AsSpan(0, _nodeCount).CopyTo(_nodes);
         _steps = 0;
         Fuel = Tank;
+        _stationsPassed = 0;
         _startX = CenterX();
         (Distance, Sliding, Airborne, _furthest, _furthestAt, Finished) = (0, 0, 0, 0, 0, false);
     }
@@ -316,6 +320,11 @@ public sealed class SoftBody(int maxNodes, int maxSprings, int maxStruts = 0) : 
             return;
         }
         Distance = distance;
+        while (_stationsPassed < Ground.Stations.Length && CenterX() >= Ground.Stations[_stationsPassed])
+        {
+            _stationsPassed++;
+            Fuel = Tank;
+        }
         if (distance > _furthest + 0.1f) (_furthest, _furthestAt) = (distance, Time);
         Finished = Time >= Duration || Time - _furthestAt > StallTime || distance >= FinishLine;
     }

@@ -40,7 +40,7 @@ public readonly ref partial struct BoxCar
 
 public enum TrackStyle { Obstacles, Hills }
 
-/// <summary>Drive as far as possible along a track that gets rougher, on one tank of fuel, with enough cargo space and without exceeding the weight limit.</summary>
+/// <summary>Drive as far as possible along a track that gets rougher, with a small tank that is filled up at every station, with enough cargo space and without exceeding the weight limit.</summary>
 [Problem]
 public sealed partial class BoxCarProblem(Ground track, float maxMass, float cargo, int corners, float finishLine, float seconds = 60, float fuel = float.PositiveInfinity)
 {
@@ -69,15 +69,18 @@ public sealed partial class BoxCarProblem(Ground track, float maxMass, float car
             double x = i * spacing, roughness = Math.Clamp((x - 12) / 70, 0, 2.6);
             heights[i] = (float)(hills * roughness * waves.Sum(w => w.Height * Math.Sin(2 * Math.PI * x / w.Length + w.Phase)));
         }
-        return new Ground(heights, spacing);
+        var stations = Enumerable.Range(0, (int)(finishLine / StationDistance)).Select(i => FirstStation + i * StationDistance).ToArray();
+        return new Ground(heights, spacing) { Stations = stations };
     }
+
+    private const float FirstStation = 15, StationDistance = 24; // metres; the obstacles are in between
 
     private static readonly string[] Obstacles = ["Hills", "Mud bog", "Ice", "Stairs", "Jump", "Rocks", "Washboard", "Ravine"];
 
     /// <summary>Obstacles in a random order, each once before any comes again, on ground that is only slightly hilly. They get bigger along the way.</summary>
     public static Ground CreateObstacles(int seed, float finishLine, double difficulty = 1)
     {
-        const float spacing = 0.5f, first = 15, length = 24;
+        const float spacing = 0.5f, first = FirstStation, length = StationDistance;
         var ground = CreateTrack(seed, finishLine, difficulty * 0.25);
         var random = new Random(seed);
         var heights = new float[(int)((finishLine + 60) / spacing)];
@@ -99,7 +102,7 @@ public sealed partial class BoxCarProblem(Ground track, float maxMass, float car
                 surfaces[from + i] = name switch { "Mud bog" => Surface.Mud, "Ice" => Surface.Ice, _ => Surface.Road };
             }
         }
-        return new Ground(heights, spacing) { Surfaces = surfaces, Sections = [.. sections] };
+        return new Ground(heights, spacing) { Surfaces = surfaces, Sections = [.. sections], Stations = [.. sections.Select(s => s.Start)] };
     }
 
     /// <summary>Height of an obstacle <paramref name="x"/> metres after its start; about 0 at both ends.</summary>
@@ -351,24 +354,49 @@ public sealed class BoxCarPage : DemoPage<BoxCar, ArenaFrame<SoftBody>>
         _corners = AddNumber("Chassis corners", 4, BoxCar.MaxCorners, 8, 1);
         _maxMass = AddNumber("Weight limit (kg)", 40, 400, 100, 10);
         _cargo = AddNumber("Cargo space (m²)", 0, 6, 2.5, 0.5);
-        _fuel = AddNumber("Fuel (kJ, 0=no limit)", 0, 200, 50, 5);
+        _fuel = AddNumber("Tank (kJ, 0=no limit)", 0, 100, 12, 1);
         _trackLength = AddNumber("Track length (m)", 50, 500, 200, 50);
         _islands = AddEngineNumber("Islands", 1, 10, 5, 1);
         _migration = AddEngineNumber("Migrate every (0=no)", 0, 1000, 0, 10);
-        var difficulty = AddNumber("Track difficulty (%)", 0, 200, 100, 10);
+        var difficulty = AddNumber("Track difficulty (%)", 0, HardestTrack, 100, 10);
         var seconds = AddNumber("Drive time (s)", 10, 120, 60, 5);
+        _difficulty = difficulty;
+        AddParameter("When progress stops", _moveOn);
         _track = () => ((TrackStyle)style.SelectedIndex, Read(difficulty) / 100, (float)Read(seconds));
-        AddButton("New track", () =>
-        {
-            _trackSeed = Random.Shared.Next();
-            RestartIfActive();
-        });
+        AddButton("New track", ChangeTrack);
         Build("Box Cars", Group("Race track", Ui.Well(_arena)),
-            "Nested genomes: a car is a chassis of any outline with 4–24 corners, an engine, and up to four wheels on sprung legs. It must have the cargo space and stay below the weight limit. Everyone starts with the same tank: spinning wheels waste it, big engines burn more all the time, and an empty car only rolls. Slicks grip on the road, off-road tyres in mud and on ice, and big wheels sink less. The score is the distance in metres, plus a point per second left at the finish; cars stuck for 3 s drop out. The population is split into islands that breed on their own, so each finds its own design; every island has a colour, and its best car is drawn more clearly. The bars on the map show how far the population got.");
+            "Nested genomes: a car is a chassis of any outline with 4–24 corners, an engine, and up to four wheels on sprung legs. It must have the cargo space and stay below the weight limit. A small tank is filled up at every pump: spinning wheels waste fuel, big engines burn more all the time, and an empty car only rolls. Slicks grip on the road, off-road tyres in mud and on ice, and big wheels sink less. The score is the distance in metres, plus a point per second left at the finish; cars stuck for 3 s drop out. The population is split into islands that breed on their own, so each finds its own design; every island has a colour, and its best car is drawn more clearly. The bars on the map show how far the population got.");
+    }
+
+    private const double HardestTrack = 300; // percent
+    private readonly NumericUpDown _difficulty;
+    private readonly CheckBox _moveOn = new() { Content = "Go on to a new track", IsChecked = true };
+    private double _reached; // the score at the last clear improvement
+    private int _reachedAt; // its generation
+
+    private void ChangeTrack()
+    {
+        _trackSeed = Random.Shared.Next();
+        RestartIfActive();
+    }
+
+    /// <summary>
+    /// On one track the cars sooner or later can't get any better. Then the best of every island go on to the next one, which is
+    /// harder if they finished this one, but not before the race of the best car was shown to its end.
+    /// </summary>
+    protected override void OnProgress(int generation, double bestFitness)
+    {
+        const int patience = 40; // generations
+        const double clear = 1; // point
+        if (generation < _reachedAt || bestFitness >= _reached + clear) (_reached, _reachedAt) = (bestFitness, generation);
+        if (_moveOn.IsChecked != true || generation - _reachedAt < patience || _arena.WatchedGeneration < _reachedAt) return;
+        if (bestFitness >= Read(_trackLength)) _difficulty.Value = (decimal)Math.Min(HardestTrack, Read(_difficulty) + 10);
+        ChangeTrack();
     }
 
     protected override IProblem<BoxCar> CreateProblem()
     {
+        (_reached, _reachedAt) = (double.NegativeInfinity, 0);
         _arena.Reset();
         float finish = (float)Read(_trackLength);
         var (style, difficulty, seconds) = _track();

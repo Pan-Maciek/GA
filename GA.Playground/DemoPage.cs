@@ -76,6 +76,9 @@ public abstract class DemoPage<TGenome, TFrame> : RunPage
     /// <summary>Like the other one, for a run on islands (engine thread). The leader is the index of the island with the best.</summary>
     protected virtual TFrame Capture(IReadOnlyList<GeneticAlgorithm<TGenome>> islands, int leader) => Capture(islands[leader]);
 
+    /// <summary>After a frame and its statistics were shown (UI thread). It may restart the run.</summary>
+    protected virtual void OnProgress(int generation, double bestFitness) { }
+
     /// <summary>Draws a frame (UI thread).</summary>
     protected abstract void Show(TFrame frame);
 
@@ -321,6 +324,7 @@ public abstract class DemoPage<TGenome, TFrame> : RunPage
             Show(stats);
             _progress.Add(improvements, stats.Generation);
             if (constrained) _constraints.Add(violations, sample, stats.Generation);
+            if (stats.BestIsFeasible && !run.IsPaused) OnProgress(stats.Generation, stats.BestFitness);
         });
     }
 
