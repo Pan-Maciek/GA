@@ -113,7 +113,13 @@ public struct Rng
         // Odd multiples of 2^-51 in (-1, 1), disjoint from the low 7 bits used for idx; the exact 2^-51 factor is folded into WScale.
         ref readonly ZigguratLayer layer = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Ziggurat.Layers), idx);
         double val = (((long)raw >> 12) | 1L) * layer.WScale;
-        return Math.Abs(val) < layer.XNext ? val : NextGaussianSlow(idx, (long)raw < 0, val);
+        if (Math.Abs(val) < layer.XNext) return val;
+        // The non-inlined call takes its receiver's address. Handing it a copy keeps this generator (usually a local of a
+        // hot loop) in registers; calling it on this one would pin it to the stack for the whole method.
+        Rng copy = this;
+        val = copy.NextGaussianSlow(idx, (long)raw < 0, val);
+        this = copy;
+        return val;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -152,7 +158,11 @@ public struct Rng
         // Multiples of 2^-53 in [0, 1), from the 53 bits above the 8 used for idx and 3 unused; the exact 2^-53 factor is folded into WScale.
         ref readonly ZigguratLayer layer = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(ExponentialZiggurat.Layers), idx);
         double val = (long)(raw >> 11) * layer.WScale;
-        return val < layer.XNext ? val : NextExponentialSlow(idx, val);
+        if (val < layer.XNext) return val;
+        Rng copy = this; // see NextGaussian
+        val = copy.NextExponentialSlow(idx, val);
+        this = copy;
+        return val;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
