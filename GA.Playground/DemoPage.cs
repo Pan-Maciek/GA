@@ -21,7 +21,7 @@ public abstract class DemoPage<TGenome, TFrame> : RunPage
 
     private readonly ProgressChart _progress = new() { Height = 80 };
     private readonly ConstraintChart _constraints = new() { Height = 80 };
-    private Solution<TGenome>? _best; // of the last frame; a run that the user edits goes on from it
+    private Solution<TGenome>[] _best = []; // of every island in the last frame; a run that the user edits goes on from them
 
     private static readonly string[] SelectionNames = ["Tournament", "Rank", "Truncation", "Fitness proportional", "Sigma scaled"];
     private readonly ComboBox _selection = new() { ItemsSource = SelectionNames, SelectedIndex = 0 };
@@ -73,10 +73,16 @@ public abstract class DemoPage<TGenome, TFrame> : RunPage
     /// <summary>Copies what is drawn out of the engine (engine thread).</summary>
     protected abstract TFrame Capture(GeneticAlgorithm<TGenome> ga);
 
+    /// <summary>Like the other one, for a run on islands (engine thread). The leader is the index of the island with the best.</summary>
+    protected virtual TFrame Capture(IReadOnlyList<GeneticAlgorithm<TGenome>> islands, int leader) => Capture(islands[leader]);
+
     /// <summary>Draws a frame (UI thread).</summary>
     protected abstract void Show(TFrame frame);
 
     protected virtual GaOptions Configure(GaOptions options) => options;
+
+    /// <summary>Override to divide the population among islands (UI thread); null is one population.</summary>
+    protected virtual IslandOptions? CreateIslands() => null;
 
     /// <summary>Seeds a warm-restarted run from the previous best solution. Override when edits can change the genome shape.</summary>
     protected virtual void SeedWarm(GeneticAlgorithm<TGenome> ga, Solution<TGenome> previous, int count) =>
@@ -185,77 +191,126 @@ public abstract class DemoPage<TGenome, TFrame> : RunPage
         _constraints.Clear();
         _spread.Values = [];
         ClearHistory();
-        if (!warm) _best = null;
+        if (!warm) _best = [];
         var start = _best;
-        return run => Work(run, problem, options, start, limit > 0 ? limit : int.MaxValue);
+        var islands = CreateIslands();
+        return run => Work(run, problem, options, islands, start, limit > 0 ? limit : int.MaxValue);
     }
 
-    private void Work(RunContext run, IProblem<TGenome> problem, GaOptions options, Solution<TGenome>? start, int generations)
+    /// <summary>Every island gets its share of the population and of the elite.</summary>
+    private static IslandModel<TGenome> CreateIslandModel(IProblem<TGenome> problem, GaOptions options, IslandOptions islands)
     {
-        var ga = new GeneticAlgorithm<TGenome>(problem, options);
-        if (start is not null) SeedWarm(ga, start, Math.Clamp(ga.PopulationSize / 20, 1, 10));
+        const int smallest = 4; // individuals
+        int count = Math.Clamp(options.PopulationSize / smallest, 1, islands.Count);
+        int population = options.PopulationSize / count;
+        return new IslandModel<TGenome>(
+            problem,
+            islands with { Count = count, Seed = options.Seed, Parallel = options.Parallel, MaxDegreeOfParallelism = options.MaxDegreeOfParallelism },
+            (_, island) => options with
+            {
+                Seed = island.Seed, Parallel = island.Parallel, PopulationSize = population,
+                EliteCount = options.EliteCount == 0 ? 0 : Math.Clamp(options.EliteCount / count, 1, population - 1),
+            });
+    }
+
+    /// <summary>The island with the best individual so far.</summary>
+    private static int FindLeader(IReadOnlyList<GeneticAlgorithm<TGenome>> islands, Goal goal)
+    {
+        int leader = 0;
+        for (int i = 1; i < islands.Count; i++)
+        {
+            GeneticAlgorithm<TGenome> a = islands[i], b = islands[leader];
+            bool better = goal == Goal.Minimize ? a.BestFitness < b.BestFitness : a.BestFitness > b.BestFitness;
+            if (a.BestViolation < b.BestViolation || (a.BestViolation == b.BestViolation && better)) leader = i;
+        }
+        return leader;
+    }
+
+    private void Work(RunContext run, IProblem<TGenome> problem, GaOptions options, IslandOptions? islandOptions, Solution<TGenome>[] start, int generations)
+    {
+        var model = islandOptions is null ? null : CreateIslandModel(problem, options, islandOptions);
+        var single = model is null ? new GeneticAlgorithm<TGenome>(problem, options) : null;
+        IEvolutionEngine engine = model is null ? single! : model;
+        IReadOnlyList<GeneticAlgorithm<TGenome>> islands = model is null ? [single!] : model.Islands;
+        for (int i = 0; i < islands.Count && start.Length > 0; i++)
+            SeedWarm(islands[i], start[i % start.Length], Math.Clamp(islands[i].PopulationSize / 20, 1, 10)); // each its own, to stay different
         var improvements = new List<Improvement>(); // since the last frame
         var violations = new List<Improvement>();
         double lastViolation = double.PositiveInfinity;
-        var elapsed = ga.Elapsed;
+        var elapsed = engine.Elapsed;
         double milliseconds = 0;
 
         // An infeasible best says nothing about the fitness that is possible, while its violation tracks progress toward feasibility.
-        void Note(GeneticAlgorithm<TGenome> g)
+        void Note()
         {
-            if (g.BestIsFeasible) improvements.Add(new(g.Generation, g.BestFitness));
-            if (problem.HasConstraints && g.BestViolation < lastViolation)
+            var best = islands[FindLeader(islands, problem.Goal)];
+            if (best.BestIsFeasible) improvements.Add(new(engine.Generation, best.BestFitness));
+            if (problem.HasConstraints && best.BestViolation < lastViolation)
             {
-                lastViolation = g.BestViolation;
-                violations.Add(new(g.Generation, g.BestViolation));
+                lastViolation = best.BestViolation;
+                violations.Add(new(engine.Generation, best.BestViolation));
             }
         }
-        void Publish() => this.Publish(run, ga, problem.HasConstraints, improvements, violations, milliseconds);
+        void Publish() => this.Publish(run, engine, islands, FindLeader(islands, problem.Goal), problem.HasConstraints, improvements, violations, milliseconds);
 
-        Note(ga);
-        ga.BestImproved += Note;
-        ga.GenerationCompleted += g =>
+        void Next()
         {
-            milliseconds = (g.Elapsed - elapsed).TotalMilliseconds;
-            elapsed = g.Elapsed;
+            milliseconds = (engine.Elapsed - elapsed).TotalMilliseconds;
+            elapsed = engine.Elapsed;
             run.AfterGeneration(Publish);
-        };
+        }
+
+        Note();
+        if (model is not null)
+        {
+            model.BestImproved += _ => Note();
+            model.GenerationCompleted += _ => Next();
+        }
+        else
+        {
+            single!.BestImproved += _ => Note();
+            single.GenerationCompleted += _ => Next();
+        }
         Publish();
         run.WaitWhilePaused(); // an edit during a pause
-        ga.Run(generations, run.Token);
+        engine.Run(generations, run.Token);
         Publish(); // where it ended
     }
 
     private void Publish(
-        RunContext run, GeneticAlgorithm<TGenome> ga, bool constrained,
+        RunContext run, IEvolutionEngine engine, IReadOnlyList<GeneticAlgorithm<TGenome>> islands, int leader, bool constrained,
         List<Improvement> newImprovements, List<Improvement> newViolations, double milliseconds)
     {
         double sum = 0;
-        for (int i = 0; i < ga.PopulationSize; i++) sum += ga.GetFitness(i);
-        float feasibleFraction = 1f;
-        if (constrained)
+        int population = 0, feasible = 0;
+        foreach (var island in islands)
         {
-            int ok = 0;
-            foreach (double v in ga.Violations)
-                if (v == 0) ok++;
-            feasibleFraction = (float)ok / ga.PopulationSize;
+            population += island.PopulationSize;
+            for (int i = 0; i < island.PopulationSize; i++) sum += island.GetFitness(i);
+            if (!constrained) continue;
+            foreach (double v in island.Violations)
+                if (v == 0) feasible++;
         }
 
-        var stats = new Stats(ga.Generation, ga.GetFitness(ga.BestIndex), sum / ga.PopulationSize, milliseconds,
-            ga.BestFitness, ga.BestViolation, ga.BestIsFeasible, ga.StagnantGenerations, ga.Elapsed);
-        var frame = Capture(ga);
+        var ga = islands[leader];
+        var stats = new Stats(engine.Generation, ga.GetFitness(ga.BestIndex), sum / population, milliseconds,
+            ga.BestFitness, ga.BestViolation, ga.BestIsFeasible, engine.StagnantGenerations, engine.Elapsed);
+        var frame = Capture(islands, leader);
         double[] spread = [];
         if (_wantsSpread)
         {
-            spread = new double[ga.PopulationSize];
-            for (int i = 0; i < spread.Length; i++) spread[i] = ga.GetFitness(i);
+            spread = new double[population];
+            int at = 0;
+            foreach (var island in islands)
+                for (int i = 0; i < island.PopulationSize; i++) spread[at++] = island.GetFitness(i);
         }
-        var best = ga.SnapshotBest();
+        var best = new Solution<TGenome>[islands.Count];
+        for (int i = 0; i < best.Length; i++) best[i] = islands[i].SnapshotBest();
         Improvement[] improvements = [.. newImprovements];
         Improvement[] violations = [.. newViolations];
         newImprovements.Clear();
         newViolations.Clear();
-        var sample = new FeasibilitySample(stats.Generation, feasibleFraction);
+        var sample = new FeasibilitySample(stats.Generation, constrained ? (float)feasible / population : 1);
         run.Post(() =>
         {
             _best = best;

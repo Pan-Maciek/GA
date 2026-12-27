@@ -23,6 +23,9 @@ public interface IArenaBody
     /// <summary>A description, shown for the best body.</summary>
     string? Label => null;
 
+    /// <summary>How clearly it is drawn when it isn't the best body.</summary>
+    double Opacity => 0.22;
+
     /// <summary>From 1 for a full tank to 0; null without a tank.</summary>
     float? FuelLevel => null;
 
@@ -279,7 +282,7 @@ public sealed class Arena<TBody> : Control where TBody : IArenaBody
         {
             float x = _shown.Bodies[i].CenterX();
             if (x < left - reach || x > right + reach) continue;
-            using (context.PushOpacity(i == 0 ? 1 : 0.22))
+            using (context.PushOpacity(i == 0 ? 1 : _shown.Bodies[i].Opacity))
                 (i == 0 ? _draw : _drawOthers)(context, _shown.Bodies[i], ToScreen, scale);
         }
 

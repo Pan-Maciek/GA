@@ -120,6 +120,8 @@ public sealed class SoftBody(int maxNodes, int maxSprings, int maxStruts = 0) : 
     /// <summary>Shown while this body leads the race.</summary>
     public string? Label { get; set; }
 
+    public double Opacity { get; set; } = 0.22;
+
     /// <summary>From 0 to 1, on the colour wheel.</summary>
     public float Hue { get; set; }
 

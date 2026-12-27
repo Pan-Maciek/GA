@@ -255,7 +255,7 @@ public sealed partial class BoxCarProblem(Ground track, float maxMass, float car
         return FormattableString.Invariant($"{Area(g):0.0} m²  ·  {Mass(g):0} kg  ·  {g.Engine.Torque:0} Nm  ·  {(wheels.Count == 0 ? "no wheels" : string.Join(" + ", wheels))}");
     }
 
-    /// <summary>Follows from the shape of the chassis, so that relatives have similar colours.</summary>
+    /// <summary>Follows from the shape of the chassis, so that relatives have similar colours. For a run without islands.</summary>
     public float Hue(BoxCar g)
     {
         var sum = Vector2.Zero;
@@ -337,7 +337,7 @@ public sealed class BoxCarPage : DemoPage<BoxCar, ArenaFrame<SoftBody>>
     private static readonly IPen SpokePen = new Pen(new SolidColorBrush(Color.Parse("#475569")), 1.8, lineCap: PenLineCap.Round);
 
     private readonly Arena<SoftBody> _arena = new(Draw, 11, DrawRival) { Effects = new WheelSpray() };
-    private readonly NumericUpDown _corners, _maxMass, _cargo, _fuel, _trackLength;
+    private readonly NumericUpDown _corners, _maxMass, _cargo, _fuel, _trackLength, _islands, _migration;
     private int _trackSeed = 1;
 
     protected override bool HasConstraints => true;
@@ -353,6 +353,8 @@ public sealed class BoxCarPage : DemoPage<BoxCar, ArenaFrame<SoftBody>>
         _cargo = AddNumber("Cargo space (m²)", 0, 6, 2.5, 0.5);
         _fuel = AddNumber("Fuel (kJ, 0=no limit)", 0, 200, 50, 5);
         _trackLength = AddNumber("Track length (m)", 50, 500, 200, 50);
+        _islands = AddEngineNumber("Islands", 1, 10, 5, 1);
+        _migration = AddEngineNumber("Migrate every (0=no)", 0, 1000, 0, 10);
         var difficulty = AddNumber("Track difficulty (%)", 0, 200, 100, 10);
         var seconds = AddNumber("Drive time (s)", 10, 120, 60, 5);
         _track = () => ((TrackStyle)style.SelectedIndex, Read(difficulty) / 100, (float)Read(seconds));
@@ -362,7 +364,7 @@ public sealed class BoxCarPage : DemoPage<BoxCar, ArenaFrame<SoftBody>>
             RestartIfActive();
         });
         Build("Box Cars", Group("Race track", Ui.Well(_arena)),
-            "Nested genomes: a car is a chassis of any outline with 4–24 corners, an engine, and up to four wheels on sprung legs. It must have the cargo space and stay below the weight limit. Everyone starts with the same tank: spinning wheels waste it, big engines burn more all the time, and an empty car only rolls. Slicks grip on the road, off-road tyres in mud and on ice, and big wheels sink less. The score is the distance in metres, plus a point per second left at the finish; cars stuck for 3 s drop out. Similar colours mean related cars, and the bars on the map show how far the population got.");
+            "Nested genomes: a car is a chassis of any outline with 4–24 corners, an engine, and up to four wheels on sprung legs. It must have the cargo space and stay below the weight limit. Everyone starts with the same tank: spinning wheels waste it, big engines burn more all the time, and an empty car only rolls. Slicks grip on the road, off-road tyres in mud and on ice, and big wheels sink less. The score is the distance in metres, plus a point per second left at the finish; cars stuck for 3 s drop out. The population is split into islands that breed on their own, so each finds its own design; every island has a colour, and its best car is drawn more clearly. The bars on the map show how far the population got.");
     }
 
     protected override IProblem<BoxCar> CreateProblem()
@@ -382,19 +384,43 @@ public sealed class BoxCarPage : DemoPage<BoxCar, ArenaFrame<SoftBody>>
         if (previous.Genome.Radii.Length == ga.Best.Radii.Length) ga.Inject(previous.Genome, count);
     }
 
-    protected override ArenaFrame<SoftBody> Capture(GeneticAlgorithm<BoxCar> ga)
+    protected override string EngineBadge => "IslandModel";
+
+    protected override IslandOptions? CreateIslands() =>
+        ReadInt(_islands) is var count and > 1 ? new IslandOptions { Count = count, MigrationInterval = ReadInt(_migration) } : null;
+
+    protected override ArenaFrame<SoftBody> Capture(GeneticAlgorithm<BoxCar> ga) => Capture([ga], 0);
+
+    /// <summary>The best car of every island, and some others until there are ten.</summary>
+    protected override ArenaFrame<SoftBody> Capture(IReadOnlyList<GeneticAlgorithm<BoxCar>> islands, int leader)
     {
-        var problem = (BoxCarProblem)ga.Problem;
-        var frame = Arena.Capture(ga, g =>
+        const int shown = 10;
+        var problem = (BoxCarProblem)islands[leader].Problem;
+        SoftBody Create(BoxCar g, int island, double opacity)
         {
             var body = problem.CreateBody();
             problem.Build(g, body);
-            (body.Label, body.Hue) = (problem.Describe(g), problem.Hue(g));
+            body.Label = problem.Describe(g);
+            body.Hue = islands.Count == 1 ? problem.Hue(g) : (0.58f + (float)island / islands.Count) % 1; // the first is blue
+            body.Opacity = opacity;
             return body;
-        });
-        var reached = new float[ga.PopulationSize];
-        for (int i = 0; i < reached.Length; i++) reached[i] = (float)ga.GetFitness(i); // the points for time only add to a full distance
-        return frame with { Reached = reached };
+        }
+
+        var bodies = new List<SoftBody> { Create(islands[leader].Best, leader, 1) };
+        for (int i = 0; i < islands.Count; i++)
+            if (i != leader) bodies.Add(Create(islands[i].Best, i, 0.6));
+        for (int k = 0; bodies.Count < shown; k++)
+        {
+            var island = islands[k % islands.Count];
+            int back = k / islands.Count + 1; // from the end, because the first individuals are the elite
+            if (back >= island.PopulationSize) break;
+            bodies.Add(Create(island[island.PopulationSize - back], k % islands.Count, 0.18));
+        }
+
+        var reached = new List<float>();
+        foreach (var island in islands)
+            for (int i = 0; i < island.PopulationSize; i++) reached.Add((float)island.GetFitness(i)); // the points for time only add to a full distance
+        return new ArenaFrame<SoftBody>(islands[leader].Generation, [.. bodies], [.. reached]);
     }
 
     protected override void Show(ArenaFrame<SoftBody> frame) => _arena.Show(frame);
