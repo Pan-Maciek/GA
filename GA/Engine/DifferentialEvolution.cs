@@ -56,16 +56,20 @@ public sealed class DifferentialEvolution<TGenome> : IEvolutionEngine, IEngineLo
     private readonly Action<int, int> _initRange;
     private readonly Action<int, int> _trialRange;
 
-    private readonly PopulationStorage _current;
-    private readonly PopulationStorage _trial;
+    private PopulationStorage _current;
+    private PopulationStorage _trial;
     private readonly PopulationStorage? _archive;
-    private readonly int _archiveCapacity;
+    private readonly int _initialPopulationSize;
+    private readonly int _minPopulationSize;
+    private readonly long _lshadeBudget;
+    private readonly int _initialArchiveCapacity;
+    private int _archiveCapacity;
     private int _archiveCount;
 
-    private readonly double[] _scores;
-    private readonly double[] _trialScores;
-    private readonly double[] _violations;
-    private readonly double[] _trialViolations;
+    private double[] _scores;
+    private double[] _trialScores;
+    private double[] _violations;
+    private double[] _trialViolations;
     private readonly float[] _trialF;
     private readonly float[] _trialCr;
     private readonly double[] _memoryF;
@@ -145,8 +149,24 @@ public sealed class DifferentialEvolution<TGenome> : IEvolutionEngine, IEngineLo
 
         int popSize = Options.PopulationSize ?? Math.Clamp(gaDefaults.PopulationSize / 2, 20, 100);
         ArgumentOutOfRangeException.ThrowIfLessThan(popSize, 4, nameof(DeOptions.PopulationSize));
+        _initialPopulationSize = popSize;
         PopulationSize = popSize;
         _defaultMaxGenerations = Options.MaxGenerations ?? gaDefaults.MaxGenerations;
+
+        int minPop = Options.MinPopulationSize ?? popSize;
+        if (minPop < 4 || minPop > popSize)
+            throw new ArgumentOutOfRangeException(nameof(DeOptions.MinPopulationSize), minPop, $"Must be in [4, {popSize}].");
+        _minPopulationSize = minPop;
+
+        if (Options.MaxEvaluations is long maxEvals)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(maxEvals, (long)popSize, nameof(DeOptions.MaxEvaluations));
+            _lshadeBudget = maxEvals;
+        }
+        else
+        {
+            _lshadeBudget = Math.Max((long)popSize, (long)popSize * Math.Max(1, _defaultMaxGenerations));
+        }
 
         _adaptiveF = Options.ScaleFactor is null;
         _adaptiveCr = Options.CrossoverRate is null;
@@ -163,7 +183,8 @@ public sealed class DifferentialEvolution<TGenome> : IEvolutionEngine, IEngineLo
         _trial = PopulationStorage.For<TGenome>(popSize, _shape);
         _bestStore = PopulationStorage.For<TGenome>(1, _shape);
 
-        _archiveCapacity = Options.ArchiveSize ?? popSize;
+        _initialArchiveCapacity = Options.ArchiveSize ?? popSize;
+        _archiveCapacity = _initialArchiveCapacity;
         if (_archiveCapacity > 0)
             _archive = PopulationStorage.For<TGenome>(_archiveCapacity, _shape);
 
@@ -220,6 +241,7 @@ public sealed class DifferentialEvolution<TGenome> : IEvolutionEngine, IEngineLo
 
         long start = Stopwatch.GetTimestamp();
         ForRange(0, popSize, _initRange, ref _ticksPerIndividual);
+        Evaluations = popSize;
         UpdateBest();
         _elapsedTicks = Stopwatch.GetElapsedTime(start).Ticks;
     }
@@ -227,18 +249,21 @@ public sealed class DifferentialEvolution<TGenome> : IEvolutionEngine, IEngineLo
     public DeOptions Options { get; }
     public IProblem<TGenome> Problem => _problem;
     public GenomeShape? Shape => _shape;
-    public int PopulationSize { get; }
+    public int PopulationSize { get; private set; }
     public int Generation { get; private set; }
+    public long Evaluations { get; private set; }
     public TimeSpan Elapsed => TimeSpan.FromTicks(_elapsedTicks);
     public int StagnantGenerations => Generation - _bestGeneration;
     public int BestIndex => _bestIndex;
 
     /// <summary>Index in the current population of this generation's worst individual (by feasibility first, then score).</summary>
-    public int WorstIndex => PopulationStatsCalculator.FindWorstIndex(_scores, _violations, _constrained);
+    public int WorstIndex => PopulationStatsCalculator.FindWorstIndex(Scores, Violations, _constrained);
 
     /// <summary>Returns true when individual <paramref name="a"/> strictly beats <paramref name="b"/> under the problem's goal and constraints.</summary>
     public bool IsBetter(int a, int b)
     {
+        if ((uint)a >= (uint)PopulationSize) throw new ArgumentOutOfRangeException(nameof(a));
+        if ((uint)b >= (uint)PopulationSize) throw new ArgumentOutOfRangeException(nameof(b));
         double sa = _scores[a], sb = _scores[b];
         if (!_constrained) return SelectionMath.IsBetterScore(sa, sb);
         return SelectionMath.IsBetterPair(sa, _violations[a], sb, _violations[b]);
@@ -246,7 +271,7 @@ public sealed class DifferentialEvolution<TGenome> : IEvolutionEngine, IEngineLo
 
     /// <summary>Summary fitness and feasibility statistics of the current generation.</summary>
     public PopulationStats GetStats()
-        => PopulationStatsCalculator.Compute(_scores, _violations, _minimize, _constrained, ref _statsScratch);
+        => PopulationStatsCalculator.Compute(Scores, Violations, _minimize, _constrained, ref _statsScratch);
     public double BestFitness => _minimize ? -_bestScore : _bestScore;
     public double BestViolation => _bestViolation;
     public bool BestIsFeasible => _bestViolation == 0;
@@ -259,21 +284,32 @@ public sealed class DifferentialEvolution<TGenome> : IEvolutionEngine, IEngineLo
     /// <summary>Average of the SHADE crossover-rate memory (or the fixed <see cref="DeOptions.CrossoverRate"/>).</summary>
     public double MeanCrossoverRate => _adaptiveCr ? Mean(_memoryCr) : _fixedCr;
 
-    public TGenome this[int index] => _current.View<TGenome>(index);
-    public double GetFitness(int index) => _minimize ? -_scores[index] : _scores[index];
+    public TGenome this[int index]
+    {
+        get
+        {
+            if ((uint)index >= (uint)PopulationSize)
+                throw new ArgumentOutOfRangeException(nameof(index), index, $"Must be in [0, {PopulationSize}).");
+            return _current.ViewUnchecked<TGenome>(index);
+        }
+    }
+
+    public double GetFitness(int index)
+    {
+        if ((uint)index >= (uint)PopulationSize)
+            throw new ArgumentOutOfRangeException(nameof(index), index, $"Must be in [0, {PopulationSize}).");
+        return _minimize ? -_scores[index] : _scores[index];
+    }
 
     public double GetViolation(int index)
     {
-        if (!_constrained)
-        {
-            _ = _scores[index];
-            return 0;
-        }
-        return _violations[index];
+        if ((uint)index >= (uint)PopulationSize)
+            throw new ArgumentOutOfRangeException(nameof(index), index, $"Must be in [0, {PopulationSize}).");
+        return _constrained ? _violations[index] : 0;
     }
 
-    public ReadOnlySpan<double> Scores => _scores;
-    public ReadOnlySpan<double> Violations => _constrained ? _violations : ZeroViolations.Get(_scores.Length);
+    public ReadOnlySpan<double> Scores => _scores.AsSpan(0, PopulationSize);
+    public ReadOnlySpan<double> Violations => _constrained ? _violations.AsSpan(0, PopulationSize) : ZeroViolations.Get(PopulationSize);
 
     public event Action<DifferentialEvolution<TGenome>>? GenerationCompleted;
     public event Action<DifferentialEvolution<TGenome>>? BestImproved;
@@ -291,23 +327,59 @@ public sealed class DifferentialEvolution<TGenome> : IEvolutionEngine, IEngineLo
     public void Step()
     {
         long start = Stopwatch.GetTimestamp();
+        int n = PopulationSize;
 
         if (Options.Strategy == DeStrategy.CurrentToPBest1)
         {
             _ranking.Invalidate();
             // Materialize the worst-to-best ranking on the caller thread before parallel trial generation (no copy).
-            _ranked = _ranking.GetTopOrderArray(_scores, _violations, PBestPool(PopulationSize));
+            _ranked = _ranking.GetTopOrderArray(Scores, Violations, PBestPool(n));
         }
 
-        ForRange(0, PopulationSize, _trialRange, ref _ticksPerIndividual);
+        ForRange(0, n, _trialRange, ref _ticksPerIndividual);
         SelectAndAdapt();
 
         Generation++;
+        Evaluations += n;
+
+        if (_minPopulationSize < n)
+        {
+            int target = (int)Math.Round(
+                ((double)(_minPopulationSize - _initialPopulationSize) / _lshadeBudget) * Evaluations + _initialPopulationSize);
+            if (target < _minPopulationSize) target = _minPopulationSize;
+            if (target < n) ShrinkPopulation(target);
+        }
+
         UpdateBest();
         _elapsedTicks += Stopwatch.GetElapsedTime(start).Ticks;
 
         if (_bestGeneration == Generation) BestImproved?.Invoke(this);
         GenerationCompleted?.Invoke(this);
+    }
+
+    private void ShrinkPopulation(int target)
+    {
+        int n = PopulationSize;
+        _ranking.Invalidate();
+        int[] order = _ranking.GetOrderArray(Scores, Violations);
+        int drop = n - target;
+        for (int k = 0; k < target; k++)
+        {
+            int src = order[drop + k];
+            _current.CopyToUnchecked<TGenome>(src, _trial, k);
+            _trialScores[k] = _scores[src];
+            if (_constrained) _trialViolations[k] = _violations[src];
+        }
+        (_current, _trial) = (_trial, _current);
+        (_scores, _trialScores) = (_trialScores, _scores);
+        if (_constrained) (_violations, _trialViolations) = (_trialViolations, _violations);
+        PopulationSize = target;
+
+        if (_initialArchiveCapacity > 0)
+        {
+            _archiveCapacity = (int)Math.Clamp((long)_initialArchiveCapacity * target / _initialPopulationSize, 0, _initialArchiveCapacity);
+            if (_archiveCount > _archiveCapacity) _archiveCount = _archiveCapacity;
+        }
     }
 
     public StopReason Run(CancellationToken cancellationToken = default) => Run(_defaultMaxGenerations, cancellationToken);
@@ -336,12 +408,13 @@ public sealed class DifferentialEvolution<TGenome> : IEvolutionEngine, IEngineLo
 
         long start = Stopwatch.GetTimestamp();
         Span<int> worst = count <= 64 ? stackalloc int[count] : new int[count];
-        SelectionMath.SelectWorst(_scores, _violations, _constrained, worst);
+        SelectionMath.SelectWorst(Scores, Violations, _constrained, worst);
 
         // Stage in _trial[0] first so Inject is aliasing-safe and exception-safe.
         TGenome.Copy(genome, _trial.ViewUnchecked<TGenome>(0));
         _problem.Repair(_trial, 0, 1, _seed, RngStreams.Inject(Generation));
         _problem.Evaluate(_trial, _trialScores, _trialViolations, 0, 1);
+        Evaluations++;
         double score = _trialScores[0];
         double violation = _constrained ? _trialViolations[0] : 0;
         for (int k = 0; k < count; k++)
@@ -365,6 +438,7 @@ public sealed class DifferentialEvolution<TGenome> : IEvolutionEngine, IEngineLo
         TGenome.Copy(genome, _trial.ViewUnchecked<TGenome>(0));
         _problem.Repair(_trial, 0, 1, _seed, RngStreams.Inject(Generation));
         _problem.Evaluate(_trial, _trialScores, _trialViolations, 0, 1);
+        Evaluations++;
         _trial.CopyToUnchecked<TGenome>(0, _current, index);
         _scores[index] = _trialScores[0];
         if (_constrained) _violations[index] = _trialViolations[0];
@@ -444,6 +518,8 @@ public sealed class DifferentialEvolution<TGenome> : IEvolutionEngine, IEngineLo
                 f, cr, currentToBase, ref rng);
         }
 
+        if (_problem.HasProblemMutation)
+            _problem.Mutate(trial, start, end, (float)MeanScaleFactor, _seed, RngStreams.ProblemMutate(Generation + 1));
         _problem.Repair(trial, start, end, _seed, RngStreams.Repair(Generation + 1));
         _problem.Evaluate(trial, _trialScores, _trialViolations, start, end);
     }
@@ -635,9 +711,10 @@ public sealed class DifferentialEvolution<TGenome> : IEvolutionEngine, IEngineLo
 
     private void UpdateBest()
     {
+        int n = PopulationSize;
         if (!_constrained)
         {
-            int best = SelectionMath.IndexOfMax(_scores);
+            int best = SelectionMath.IndexOfMax(_scores.AsSpan(0, n));
             double bestScore = _scores[best];
             _bestIndex = best;
             if (!_hasBest || SelectionMath.IsBetterScore(bestScore, _bestScore))
@@ -651,7 +728,7 @@ public sealed class DifferentialEvolution<TGenome> : IEvolutionEngine, IEngineLo
         int bestIdx = 0;
         double bestS = _scores[0];
         double bestViolation = _violations[0];
-        for (int i = 1; i < _scores.Length; i++)
+        for (int i = 1; i < n; i++)
         {
             double v = _violations[i], s = _scores[i];
             if (SelectionMath.IsBetterPair(s, v, bestS, bestViolation))

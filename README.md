@@ -803,6 +803,8 @@ time take a `GenomeShape`: `DifferentialEvolution.Create<Ones>(new Ones.Shape(12
 | `DeOptions` | Default | Meaning |
 |---|---|---|
 | `PopulationSize` | half of problem default, clamped to `[20, 100]` | Number of target vectors (`>= 4`) |
+| `MinPopulationSize` | `null` (fixed size) | Enables **L-SHADE** linear population size reduction down to `[4, PopulationSize]` across `MaxEvaluations` (or `PopulationSize * MaxGenerations`) |
+| `MaxEvaluations` | `PopulationSize * MaxGenerations` | Explicit evaluation budget used by L-SHADE population reduction |
 | `Strategy` | `CurrentToPBest1` | `CurrentToPBest1` (SHADE), `Rand1`, `Best1`, or `CurrentToBest1` |
 | `ScaleFactor` | `null` (SHADE adaptive) | Fixed scale factor `F` in `(0, 2]`, or adaptive Cauchy draws from success history |
 | `CrossoverRate` | `null` (SHADE adaptive) | Fixed binomial crossover rate `CR` in `[0, 1]`, or adaptive Gaussian draws from success history |

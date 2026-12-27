@@ -409,7 +409,76 @@ public class DifferentialEvolutionTests
         Assert.Throws<ArgumentOutOfRangeException>(() => DifferentialEvolution.Create<Sphere>(new DeOptions { MemorySize = 0 }));
         Assert.Throws<ArgumentOutOfRangeException>(() => DifferentialEvolution.Create<Sphere>(new DeOptions { MaxGenerations = -1 }));
         Assert.Throws<ArgumentOutOfRangeException>(() => DifferentialEvolution.Create<Sphere>(new DeOptions { MaxDuration = TimeSpan.Zero }));
+        Assert.Throws<ArgumentOutOfRangeException>(() => DifferentialEvolution.Create<Sphere>(new DeOptions { PopulationSize = 20, MinPopulationSize = 3 }));
+        Assert.Throws<ArgumentOutOfRangeException>(() => DifferentialEvolution.Create<Sphere>(new DeOptions { PopulationSize = 20, MinPopulationSize = 21 }));
+        Assert.Throws<ArgumentOutOfRangeException>(() => DifferentialEvolution.Create<Sphere>(new DeOptions { PopulationSize = 20, MaxEvaluations = 19 }));
         Assert.Throws<ArgumentOutOfRangeException>(() => DifferentialEvolution.Create<Sphere>(new DeOptions { MaxDegreeOfParallelism = 0 }));
+    }
+
+    [Fact]
+    public void LShade_population_reduction_is_deterministic_zero_allocation_and_bounds_checked()
+    {
+        var serial = DifferentialEvolution.Create<Sphere>(new DeOptions
+        {
+            PopulationSize = 60,
+            MinPopulationSize = 10,
+            MaxEvaluations = 1_500,
+            Seed = 42,
+            Parallel = false,
+        });
+        var parallel = DifferentialEvolution.Create<Sphere>(new DeOptions
+        {
+            PopulationSize = 60,
+            MinPopulationSize = 10,
+            MaxEvaluations = 1_500,
+            Seed = 42,
+            Parallel = true,
+        });
+
+        Assert.Equal(60, serial.PopulationSize);
+        Assert.Equal(60, serial.Evaluations);
+
+        // Warm up JIT & internal ranking buffer on first step
+        serial.Step();
+        parallel.Step();
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        while (serial.Evaluations < 1_800) serial.Step();
+        long after = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Equal(0, after - before);
+
+        while (parallel.Evaluations < 1_800) parallel.Step();
+
+        Assert.Equal(10, serial.PopulationSize);
+        Assert.Equal(serial.PopulationSize, parallel.PopulationSize);
+        Assert.Equal(serial.Evaluations, parallel.Evaluations);
+        Assert.Equal(serial.BestFitness, parallel.BestFitness);
+        Assert.Equal(serial.Scores.ToArray(), parallel.Scores.ToArray());
+        Assert.Throws<ArgumentOutOfRangeException>(() => serial.GetFitness(10));
+        Assert.Throws<ArgumentOutOfRangeException>(() => serial.GetViolation(10));
+        Assert.Throws<ArgumentOutOfRangeException>(() => _ = serial[10]);
+    }
+
+    [Fact]
+    public void DifferentialEvolution_runs_problem_aware_mutation_deterministically_with_zero_allocations()
+    {
+        var pSerial = new MemeticVecProblem(1.5f);
+        var pParallel = new MemeticVecProblem(1.5f);
+        var deSerial = new DifferentialEvolution<OpVec>(pSerial, new DeOptions { PopulationSize = 24, Seed = 9, Parallel = false });
+        var deParallel = new DifferentialEvolution<OpVec>(pParallel, new DeOptions { PopulationSize = 24, Seed = 9, Parallel = true });
+
+        deSerial.Run(3);
+        deParallel.Run(3);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 10; i++) deSerial.Step();
+        long after = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Equal(0, after - before);
+
+        deParallel.Run(10);
+        Assert.True(pSerial.MutationCalls > 0);
+        Assert.Equal(deSerial.BestFitness, deParallel.BestFitness);
+        Assert.Equal(deSerial.Scores.ToArray(), deParallel.Scores.ToArray());
     }
 
     [Fact]

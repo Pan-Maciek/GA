@@ -34,11 +34,11 @@ internal sealed class PopulationRanking(bool hasConstraints)
     {
         int n = scores.Length;
         if (_hasConstraints || top >= n / 2) return GetOrderArray(scores, violations);
-        if (_order.Length != n) (_order, _keys) = (new int[n], new double[n]);
+        if (_order.Length < n) (_order, _keys) = (new int[n], new double[n]);
 
         // NaN is the worst score, as in the full sort; as -infinity it also compares consistently while selecting.
         for (int i = 0; i < n; i++) _keys[i] = double.IsNaN(scores[i]) ? double.NegativeInfinity : scores[i];
-        double threshold = KthLargest(_keys, top);
+        double threshold = KthLargest(_keys.AsSpan(0, n), top);
 
         // Gather everyone at or above the threshold (more than top only on ties) at the end, then sort that block.
         int start = n;
@@ -48,7 +48,7 @@ internal sealed class PopulationRanking(bool hasConstraints)
             if ((double.IsNaN(s) ? double.NegativeInfinity : s) >= threshold) _order[--start] = i;
         }
         for (int p = start; p < n; p++) _keys[p] = scores[_order[p]];
-        _keys.AsSpan(start).Sort(_order.AsSpan(start));
+        _keys.AsSpan(start, n - start).Sort(_order.AsSpan(start, n - start));
         _valid = false; // the head of the array is stale
         return _order;
     }
@@ -98,18 +98,18 @@ internal sealed class PopulationRanking(bool hasConstraints)
     private void Sort(ReadOnlySpan<double> scores, ReadOnlySpan<double> violations)
     {
         int n = scores.Length;
-        if (_order.Length != n) (_order, _keys) = (new int[n], new double[n]);
+        if (_order.Length < n) (_order, _keys) = (new int[n], new double[n]);
         for (int i = 0; i < n; i++) _order[i] = i;
         if (!_hasConstraints)
         {
             scores.CopyTo(_keys);
-            _keys.AsSpan().Sort(_order.AsSpan());
+            _keys.AsSpan(0, n).Sort(_order.AsSpan(0, n));
             return;
         }
 
         // Most violating first, then by score within equal violations.
         for (int i = 0; i < n; i++) _keys[i] = -violations[i];
-        _keys.AsSpan().Sort(_order.AsSpan());
+        _keys.AsSpan(0, n).Sort(_order.AsSpan(0, n));
         for (int p = 0; p < n;)
         {
             int q = p + 1;

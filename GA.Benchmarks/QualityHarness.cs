@@ -75,6 +75,8 @@ public static class QualityHarness
             new("defaults (GA)", o => o),
             new("DE SHADE (default pop)", o => o, De: new DeOptions()),
             new("DE SHADE (pop 100)", o => o, De: new DeOptions { PopulationSize = 100 }),
+            new("DE L-SHADE (100->12)", o => o, De: new DeOptions { PopulationSize = 100, MinPopulationSize = 12 }),
+            new("DE L-SHADE (180->12)", o => o, De: new DeOptions { PopulationSize = 180, MinPopulationSize = 12 }),
             new("DE SHADE (pop 50)", o => o, De: new DeOptions { PopulationSize = 50 }),
             new("DE/cur-to-best/1 SHADE (100)", o => o, De: new DeOptions { PopulationSize = 100, Strategy = DeStrategy.CurrentToBest1 }),
             new("DE/rand/1 (F=0.5, CR=0.9, 100)", o => o, De: new DeOptions { PopulationSize = 100, Strategy = DeStrategy.Rand1, ScaleFactor = 0.5f, CrossoverRate = 0.9f, ArchiveSize = 0 }),
@@ -216,12 +218,16 @@ public static class QualityHarness
             var cfg = configs[c];
             if (cfg.De is DeOptions deOpts)
             {
-                var de = new DifferentialEvolution<TGenome>(problem(s), deOpts with { Seed = (ulong)s, Parallel = false });
-                int evalsPerStep = de.PopulationSize;
-                long used = de.PopulationSize;
+                var opts = deOpts with
+                {
+                    Seed = (ulong)s,
+                    Parallel = false,
+                    MaxEvaluations = deOpts.MinPopulationSize is not null ? budgets[^1] : deOpts.MaxEvaluations,
+                };
+                var de = new DifferentialEvolution<TGenome>(problem(s), opts);
                 for (int b = 0; b < budgets.Length; b++)
                 {
-                    for (; used + evalsPerStep <= budgets[b]; used += evalsPerStep) de.Step();
+                    while (de.Evaluations + de.PopulationSize <= budgets[b]) de.Step();
                     gaps[c, s, b] = de.BestIsFeasible ? gap(s, de.BestFitness) : double.PositiveInfinity;
                 }
             }

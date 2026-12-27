@@ -9,6 +9,19 @@ public sealed record DeOptions
     /// </summary>
     public int? PopulationSize { get; init; }
 
+    /// <summary>
+    /// Optional minimum population size for L-SHADE Linear Population Size Reduction (Tanabe &amp; Fukunaga 2014).
+    /// When set (in <c>[4, PopulationSize]</c>), the population shrinks linearly across <see cref="MaxEvaluations"/>
+    /// (or <c>PopulationSize * MaxGenerations</c> when unset), dropping the worst individuals each time the schedule steps down.
+    /// </summary>
+    public int? MinPopulationSize { get; init; }
+
+    /// <summary>
+    /// Optional evaluation budget used by L-SHADE population reduction when <see cref="MinPopulationSize"/> is set.
+    /// Defaults to <c>(long)PopulationSize * MaxGenerations</c> (at least <c>PopulationSize</c>).
+    /// </summary>
+    public long? MaxEvaluations { get; init; }
+
     /// <summary>Differential mutation strategy. Defaults to <see cref="DeStrategy.CurrentToPBest1"/>.</summary>
     public DeStrategy Strategy { get; init; } = DeStrategy.CurrentToPBest1;
 
