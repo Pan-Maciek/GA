@@ -382,7 +382,7 @@ public sealed class CreaturePage : DemoPage<Creature, ArenaFrame<Ragdoll>>
         _effort = AddNumber("Effort penalty (%)", 0, 100, 15, 5);
         _sliding = AddNumber("Max. sliding (%)", 0, 1000, 20, 5);
 
-        Build("Running Creatures", Group("Race arena", Ui.Well(_arena)),
+        Build("Running Creatures", Group("Race arena", Ui.Well(_arena), _arena.CreatePlaybackControl()),
             "Creatures with the proportions, muscles and joints of real animals learn to run with a rhythm and balance reflexes. Metres count only in a natural posture. Try switching species or lowering gravity to the Moon (1.6 m/s²).");
     }
 

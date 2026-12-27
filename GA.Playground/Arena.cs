@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Numerics;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Layout;
 using Avalonia.Media;
 
 namespace GA.Playground;
@@ -62,12 +63,37 @@ public sealed class Arena<TBody> : Control where TBody : IArenaBody
     private ArenaFrame<TBody>? _shown, _newest;
     private Vector2 _camera;
     private Vector2 _cameraSpeed;
+    private Vector2 _target, _targetSpeed; // what the camera follows; the speed is smoothed
     private double _rest; // seconds since the last body finished
     private bool _attached, _requested;
     private long _lastTick;
     private double _unplayed; // part of a time step
 
     public IArenaEffects<TBody>? Effects { get; init; }
+
+    private const double SlowestPlayback = 0.25, FastestPlayback = 8;
+
+    /// <summary>Simulated seconds per second.</summary>
+    public double PlaybackSpeed { get; private set; } = 1;
+
+    /// <summary>A slider for the playback speed. A click on the number goes back to real time.</summary>
+    public Control CreatePlaybackControl()
+    {
+        // Logarithmic, so that slow motion has as much room as fast forward.
+        var slider = new Slider { Minimum = Math.Log2(SlowestPlayback), Maximum = Math.Log2(FastestPlayback), Value = 0, SmallChange = 0.25, LargeChange = 1, Width = 150, Height = 50, Margin = new Thickness(0, -11), VerticalAlignment = VerticalAlignment.Center }; // the theme leaves room for ticks above and below
+        var value = new Button { Classes = { "seg" }, Content = "1×", MinWidth = 46, VerticalAlignment = VerticalAlignment.Center };
+        ToolTip.SetTip(slider, "Playback speed of the race; the evolution keeps its own speed");
+        ToolTip.SetTip(value, "Back to real time");
+        slider.ValueChanged += (_, _) =>
+        {
+            PlaybackSpeed = Math.Pow(2, slider.Value);
+            value.Content = PlaybackSpeed.ToString("0.##", CultureInfo.InvariantCulture) + "×";
+        };
+        value.Click += (_, _) => slider.Value = 0;
+        var label = new TextBlock { Text = "Playback", FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center };
+        label[!TextBlock.ForegroundProperty] = Ui.Dynamic(Ui.TextMuted);
+        return new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Height = 28, Children = { label, slider, value } };
+    }
 
     /// <summary>The generation of the last race that was shown to its end; -1 without one.</summary>
     public int WatchedGeneration { get; private set; } = -1;
@@ -106,7 +132,8 @@ public sealed class Arena<TBody> : Control where TBody : IArenaBody
         foreach (var body in frame.Bodies) body.Restart(); // the same frame again during a pause
         Effects?.Clear();
         (_shown, _rest) = (frame, 0);
-        (_camera, _cameraSpeed, _unplayed) = (Focus(), default, 0);
+        _camera = _target = Focus();
+        (_cameraSpeed, _targetSpeed, _unplayed) = (default, default, 0);
     }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
@@ -137,11 +164,12 @@ public sealed class Arena<TBody> : Control where TBody : IArenaBody
         });
     }
 
+    /// <summary>The ground below the best body.</summary>
     private Vector2 Focus()
     {
-        var leader = _shown!.Bodies.MaxBy(b => b.Distance)!;
-        float x = leader.CenterX();
-        return new Vector2(x, leader.Ground.Height(x));
+        var best = _shown!.Bodies[0];
+        float x = best.CenterX();
+        return new Vector2(x, best.Ground.Height(x));
     }
 
     private void Advance()
@@ -150,7 +178,8 @@ public sealed class Arena<TBody> : Control where TBody : IArenaBody
         double seconds = Math.Min(0.1, Stopwatch.GetElapsedTime(_lastTick).TotalSeconds);
         _lastTick = Stopwatch.GetTimestamp();
         if (_shown == null) return;
-        _unplayed += seconds / _shown.Bodies[0].StepSize;
+        double played = seconds * PlaybackSpeed;
+        _unplayed += played / _shown.Bodies[0].StepSize;
         int steps = (int)_unplayed;
         _unplayed -= steps;
         foreach (var body in _shown.Bodies)
@@ -158,7 +187,7 @@ public sealed class Arena<TBody> : Control where TBody : IArenaBody
             for (int i = 0; i < steps; i++) body.Step();
             body.Interpolate((float)_unplayed);
         }
-        Effects?.Advance(_shown.Bodies, (float)seconds);
+        Effects?.Advance(_shown.Bodies, (float)played);
         Follow(Focus(), (float)seconds);
         if (_shown.Bodies.All(b => b.Finished) && (_rest += seconds) > 0.7)
         {
@@ -168,16 +197,30 @@ public sealed class Arena<TBody> : Control where TBody : IArenaBody
         InvalidateVisual();
     }
 
-    /// <summary>A critically damped spring, so that the camera glides when the leader stumbles or changes.</summary>
+    /// <summary>
+    /// A critically damped spring that moves along with the target, so that the camera glides over bumps and strides but
+    /// doesn't fall behind a fast body.
+    /// </summary>
     private void Follow(Vector2 target, float seconds)
     {
-        const float pull = 7f; // 1/s
-        var offset = _camera - target;
-        var push = (_cameraSpeed + pull * offset) * seconds;
+        if (seconds <= 0) return;
+        const float pull = 7f, attention = 10f; // 1/s
+        _targetSpeed += ((target - _target) / seconds - _targetSpeed) * (1 - MathF.Exp(-attention * seconds));
+        _target = target;
+
+        var offset = _camera + _targetSpeed * seconds - target; // where it would be without the spring
+        var drift = _cameraSpeed - _targetSpeed;
+        var push = (drift + pull * offset) * seconds;
         float left = MathF.Exp(-pull * seconds);
-        _cameraSpeed = (_cameraSpeed - pull * push) * left;
+        _cameraSpeed = _targetSpeed + (drift - pull * push) * left;
         _camera = target + (offset + push) * left;
+
+        // Whatever the body does, it stays near the middle.
+        float most = Bounds.Height > 0 ? (float)(MaxOffCenter * Bounds.Width * _metres / Bounds.Height) : 0;
+        _camera.X = Math.Clamp(_camera.X, target.X - most, target.X + most);
     }
+
+    private const double MaxOffCenter = 0.15; // of the width
 
     public override void Render(DrawingContext context)
     {
@@ -203,10 +246,10 @@ public sealed class Arena<TBody> : Control where TBody : IArenaBody
 
         double scale = Bounds.Height / _metres;
         var camera = _camera;
-        Point ToScreen(Vector2 p) => new(Bounds.Width * 0.6 + (p.X - camera.X) * scale, Bounds.Height * 0.74 - (p.Y - camera.Y) * scale);
+        Point ToScreen(Vector2 p) => new(Bounds.Width * 0.5 + (p.X - camera.X) * scale, Bounds.Height * 0.74 - (p.Y - camera.Y) * scale);
 
         var ground = _shown.Bodies[0].Ground;
-        float left = camera.X - (float)(Bounds.Width * 0.6 / scale), right = camera.X + (float)(Bounds.Width * 0.4 / scale);
+        float half = (float)(Bounds.Width * 0.5 / scale), left = camera.X - half, right = camera.X + half;
 
         // Subtle vertical parallax distance lines every 5 m
         var gridPen = new Pen(new SolidColorBrush(dark ? Colors.White : Colors.Black, dark ? 0.05 : 0.06), 1);

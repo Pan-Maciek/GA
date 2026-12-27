@@ -364,7 +364,7 @@ public sealed class BoxCarPage : DemoPage<BoxCar, ArenaFrame<SoftBody>>
         AddParameter("When progress stops", _moveOn);
         _track = () => ((TrackStyle)style.SelectedIndex, Read(difficulty) / 100, (float)Read(seconds));
         AddButton("New track", ChangeTrack);
-        Build("Box Cars", Group("Race track", Ui.Well(_arena)),
+        Build("Box Cars", Group("Race track", Ui.Well(_arena), _arena.CreatePlaybackControl()),
             "Nested genomes: a car is a chassis of any outline with 4–24 corners, an engine, and up to four wheels on sprung legs. It must have the cargo space and stay below the weight limit. A small tank is filled up at every pump: spinning wheels waste fuel, big engines burn more all the time, and an empty car only rolls. Slicks grip on the road, off-road tyres in mud and on ice, and big wheels sink less. The score is the distance in metres, plus a point per second left at the finish; cars stuck for 3 s drop out. The population is split into islands that breed on their own, so each finds its own design; every island has a colour, and its best car is drawn more clearly. The bars on the map show how far the population got.");
     }
 
