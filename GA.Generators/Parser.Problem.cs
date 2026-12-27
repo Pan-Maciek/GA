@@ -234,7 +234,7 @@ internal static partial class Parser
     private static readonly SymbolDisplayFormat NullableFormat =
         SymbolDisplayFormat.FullyQualifiedFormat.AddMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
 
-    /// <summary>[Fitness] and [Constraint] are also allowed on members of the struct an [Evaluate] method returns, but not on those of a genome or problem.</summary>
+    /// <summary>[Fitness], [Objective] and [Constraint] are also allowed on members of the struct an [Evaluate] method returns, but not on those of a genome or problem.</summary>
     private static void ReportFitnessNotOnMethod(ISymbol member, List<DiagnosticInfo> diagnostics)
     {
         if (member is not (IPropertySymbol or IFieldSymbol)) return;
@@ -243,6 +243,9 @@ internal static partial class Parser
             Report(diagnostics, Diagnostics.InvalidFitnessSignature, LocationInfo.Of(member), member.Name, reason);
         if (HasAttribute(member, ConstraintAttribute))
             Report(diagnostics, Diagnostics.InvalidConstraintOrRepair, LocationInfo.Of(member), "Constraint", member.Name, reason);
+        if (HasAttribute(member, ObjectiveAttribute))
+            Report(diagnostics, Diagnostics.InvalidEvaluate, LocationInfo.Of(member), member.Name,
+                "has [Objective], which is only valid on fields, properties or record parameters of the struct returned by an [Evaluate] method");
     }
 
     // ---- workspaces ---------------------------------------------------------------------------
@@ -349,10 +352,11 @@ internal static partial class Parser
 
         if (method.ReturnType.TypeKind == TypeKind.Error) return null; // the compiler reports it
         var fitness = new List<(ISymbol Member, AttributeData Attribute)>();
+        var objectives = new List<(ISymbol Member, AttributeData Attribute)>();
         var constraints = new List<(ISymbol Member, AttributeData Attribute)>();
         if (method.RefKind != RefKind.None || method.ReturnType is not INamedTypeSymbol { TypeKind: TypeKind.Struct } result)
         {
-            Invalid("must return a struct with [Fitness] and [Constraint] members, by value");
+            Invalid("must return a struct with [Fitness] (or two or more [Objective]) and optional [Constraint] members, by value");
         }
         else
         {
@@ -365,11 +369,13 @@ internal static partial class Parser
                     ? result.InstanceConstructors.SelectMany(c => c.Parameters).Where(p => p.Name == member.Name) : [];
                 var attributes = parameters.SelectMany(p => p.GetAttributes()).Concat(member.GetAttributes()).ToList();
                 var asFitness = attributes.FirstOrDefault(a => IsFullName(a.AttributeClass, FitnessAttribute));
+                var asObjective = attributes.FirstOrDefault(a => IsFullName(a.AttributeClass, ObjectiveAttribute));
                 var asConstraint = attributes.FirstOrDefault(a => IsFullName(a.AttributeClass, ConstraintAttribute));
-                if (asFitness is null && asConstraint is null) continue;
+                int roles = (asFitness is not null ? 1 : 0) + (asObjective is not null ? 1 : 0) + (asConstraint is not null ? 1 : 0);
+                if (roles == 0) continue;
 
-                if (asFitness is not null && asConstraint is not null)
-                    Invalid($"returns a struct whose member '{member.Name}' is both [Fitness] and [Constraint]");
+                if (roles > 1)
+                    Invalid($"returns a struct whose member '{member.Name}' combines more than one of [Fitness], [Objective] and [Constraint]");
                 if (type.SpecialType is not (SpecialType.System_Single or SpecialType.System_Double or SpecialType.System_Int32))
                     Invalid($"returns a struct whose member '{member.Name}' is not a float, double or int");
                 if (member.IsStatic || member is IPropertySymbol { IsIndexer: true })
@@ -378,18 +384,30 @@ internal static partial class Parser
                          !compilation.IsSymbolAccessibleWithin(member is IPropertySymbol { GetMethod: { } get } ? get : member, owner))
                     Invalid($"returns a struct whose member '{member.Name}' cannot be read from '{owner.Name}'");
                 if (asFitness is not null) fitness.Add((member, asFitness));
+                else if (asObjective is not null) objectives.Add((member, asObjective));
                 else constraints.Add((member, asConstraint!));
             }
-            if (fitness.Count != 1)
-                Invalid($"must return a struct with exactly one [Fitness] member, but '{result.ToDisplayString()}' has {fitness.Count}");
+            if (fitness.Count > 0 && objectives.Count > 0)
+                Invalid($"returns a struct '{result.ToDisplayString()}' that combines [Fitness] and [Objective]; use one [Fitness] for single-objective or at least two [Objective] members for multi-objective optimization");
+            else if (objectives.Count == 1)
+                Invalid($"must return a struct with at least two [Objective] members for multi-objective optimization (or one [Fitness] member for single-objective), but '{result.ToDisplayString()}' has 1 [Objective]");
+            else if (objectives.Count == 0 && fitness.Count != 1)
+                Invalid($"must return a struct with either one [Fitness] member or at least two [Objective] members, but '{result.ToDisplayString()}' has {fitness.Count}");
             // A plain struct with a primary constructor has no member for a parameter, so its attributes would be lost.
             if (!result.IsRecord)
                 foreach (var parameter in result.InstanceConstructors.SelectMany(c => c.Parameters))
-                    if (HasAttribute(parameter, FitnessAttribute) || HasAttribute(parameter, ConstraintAttribute))
+                    if (HasAttribute(parameter, FitnessAttribute) || HasAttribute(parameter, ObjectiveAttribute) || HasAttribute(parameter, ConstraintAttribute))
                         Invalid($"returns a struct with an attribute on constructor parameter '{parameter.Name}', which only works in a record struct; put it on a field or property");
         }
 
         if (CountErrors(diagnostics) > errorsBefore) return null;
+        if (objectives.Count >= 2)
+        {
+            return new FitnessModel(method.Name, genomeType, prefix, Minimize: false, extra,
+                FitnessMember: null,
+                constraints.Select(c => Escaped(c.Member.Name)).ToList(),
+                objectives.Select(o => new ObjectiveModel(Escaped(o.Member.Name), o.Member.Name, IsMinimize(o.Attribute))).ToList());
+        }
         return new FitnessModel(method.Name, genomeType, prefix, IsMinimize(fitness[0].Attribute), extra,
             Escaped(fitness[0].Member.Name), constraints.Select(c => Escaped(c.Member.Name)).ToList());
     }

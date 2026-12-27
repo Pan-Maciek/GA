@@ -27,7 +27,15 @@ internal static partial class Emitter
         foreach (var f in model.Fitness)
         {
             string genome = ShortName(f.GenomeType!);
-            w.Line($"//   {genome,-24} with {f.MethodName}({f.ArgumentPrefix}{genome}){(f.FitnessMember is null ? "" : "." + f.FitnessMember)}, {(f.Minimize ? "minimized" : "maximized")}");
+            if (f.IsMultiObjective)
+            {
+                string objList = string.Join(", ", f.Objectives.Select(o => $"{o.DisplayName} ({(o.Minimize ? "minimized" : "maximized")})"));
+                w.Line($"//   {genome,-24} with {f.MethodName}({f.ArgumentPrefix}{genome}) -> {objList}");
+            }
+            else
+            {
+                w.Line($"//   {genome,-24} with {f.MethodName}({f.ArgumentPrefix}{genome}){(f.FitnessMember is null ? "" : "." + f.FitnessMember)}, {(f.Minimize ? "minimized" : "maximized")}");
+            }
             var (ownConstraints, repair, random, init) = For(f);
             var constraints = f.ConstraintMembers.Select(c => $"{f.MethodName}.{c}").Concat(ownConstraints.Select(c => c.MethodName)).ToList();
             if (constraints.Count > 0)
@@ -41,20 +49,20 @@ internal static partial class Emitter
         }
         w.Block("""
             //
-            // The engine calls IProblem<T>.Evaluate once per chunk of individuals; the loop below
-            // calls the fitness method directly (no virtual call per individual). Chunks are evaluated
-            // in parallel, so fitness methods must be safe to run concurrently.
+            // The engine calls Evaluate once per chunk of individuals; the loop below calls the
+            // evaluation method directly (no virtual call per individual). Chunks are evaluated
+            // in parallel, so evaluation methods must be safe to run concurrently.
             // -----------------------------------------------------------------------------
             """);
         w.Line(GeneratedCode);
-        string interfaces = string.Join(", ", model.Fitness.Select(f => $"global::GA.IProblem<{f.GenomeType}>"));
+        string interfaces = string.Join(", ", model.Fitness.Select(f => ProblemInterface(f)));
         w.Line(model.Fitness.Length == 0 ? $"partial class {model.Name}" : $"partial class {model.Name} : {interfaces}");
         w.Open();
-        bool first = true;
-        foreach (var f in model.Fitness)
+        for (int fi = 0; fi < model.Fitness.Length; fi++)
         {
-            if (!first) w.Line();
-            first = false;
+            var f = model.Fitness[fi];
+            if (fi > 0) w.Line();
+            string iface = ProblemInterface(f);
             string signature = $"{f.MethodName}({ShortName(f.GenomeType!)})";
             var options = model.Options.FirstOrDefault(o => o.GenomeType == f.GenomeType)
                 ?? model.Options.FirstOrDefault(o => o.GenomeType is null);
@@ -62,18 +70,21 @@ internal static partial class Emitter
             bool sized = shape is not null;
             string? shapeDefaults = shape is null ? null
                 : shape.MethodName is { } method ? $"this.{method}().RecommendedOptions"
-                : $"((global::GA.IProblem<{f.GenomeType}>)this).CreateShape()!.RecommendedOptions";
+                : $"(({iface})this).CreateShape()!.RecommendedOptions";
             var (expr, doc) = OptionsCall(options, f.GenomeType!, receiver: "this", shapeDefaults);
-            EmitProblemMembers(w, f.GenomeType!, f, receiver: "this", signature, expr, doc, explicitInterface: true, sized);
-            if (shape is not null) EmitCreateShape(w, f.GenomeType!, shape.MethodName);
+            if (f.IsMultiObjective)
+                EmitMultiObjectiveMembers(w, f.GenomeType!, f, fi, signature, expr, doc, sized);
+            else
+                EmitProblemMembers(w, f.GenomeType!, f, receiver: "this", signature, expr, doc, explicitInterface: true, sized);
+            if (shape is not null) EmitCreateShape(w, iface, f.GenomeType!, shape.MethodName);
             var (constraints, repair, randomize, initialize) = For(f);
-            EmitConstraintMembers(w, f.GenomeType!, f, constraints, sized);
+            EmitConstraintMembers(w, iface, f.GenomeType!, f, constraints, sized);
             if (repair is not null)
-                EmitRepair(w, f.GenomeType!, repair, sized);
+                EmitRepair(w, iface, f.GenomeType!, repair, sized);
             if (initialize is not null)
-                EmitInitialize(w, f.GenomeType!, initialize, sized);
+                EmitInitialize(w, iface, f.GenomeType!, initialize, sized);
             if (randomize is not null)
-                EmitRepair(w, f.GenomeType!, randomize, sized, "Randomize", "of the initial population, instead of the genome's own Randomize");
+                EmitRepair(w, iface, f.GenomeType!, randomize, sized, "Randomize", "of the initial population, instead of the genome's own Randomize");
         }
         foreach (var workspace in model.Workspaces) EmitWorkspace(w, workspace);
         if (model.Constraints.Length > 0 || model.Fitness.Any(f => f.ConstraintMembers.Length > 0))
@@ -90,6 +101,67 @@ internal static partial class Emitter
         CloseFile(w, model.Namespace, model.ContainingTypes);
         return w.ToString();
     }
+
+    private static string ProblemInterface(FitnessModel f) =>
+        f.IsMultiObjective ? $"global::GA.IMultiObjectiveProblem<{f.GenomeType}>" : $"global::GA.IProblem<{f.GenomeType}>";
+
+    /// <summary>Emits ObjectiveCount, Goals, ObjectiveNames, CreateOptions and the batched Evaluate loop of <c>IMultiObjectiveProblem&lt;TGenome&gt;</c>.</summary>
+    private static void EmitMultiObjectiveMembers(
+        CodeWriter w, string genomeType, FitnessModel f, int index, string signature,
+        string optionsExpression, string optionsDoc, bool sized)
+    {
+        string iface = $"global::GA.IMultiObjectiveProblem<{genomeType}>";
+        string goalsField = $"__Goals_{index}";
+        string namesField = $"__ObjectiveNames_{index}";
+        string goalsInit = string.Join(", ", f.Objectives.Select(o => $"global::GA.Goal.{(o.Minimize ? "Minimize" : "Maximize")}"));
+        string namesInit = string.Join(", ", f.Objectives.Select(o => $"\"{EscapeString(o.DisplayName)}\""));
+
+        w.Block($$"""
+            private static readonly global::GA.Goal[] {{goalsField}} = [{{goalsInit}}];
+            private static readonly string[] {{namesField}} = [{{namesInit}}];
+
+            /// <summary>Number of <c>[Objective]</c> members returned by <c>{{Xml(signature)}}</c>.</summary>
+            int {{iface}}.ObjectiveCount => {{f.Objectives.Length}};
+
+            /// <summary>Optimisation directions of the <c>[Objective]</c> members returned by <c>{{Xml(signature)}}</c>.</summary>
+            global::System.ReadOnlySpan<global::GA.Goal> {{iface}}.Goals => {{goalsField}};
+
+            /// <summary>Names of the <c>[Objective]</c> members returned by <c>{{Xml(signature)}}</c>.</summary>
+            global::System.ReadOnlySpan<string> {{iface}}.ObjectiveNames => {{namesField}};
+
+            /// <summary>GA parameters used when none are passed to the engine.</summary>
+            /// <remarks>{{optionsDoc}}</remarks>
+            global::GA.GaOptions {{iface}}.CreateOptions() => {{optionsExpression}};
+
+            /// <summary>Scores individuals [<paramref name="start"/>, <paramref name="end"/>) with <c>{{Xml(signature)}}</c>.</summary>
+            /// <remarks>
+            /// Objective scores are stored row-major at <c>scores[i * {{f.Objectives.Length}} + m]</c> in canonical
+            /// (higher is better) form; NaN is mapped to negative infinity.
+            /// </remarks>
+            void {{iface}}.Evaluate(global::GA.PopulationStorage population, global::System.Span<double> scores, int start, int end)
+            """);
+        w.Open();
+        OpenLoop(w, genomeType, f.Extra.Workspaces, sized);
+        w.Line("// The genome is a view over the population storage: nothing is copied.");
+        EmitMultiScores(w, f);
+        w.Close();
+        w.Close();
+    }
+
+    private static void EmitMultiScores(CodeWriter w, FitnessModel f)
+    {
+        w.Line($"var result = this.{f.MethodName}({f.ArgumentPrefix}genome{f.Extra.Text});");
+        w.Line($"int row = i * {f.Objectives.Length};");
+        for (int m = 0; m < f.Objectives.Length; m++)
+        {
+            var o = f.Objectives[m];
+            string value = o.Minimize ? $"-(double)result.{o.MemberName}" : $"(double)result.{o.MemberName}";
+            w.Line($"double obj{m} = {value};");
+            w.Line($"scores[row + {m}] = double.IsNaN(obj{m}) ? double.NegativeInfinity : obj{m};");
+        }
+    }
+
+    private static string EscapeString(string text) => text.Replace("\\", "\\\\").Replace("\"", "\\\"");
 
     /// <summary>Emits Goal and the batched Evaluate loop of an <c>IProblem&lt;TGenome&gt;</c> implementation.</summary>
     private static void EmitProblemMembers(
@@ -148,18 +220,18 @@ internal static partial class Emitter
     }
 
     /// <summary>CreateShape of a genome with genes sized at run time: calls the [Shape] method, or throws when there is none (GA062).</summary>
-    private static void EmitCreateShape(CodeWriter w, string genomeType, string? method)
+    private static void EmitCreateShape(CodeWriter w, string iface, string genomeType, string? method)
     {
         string genome = ShortName(genomeType);
         w.Line();
         if (method is null)
         {
             w.Line("/// <remarks>The problem has no valid <c>[Shape]</c> method for this genome (see the GA diagnostics); this throws.</remarks>");
-            w.Line($"global::GA.GenomeShape? global::GA.IProblem<{genomeType}>.CreateShape() => throw new global::System.InvalidOperationException(\"{genome} has genes sized at run time, but the problem has no [Shape] method for it.\");");
+            w.Line($"global::GA.GenomeShape? {iface}.CreateShape() => throw new global::System.InvalidOperationException(\"{genome} has genes sized at run time, but the problem has no [Shape] method for it.\");");
             return;
         }
         w.Line($"/// <summary>The lengths of the genes of <c>{Xml(genome)}</c> that are sized at run time, from <c>[Shape]</c> <c>{method}()</c>.</summary>");
-        w.Line($"global::GA.GenomeShape? global::GA.IProblem<{genomeType}>.CreateShape() => this.{method}();");
+        w.Line($"global::GA.GenomeShape? {iface}.CreateShape() => this.{method}();");
     }
 
     /// <summary>Calls the [Fitness] or [Evaluate] method (whose <c>result</c> stays in scope) and stores the canonical score.</summary>
@@ -195,10 +267,9 @@ internal static partial class Emitter
 
     /// <summary>HasConstraints and the batched EvaluateConstraints loop, summing every [Constraint] method of the genome.</summary>
     /// <remarks>With an [Evaluate] method that has constraints, also the loop that gets scores and violations from one call.</remarks>
-    private static void EmitConstraintMembers(CodeWriter w, string genomeType, FitnessModel f, List<ConstraintModel> constraints, bool sized)
+    private static void EmitConstraintMembers(CodeWriter w, string iface, string genomeType, FitnessModel f, List<ConstraintModel> constraints, bool sized)
     {
         if (constraints.Count == 0 && f.ConstraintMembers.Length == 0) return;
-        string iface = $"global::GA.IProblem<{genomeType}>";
         string names = string.Join(", ", f.ConstraintMembers.Select(c => $"<c>{f.MethodName}().{c}</c>").Concat(constraints.Select(c => $"<c>{c.MethodName}</c>")));
         var workspaces = constraints.SelectMany(c => c.Extra.Workspaces).ToList();
         if (f.ConstraintMembers.Length > 0) workspaces.InsertRange(0, f.Extra.Workspaces);
@@ -211,7 +282,7 @@ internal static partial class Emitter
             /// <summary>Sums the violations of {{names}} for individuals [<paramref name="start"/>, <paramref name="end"/>).</summary>
             /// <remarks>
             /// Each value &lt;= 0 counts as satisfied (0) and NaN as infinitely violated. The engine ranks genomes by
-            /// total violation first and fitness second, so feasible genomes always beat infeasible ones.
+            /// total violation first and objectives/fitness second, so feasible genomes always beat infeasible ones.
             /// </remarks>
             void {{iface}}.EvaluateConstraints(global::GA.PopulationStorage population, global::System.Span<double> violations, int start, int end)
             """);
@@ -230,7 +301,8 @@ internal static partial class Emitter
             """);
         w.Open();
         OpenLoop(w, genomeType, workspaces, sized);
-        EmitScore(w, f, "this");
+        if (f.IsMultiObjective) EmitMultiScores(w, f);
+        else EmitScore(w, f, "this");
         EmitViolation();
         w.Close();
         w.Close();
@@ -246,9 +318,8 @@ internal static partial class Emitter
         }
     }
 
-    private static void EmitRepair(CodeWriter w, string genomeType, RepairModel r, bool sized, string member = "Repair", string when = "before they are evaluated")
+    private static void EmitRepair(CodeWriter w, string iface, string genomeType, RepairModel r, bool sized, string member = "Repair", string when = "before they are evaluated")
     {
-        string iface = $"global::GA.IProblem<{genomeType}>";
         w.Block($$"""
 
             /// <summary>Calls <c>{{r.MethodName}}</c> on individuals [<paramref name="start"/>, <paramref name="end"/>) {{when}}.</summary>
@@ -268,9 +339,8 @@ internal static partial class Emitter
         w.Close();
     }
 
-    private static void EmitInitialize(CodeWriter w, string genomeType, InitializeModel r, bool sized)
+    private static void EmitInitialize(CodeWriter w, string iface, string genomeType, InitializeModel r, bool sized)
     {
-        string iface = $"global::GA.IProblem<{genomeType}>";
         w.Block($$"""
 
             /// <summary>Calls <c>{{r.MethodName}}</c> on individuals [<paramref name="start"/>, <paramref name="end"/>) of the initial population, after they were randomized.</summary>

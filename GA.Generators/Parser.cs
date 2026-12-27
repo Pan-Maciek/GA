@@ -24,6 +24,7 @@ internal static partial class Parser
     private const string BitSetType = "GA.BitSet";
     private const string DomainAttribute = "GA.DomainAttribute";
     private const string FitnessAttribute = "GA.FitnessAttribute";
+    private const string ObjectiveAttribute = "GA.ObjectiveAttribute";
     private const string OptionsAttribute = "GA.OptionsAttribute";
     private const string ConstraintAttribute = "GA.ConstraintAttribute";
     private const string RepairAttribute = "GA.RepairAttribute";

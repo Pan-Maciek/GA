@@ -835,6 +835,49 @@ coordinate-aligned GA stalls:
 | `ellipsoid50` | 30,000 | `0.06` | **`1.6e-3`** | **10 / 10** |
 | `schwefel22250` | 30,000 | `6.5e-3` | **`5.1e-4`** | **10 / 10** |
 
+### Multi-objective optimization (NSGA-II)
+When a problem optimises two or more competing objectives, mark the members of an `[Evaluate]` result struct with
+`[Objective]` (instead of `[Fitness]`). The source generator implements `IMultiObjectiveProblem<TGenome>` for
+`Nsga2<TGenome>`, with full support for `[Constraint]` (Deb's constrained domination), `[Workspace]`, `[Repair]`,
+`[Initialize]`, `[Options]` and runtime-sized `[Shape]` genomes.
+
+```csharp
+public readonly record struct Design(
+    [Objective(Goal.Minimize)] double Weight,
+    [Objective(Goal.Maximize)] double Strength,
+    [Constraint] double Stress);
+
+[Problem]
+public sealed partial class TrussProblem
+{
+    [Evaluate]
+    public Design Evaluate(Truss g) => new(ComputeWeight(g), ComputeStrength(g), ComputeStress(g));
+}
+
+var nsga = new Nsga2<Truss>(new TrussProblem(), new Nsga2Options { PopulationSize = 100, Seed = 1 });
+nsga.Run(250);
+
+foreach (var sol in nsga.SnapshotParetoFront())
+    Console.WriteLine($"Weight={sol.Objectives[0]:F2}, Strength={sol.Objectives[1]:F2}, Feasible={sol.IsFeasible}");
+```
+
+| `Nsga2Options` | Default | Meaning |
+|---|---|---|
+| `PopulationSize` | problem's default (at least 4) | Population size `N` (`>= 2`); each generation selects `N` survivors from `2N` parents + offspring |
+| `CrossoverRate` | `0.9` | Probability of applying crossover in `[0, 1]` |
+| `MutationRate` | problem/genome default | `IRate` schedule (supports `Rate.Fixed`, `Rate.Decay`, `Rate.Stagnation`) |
+| `Seed` | random | Seed for reproducible sequential and parallel runs |
+| `Parallel` | `true` | Runs breeding, repair and evaluation in parallel; `MaxDegreeOfParallelism` caps threads |
+| `MaxGenerations` / `MaxDuration` | problem's / none | Default generation budget and wall-clock limit for `Run` |
+
+`Nsga2<TGenome>` uses an `O(K log K)` sweep-line non-dominated sort for bi-objective fronts, a bitset-accelerated
+front-peeling sort for 3+ objectives, and direct ascending-violation front partitioning for infeasible individuals.
+After every `Step()`, indices `[0, ParetoFrontCount)` hold the rank-0 Pareto front ordered by canonical objective 0
+descending. Use `GetObjective(i, m)`, `GetObjectives(i, span)`, `GetRank(i)`, `GetCrowdingDistance(i)`,
+`HasFeasible`, `Hypervolume2D(ref0, ref1)`, `Snapshot(i)`, `SnapshotParetoFront()`, `Inject` and `Replace`. Seeded
+runs are bit-identical sequentially, in parallel, and between `Step()` and `Run()`; steady-state serial generations
+(including `Hypervolume2D`) allocate nothing.
+
 ### Checkpoints
 A run can be saved and continued later, also in another process:
 
@@ -893,7 +936,7 @@ interruption. Both methods also take a `Stream`, and genomes with their own `[Fi
 | GA048 | Invalid `bool` / `BitSet` gene: `[Binary]`, `[Domain]`, `ref` or `Span<bool>` shape, missing `Length`, or a `BitSet` with a setter |
 | GA049 | Invalid struct gene with its own fields: `[Domain]` on the gene, on a `bool` / enum field or on a nested struct, an enum without members, or a struct from another project |
 | GA051 (suggestion) | No code in the project writes through a `Span<T>` gene, so it can be a `ReadOnlySpan<T>`. Found by an analyzer that looks at the whole project, so some IDEs show it only with full solution analysis on |
-| GA052 | Invalid `[Evaluate]` method: wrong parameters, no struct returned, not exactly one `[Fitness]` member, or a member that isn't a readable `float`, `double` or `int` |
+| GA052 | Invalid `[Evaluate]` method: wrong parameters, no struct returned, not one `[Fitness]` or at least two `[Objective]` members (or both combined), `[Objective]` outside an `[Evaluate]` struct, or a member that isn't a readable `float`, `double` or `int` |
 | GA053 | Invalid `[Workspace]`: a method with parameters or a value type as result, a duplicate name, or a parameter that matches no workspace, several, or the same one as another parameter |
 | GA059 | Invalid variable-length gene: `MaxLength` on a permutation, binary, `bool`, `BitSet`, nested genome or single-value gene; `Length` together with `MaxLength`; `MinLength` without `MaxLength`; `MaxLength` below 1 or `MinLength` outside [0, `MaxLength`]; `[LengthMutation]` without `MaxLength` or with a probability outside [0, 1] |
 | GA060 | A custom or permutation operator on a variable-length gene |
@@ -908,7 +951,7 @@ so the genome keeps implementing `IGenome<T>` and you see the GA diagnostic rath
 "partial member has no implementation" or CS0311 errors at every use site.
 
 ## Roadmap
-- Multi-objective `[Objective]` members in the struct of `[Evaluate]` (NSGA-II, with constrained domination from `[Constraint]`), and `[Descriptor]` members for niching
+- Quality-diversity `[Descriptor]` members in the struct of `[Evaluate]` for niching / MAP-Elites
 - Per-item domains for `Span` genes (e.g. a different max count per item)
 - Problem-aware operators (e.g. `[Mutation] void TwoOpt(Tour g, ref Rng rng)` on the problem)
 - User-written `[BatchFitness]` for SIMD/GPU evaluation of a whole chunk

@@ -10,10 +10,12 @@ namespace GA;
 /// </code>
 /// </summary>
 /// <remarks>
-/// The struct has exactly one <c>[Fitness]</c> and any number of <c>[Constraint]</c> fields, properties or record
-/// parameters of type <c>float</c>, <c>double</c> or <c>int</c>. Each constraint follows the rules of
-/// <see cref="ConstraintAttribute"/> on its own: &lt;= 0 is satisfied. Other members are ignored. Separate
-/// <c>[Constraint]</c> methods for the same genome still count. Runs in parallel.
+/// The struct declares either a single <c>[Fitness]</c> member (for single-objective engines via
+/// <see cref="IProblem{TGenome}"/>) or two or more <c>[Objective]</c> members (for multi-objective engines such as
+/// <see cref="Nsga2{TGenome}"/> via <see cref="IMultiObjectiveProblem{TGenome}"/>), plus any number of
+/// <c>[Constraint]</c> fields, properties or record parameters of type <c>float</c>, <c>double</c> or <c>int</c>.
+/// Each constraint follows the rules of <see cref="ConstraintAttribute"/> on its own: &lt;= 0 is satisfied. Other
+/// members are ignored. Separate <c>[Constraint]</c> methods for the same genome still count. Runs in parallel.
 /// </remarks>
 [AttributeUsage(AttributeTargets.Method, Inherited = false)]
 public sealed class EvaluateAttribute : Attribute;
