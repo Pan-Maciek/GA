@@ -6,6 +6,7 @@ internal static class RngStreams
     public const ulong Randomize = ulong.MaxValue;
     public const ulong Initialize = 1UL << 63;
     public const ulong Archive = (1UL << 62) + 1;
+    public const ulong CmaRestart = (1UL << 62) + 2;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ulong Repair(int generation) => ulong.MaxValue - 1 - (ulong)generation;
@@ -35,7 +36,7 @@ internal interface IEngineLoop
     void Step();
 }
 
-/// <summary>Non-generic plumbing shared by GeneticAlgorithm, DifferentialEvolution, Nsga2, MapElites, and IslandModel.</summary>
+/// <summary>Non-generic plumbing shared by GeneticAlgorithm, DifferentialEvolution, CmaEs, Nsga2, MapElites, and IslandModel.</summary>
 internal static class EngineHelpers
 {
     private const int GroupedChunkSize = 16;         // cheap individuals are never handed out in smaller chunks

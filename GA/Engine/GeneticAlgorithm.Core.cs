@@ -2,8 +2,8 @@
 namespace GA;
 
 /// <summary>
-/// Generational GA with configurable parent selection (<see cref="Selection"/>) and elitism. Parents and children live in two
-/// flat <see cref="PopulationStorage"/> buffers that are swapped every generation.
+/// GA with configurable parent selection (<see cref="Selection"/>), elitism and replacement (<see cref="Replacement"/>). Parents and
+/// children live in two flat <see cref="PopulationStorage"/> buffers, which generational replacement swaps every generation.
 /// </summary>
 /// <remarks>
 /// The engine is generic only over the genome (a value type, so the JIT specialises everything
@@ -50,6 +50,7 @@ public partial class GeneticAlgorithm<TGenome> : IEvolutionEngine, IEngineLoop
     private const int DuplicateRounds = 3;          // how often the new generation is searched for duplicates
     private const int MutationsPerRound = 16;       // a mutation may change nothing, so it is repeated up to this often
     private readonly Action<int, int> _evaluateRange, _mutateDuplicatesRange;
+    private readonly int _hashedParents;            // with Replacement.Plus the parents come first in the three arrays below, otherwise 0
     private readonly ulong[] _hashes;               // of each record in _next; empty when duplicates are allowed
     private readonly int[] _duplicateOf;            // an earlier individual with the same genes, or -1
     private readonly int[] _hashTable;              // open addressing: index + 1, 0 = free
@@ -87,8 +88,10 @@ public partial class GeneticAlgorithm<TGenome> : IEvolutionEngine, IEngineLoop
         ArgumentOutOfRangeException.ThrowIfNegative(Options.MaxGenerations, nameof(GaOptions.MaxGenerations));
         ArgumentOutOfRangeException.ThrowIfLessThan(Options.PopulationSize, 1, nameof(GaOptions.PopulationSize));
         ArgumentOutOfRangeException.ThrowIfNegative(Options.EliteCount, nameof(GaOptions.EliteCount));
+        ArgumentNullException.ThrowIfNull(Options.Replacement, nameof(GaOptions.Replacement));
+        var plus = Options.Replacement as PlusReplacement;
         // At least one slot must be bred, otherwise the population can never change.
-        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(Options.EliteCount, Options.PopulationSize, nameof(GaOptions.EliteCount));
+        if (plus is null) ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(Options.EliteCount, Options.PopulationSize, nameof(GaOptions.EliteCount));
         ArgumentNullException.ThrowIfNull(Options.Selection, nameof(GaOptions.Selection));
         if (Options.MaxDuration is TimeSpan maxDuration)
             ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(maxDuration, TimeSpan.Zero, nameof(GaOptions.MaxDuration));
@@ -105,29 +108,38 @@ public partial class GeneticAlgorithm<TGenome> : IEvolutionEngine, IEngineLoop
         _rate = EngineHelpers.ResolveMutationRate<TGenome>(Options.MutationRate, null, _shape, _geneCount);
         _mutationRate = float.NaN; // differs from every valid rate
         UpdateMutationRate();
-        _elite = new int[Options.EliteCount];
+        _elite = plus is null ? new int[Options.EliteCount] : [];
 
         int n = Options.PopulationSize;
+        int bred = plus?.Children ?? n; // slots of _next: the elite and the children
         _current = PopulationStorage.For<TGenome>(n, _shape);
-        _next = PopulationStorage.For<TGenome>(n, _shape);
+        _next = PopulationStorage.For<TGenome>(bred, _shape);
         _scores = new double[n];
-        _nextScores = new double[n];
+        _nextScores = new double[bred];
         _violations = _constrained ? new double[n] : [];
-        _nextViolations = _constrained ? new double[n] : [];
-        if (!_constrained) ZeroViolations.Ensure(n);
-        _parentA = Options.SkipUnchangedChildren ? new int[n] : [];
-        _parentB = Options.SkipUnchangedChildren ? new int[n] : [];
+        _nextViolations = _constrained ? new double[bred] : [];
+        if (!_constrained) ZeroViolations.Ensure(Math.Max(n, bred));
+        _parentA = Options.SkipUnchangedChildren ? new int[bred] : [];
+        _parentB = Options.SkipUnchangedChildren ? new int[bred] : [];
         _bestStore = PopulationStorage.For<TGenome>(1, _shape);
         _ranking = new PopulationRanking(_constrained);
-        _selector = Options.Selection.CreateSelector(new SelectionSetup(n, n - _elite.Length, _constrained, Options.MaxGenerations))
+        if (plus is not null)
+        {
+            _childRanking = new PopulationRanking(_constrained);
+            _childRanking.EnsureCapacity(bred);
+            if (Math.Min(n, bred) > FewChildren) _ranking.EnsureCapacity(n);
+        }
+        _selector = Options.Selection.CreateSelector(new SelectionSetup(n, bred - _elite.Length, _constrained, Options.MaxGenerations))
             ?? throw new ArgumentException("CreateSelector returned null.", nameof(GaOptions.Selection));
         _initRange = InitRange;
         _breedRange = BreedRange;
         _evaluateRange = EvaluateChildren;
         _mutateDuplicatesRange = MutateDuplicatesRange;
-        _hashes = Options.MutateDuplicates ? new ulong[n] : [];
-        _duplicateOf = Options.MutateDuplicates ? new int[n] : [];
-        _hashTable = Options.MutateDuplicates ? new int[BitOperations.RoundUpToPowerOf2((uint)n * 2)] : [];
+        _hashedParents = plus is not null && Options.MutateDuplicates ? n : 0;
+        int hashed = Options.MutateDuplicates ? checked(_hashedParents + bred) : 0;
+        _hashes = new ulong[hashed];
+        _duplicateOf = new int[hashed];
+        _hashTable = hashed > 0 ? new int[BitOperations.RoundUpToPowerOf2((uint)hashed * 2)] : [];
         _runner = EngineHelpers.CreateRunner(Options.Parallel, Options.MaxDegreeOfParallelism);
 
         if (checkpoint is not null)
@@ -147,6 +159,12 @@ public partial class GeneticAlgorithm<TGenome> : IEvolutionEngine, IEngineLoop
     /// <summary>The sizes of a genome with genes sized at run time, from the problem's [Shape] method; null for the others.</summary>
     public GenomeShape? Shape => _shape;
     public int PopulationSize => _scores.Length;
+
+    /// <summary>
+    /// Children bred by every <see cref="Step"/>: the population without the elite, or the children of <see cref="GA.Replacement.Plus"/>.
+    /// At most this many fitness evaluations per generation.
+    /// </summary>
+    public int ChildrenPerGeneration => _nextScores.Length - _elite.Length;
     public int Generation { get; private set; }
 
     /// <summary>

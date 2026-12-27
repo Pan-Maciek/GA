@@ -501,6 +501,7 @@ internal static partial class Parser
             (int)childSize,
             OptionsHeuristic.Compute(childModel.Genes, childModel.Nested),
             ChildUsesSkip: Emitter.MutateUsesSkip(childModel.Genes, childModel.Nested),
+            ChildIsReal: Emitter.IsReal(childModel.Genes, childModel.Nested),
             ChildMutatesUnits: Emitter.CanMutateUnits(childModel.Genes, childModel.Nested));
     }
 

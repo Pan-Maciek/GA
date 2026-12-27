@@ -58,7 +58,7 @@ public class KernelBenchmarks
     [Benchmark] public void BitFlipHalf() => BitOperators.Flip(_wc, 0, Bits, new GeometricSkip(0.5f), ref _rng);
 }
 
-/// <summary>A long list of mixed-type struct items: operators are called per item and field (TODO.md, item 31).</summary>
+/// <summary>A long list of mixed-type struct items: operators are called per item and field.</summary>
 [MemoryDiagnoser]
 public class StructListBenchmarks
 {

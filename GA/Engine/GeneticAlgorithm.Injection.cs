@@ -41,7 +41,7 @@ public partial class GeneticAlgorithm<TGenome>
     {
         long start = Stopwatch.GetTimestamp();
         // Between steps nothing in _next is needed, so the copy is prepared there: the genome may be a view of any individual.
-        int scratch = indices[0];
+        int scratch = Math.Min(indices[0], _nextScores.Length - 1);
         TGenome.Copy(genome, _next.View<TGenome>(scratch));
         try { _problem.Repair(_next, scratch, scratch + 1, _seed, RngStreams.Inject(Generation)); }
         catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)

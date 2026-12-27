@@ -134,6 +134,7 @@ internal sealed record NestedModel(
     StructItemModel? Struct = null,
     VariableLength? Variable = null, // struct items only: Length is then the capacity (MaxLength)
     bool ChildUsesSkip = true,       // whether the child's Mutate benefits from a precomputed GeometricSkip
+    bool ChildIsReal = false,        // a child genome of reals only, which has coordinates (see Emitter.Coordinates.cs)
     bool ChildMutatesUnits = false); // a child genome with a MutateSpan: one skip stream over the units of all children
 
 /// <summary>

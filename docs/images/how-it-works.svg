@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 260" width="860" height="260" role="img">
+<title>You write a genome and a fitness method, the compiler generates the rest, an engine evolves it</title>
+<style>
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans",Helvetica,Arial,sans-serif;font-size:13px;fill:#1f2328}
+.bg{fill:#f6f8fa}.card{fill:#fff;stroke:#d0d7de}.h{font-size:15px;font-weight:600}.m{fill:#59636e}
+.c{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"DejaVu Sans Mono",monospace;font-size:12.5px}
+.ln{fill:none;stroke:#818b98;stroke-width:1.5}.ah{fill:#818b98}.a{fill:#0969da}.b{fill:#bc4c00}.d{fill:#afb8c1}
+.la{fill:none;stroke:#0969da;stroke-width:2}.lb{fill:none;stroke:#bc4c00;stroke-width:2}.ab{fill:#bc4c00}
+.s1{fill:#ddf4ff;stroke:#0969da}.s2{fill:#fff1e5;stroke:#bc4c00}.s0{fill:#eaeef2;stroke:#818b98}
+@media (prefers-color-scheme:dark){text{fill:#f0f6fc}.bg{fill:#151b23}.card{fill:#0d1117;stroke:#3d444d}.m{fill:#9198a1}
+.a{fill:#4493f8}.b{fill:#f0883e}.d{fill:#59636e}.la{stroke:#4493f8}.lb{stroke:#f0883e}.ab{fill:#f0883e}
+.s1{fill:#10243e;stroke:#4493f8}.s2{fill:#3a2012;stroke:#f0883e}.s0{fill:#212830;stroke:#656c76}}
+</style>
+<defs><marker id="ar" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M0 0L8 4L0 8z"/></marker>
+<marker id="ao" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto"><path class="ab" d="M0 0L8 4L0 8z"/></marker></defs>
+<rect x="0" y="0" width="860" height="260" rx="10" class="bg"/>
+<rect x="20" y="20" width="230" height="220" rx="6" class="card"/>
+<text x="38" y="48" class="h" text-anchor="start">You write</text>
+<rect x="300" y="20" width="250" height="220" rx="6" class="card"/>
+<text x="318" y="48" class="h" text-anchor="start">The compiler generates</text>
+<rect x="600" y="20" width="240" height="220" rx="6" class="card"/>
+<text x="618" y="48" class="h" text-anchor="start">An engine evolves</text>
+<rect x="38" y="66" width="194" height="72" rx="6" class="s1"/>
+<text x="50" y="90" class="c" text-anchor="start">[Genome]</text>
+<text x="50" y="114" class="" text-anchor="start">what a solution looks like</text>
+<rect x="38" y="150" width="194" height="72" rx="6" class="s2"/>
+<text x="50" y="174" class="c" text-anchor="start">[Fitness]</text>
+<text x="50" y="198" class="" text-anchor="start">how good it is</text>
+<circle cx="324.0" cy="79.0" r="4" class="a"/>
+<text x="338" y="83.5" class="" text-anchor="start">Memory layout</text>
+<circle cx="324.0" cy="111.0" r="4" class="a"/>
+<text x="338" y="115.5" class="" text-anchor="start">Typed gene accessors</text>
+<circle cx="324.0" cy="143.0" r="4" class="a"/>
+<text x="338" y="147.5" class="" text-anchor="start">Mutation and crossover</text>
+<circle cx="324.0" cy="175.0" r="4" class="b"/>
+<text x="338" y="179.5" class="" text-anchor="start">Batched evaluation loop</text>
+<circle cx="324.0" cy="207.0" r="4" class="a"/>
+<text x="338" y="211.5" class="" text-anchor="start">Default settings</text>
+<path d="M254 130H294" class="ln" marker-end="url(#ar)"/>
+<path d="M554 130H594" class="ln" marker-end="url(#ar)"/>
+<rect x="677" y="69" width="86" height="34" rx="17" class="s0"/>
+<text x="720" y="90.5" class="" text-anchor="middle">Select</text>
+<rect x="742" y="169" width="86" height="34" rx="17" class="s0"/>
+<text x="785" y="190.5" class="" text-anchor="middle">Breed</text>
+<rect x="612" y="169" width="86" height="34" rx="17" class="s0"/>
+<text x="655" y="190.5" class="" text-anchor="middle">Evaluate</text>
+<path d="M766 92Q792 112 789 163" class="ln" marker-end="url(#ar)"/>
+<path d="M738 192H704" class="ln" marker-end="url(#ar)"/>
+<path d="M651 165Q648 112 672 94" class="ln" marker-end="url(#ar)"/>
+</svg>

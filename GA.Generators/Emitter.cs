@@ -146,10 +146,12 @@ internal static partial class Emitter
         // valid; they are only left out when they would clash with user members (GA018).
         bool complete = model.ImplementsInterface;
         string genomeInterface = model.SelfEvaluating ? "ISelfEvaluatingGenome" : "IGenome";
+        bool real = complete && IsReal(model.Genes, model.Nested);
+        string realInterface = real ? $", global::GA.IRealGenome<{model.Name}>" : "";
         EmitLayoutComment(w, model, placed, nested, bitCount, words, heuristic, ownSize);
         w.Line(GeneratedCode);
         w.Line(complete
-            ? $"ref partial struct {model.Name} : global::GA.{genomeInterface}<{model.Name}>"
+            ? $"ref partial struct {model.Name} : global::GA.{genomeInterface}<{model.Name}>{realInterface}"
             : $"ref partial struct {model.Name}");
         w.Open();
 
@@ -291,6 +293,7 @@ internal static partial class Emitter
                 EmitMutateSpan(w, placed, recordSize, hidden: true);
             EmitCrossover(w, model.Name, placed, nested);
             EmitDifferentialRecombine(w, model.Name, placed, nested);
+            if (real) EmitRealInterface(w, model.Name, placed, nested, sized);
 
             if (model.Fitness is { } fitness && sized)
             {

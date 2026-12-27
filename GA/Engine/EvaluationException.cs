@@ -137,6 +137,7 @@ internal static class EngineNames
 {
     public const string GeneticAlgorithm = "GeneticAlgorithm";
     public const string DifferentialEvolution = "DifferentialEvolution";
+    public const string CmaEs = "CmaEs";
     public const string Nsga2 = "Nsga2";
     public const string MapElites = "MapElites";
     public const string IslandModel = "IslandModel";

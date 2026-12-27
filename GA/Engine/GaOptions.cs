@@ -13,7 +13,7 @@ public sealed record GaOptions
     /// <summary>Probability in [0, 1] that a child is produced by crossover instead of copying a parent.</summary>
     public float CrossoverRate { get; init; } = 0.9f;
 
-    /// <summary>Number of best individuals copied unchanged into the next generation. Must be less than <see cref="PopulationSize"/>.</summary>
+    /// <summary>Number of best individuals copied unchanged into the next generation. Must be less than <see cref="PopulationSize"/>. Ignored by <see cref="GA.Replacement.Plus"/>.</summary>
     public int EliteCount { get; init; } = 2;
 
     /// <summary>
@@ -25,7 +25,7 @@ public sealed record GaOptions
     public bool SkipUnchangedChildren { get; init; }
 
     /// <summary>
-    /// When true, a child with exactly the same genes as another individual of the new generation is mutated again (and
+    /// When true, a child with exactly the same genes as another individual of the new generation (or, with <see cref="GA.Replacement.Plus"/>, any parent) is mutated again (and
     /// repaired) before it is evaluated. Default false. Keeps diversity up and saves evaluations that would tell nothing new
     /// in genomes that converge to copies: permutations, small integer ranges, bits. Leave it off for real genes, which rarely have duplicates. Best effort:
     /// duplicates can remain when the mutation rate is tiny or 0, or when there are fewer distinct genomes than individuals.
@@ -35,6 +35,12 @@ public sealed record GaOptions
 
     /// <summary>How parents are chosen: one of the methods of <see cref="GA.Selection"/>, e.g. <c>Selection.Rank(1.8)</c>, or a custom one.</summary>
     public Selection Selection { get; init; } = Selection.Tournament();
+
+    /// <summary>
+    /// Who stays in the population after a generation: <c>Replacement.Generational</c> (the default: the children and the elite)
+    /// or <c>Replacement.Plus(children)</c> (the best of parents and children).
+    /// </summary>
+    public Replacement Replacement { get; init; } = Replacement.Generational;
 
     /// <summary>Seed for reproducible runs. Random when null.</summary>
     public ulong? Seed { get; init; }

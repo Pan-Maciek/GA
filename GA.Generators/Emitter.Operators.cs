@@ -273,6 +273,7 @@ internal static partial class Emitter
             EmitMutateSpan(w, fields, n.Nested.ChildRecordSize, hidden: false);
         EmitCrossover(w, name, fields, none, isItemView: true);
         EmitDifferentialRecombine(w, name, fields, none, isItemView: true);
+        if (fields.All(f => IsRealGene(f.Gene))) EmitCoordinates(w, name, fields, none);
         EmitOperatorTrampolines(w, fields);
         w.Close();
     }

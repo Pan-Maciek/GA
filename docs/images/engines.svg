@@ -1,0 +1,138 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 240" width="860" height="240" role="img">
+<title>Five engines: genetic algorithm, island model, differential evolution, NSGA-II, MAP-Elites</title>
+<style>
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans",Helvetica,Arial,sans-serif;font-size:13px;fill:#1f2328}
+.bg{fill:#f6f8fa}.card{fill:#fff;stroke:#d0d7de}.h{font-size:15px;font-weight:600}.m{fill:#59636e}
+.c{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"DejaVu Sans Mono",monospace;font-size:12.5px}
+.ln{fill:none;stroke:#818b98;stroke-width:1.5}.ah{fill:#818b98}.a{fill:#0969da}.b{fill:#bc4c00}.d{fill:#afb8c1}
+.la{fill:none;stroke:#0969da;stroke-width:2}.lb{fill:none;stroke:#bc4c00;stroke-width:2}.ab{fill:#bc4c00}
+.s1{fill:#ddf4ff;stroke:#0969da}.s2{fill:#fff1e5;stroke:#bc4c00}.s0{fill:#eaeef2;stroke:#818b98}
+@media (prefers-color-scheme:dark){text{fill:#f0f6fc}.bg{fill:#151b23}.card{fill:#0d1117;stroke:#3d444d}.m{fill:#9198a1}
+.a{fill:#4493f8}.b{fill:#f0883e}.d{fill:#59636e}.la{stroke:#4493f8}.lb{stroke:#f0883e}.ab{fill:#f0883e}
+.s1{fill:#10243e;stroke:#4493f8}.s2{fill:#3a2012;stroke:#f0883e}.s0{fill:#212830;stroke:#656c76}}
+</style>
+<defs><marker id="ar" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M0 0L8 4L0 8z"/></marker>
+<marker id="ao" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto"><path class="ab" d="M0 0L8 4L0 8z"/></marker></defs>
+<rect x="0" y="0" width="860" height="240" rx="10" class="bg"/>
+<rect x="14" y="14" width="160" height="212" rx="6" class="card"/>
+<text x="94.0" y="183" class="h" style="font-size:14px" text-anchor="middle">Genetic algorithm</text>
+<text x="94.0" y="205" class="m" text-anchor="middle">one best solution</text>
+<path d="M28.0 126.9L30.2 126.2L32.4 125.2L34.6 123.7L36.8 121.7L39.0 119.3L41.2 116.2L43.4 112.8L45.6 109.0L47.8 105.2L50.0 101.7L52.2 98.9L54.4 96.9L56.6 96.0L58.8 96.4L61.0 97.9L63.2 100.5L65.4 103.8L67.6 107.4L69.8 111.2L72.0 114.7L74.2 117.8L76.4 120.3L78.6 122.1L80.8 123.2L83.0 123.5L85.2 122.9L87.4 121.4L89.6 119.0L91.8 115.4L94.0 110.7L96.2 104.8L98.4 97.8L100.6 89.9L102.8 81.4L105.0 72.9L107.2 65.0L109.4 58.2L111.6 53.2L113.8 50.5L116.0 50.2L118.2 52.5L120.4 57.0L122.6 63.5L124.8 71.3L127.0 79.7L129.2 88.2L131.4 96.3L133.6 103.5L135.8 109.7L138.0 114.8L140.2 118.8L142.4 121.8L144.6 123.9L146.8 125.4L149.0 126.4L151.2 127.1L153.4 127.5L155.6 127.7L157.8 127.8L160.0 127.9" class="ln"/>
+<circle cx="34.6" cy="123.7" r="4" class="d"/>
+<circle cx="54.4" cy="96.9" r="4" class="d"/>
+<circle cx="71.6" cy="114.1" r="4" class="d"/>
+<circle cx="87.4" cy="121.4" r="4" class="d"/>
+<circle cx="149.4" cy="126.6" r="4" class="d"/>
+<circle cx="100.6" cy="89.9" r="4" class="a"/>
+<circle cx="105.9" cy="69.6" r="4" class="a"/>
+<circle cx="125.7" cy="74.6" r="4" class="a"/>
+<circle cx="115.1" cy="50.0" r="6" class="b"/>
+<rect x="182" y="14" width="160" height="212" rx="6" class="card"/>
+<text x="262.0" y="183" class="h" style="font-size:14px" text-anchor="middle">Island model</text>
+<text x="262.0" y="205" class="m" text-anchor="middle">many populations</text>
+<circle cx="222.0" cy="56" r="22" class="s1"/>
+<circle cx="216.6" cy="65.6" r="3" class="b"/>
+<circle cx="211.2" cy="53.8" r="3" class="a"/>
+<circle cx="220.8" cy="45.1" r="3" class="a"/>
+<circle cx="232.0" cy="51.5" r="3" class="a"/>
+<circle cx="229.4" cy="64.1" r="3" class="a"/>
+<circle cx="302.0" cy="56" r="22" class="s1"/>
+<circle cx="312.1" cy="60.4" r="3" class="b"/>
+<circle cx="301.0" cy="67.0" r="3" class="a"/>
+<circle cx="291.3" cy="58.4" r="3" class="a"/>
+<circle cx="296.4" cy="46.5" r="3" class="a"/>
+<circle cx="309.3" cy="47.7" r="3" class="a"/>
+<circle cx="302.0" cy="126" r="22" class="s1"/>
+<circle cx="312.1" cy="130.4" r="3" class="b"/>
+<circle cx="301.0" cy="137.0" r="3" class="a"/>
+<circle cx="291.3" cy="128.4" r="3" class="a"/>
+<circle cx="296.4" cy="116.5" r="3" class="a"/>
+<circle cx="309.3" cy="117.7" r="3" class="a"/>
+<circle cx="222.0" cy="126" r="22" class="s1"/>
+<circle cx="216.6" cy="135.6" r="3" class="b"/>
+<circle cx="211.2" cy="123.8" r="3" class="a"/>
+<circle cx="220.8" cy="115.1" r="3" class="a"/>
+<circle cx="232.0" cy="121.5" r="3" class="a"/>
+<circle cx="229.4" cy="134.1" r="3" class="a"/>
+<path d="M246.0 56H277.0" class="ln" marker-end="url(#ar)"/>
+<path d="M302.0 80V101" class="ln" marker-end="url(#ar)"/>
+<path d="M278.0 126H247.0" class="ln" marker-end="url(#ar)"/>
+<path d="M222.0 102V81" class="ln" marker-end="url(#ar)"/>
+<rect x="350" y="14" width="160" height="212" rx="6" class="card"/>
+<text x="430.0" y="183" class="h" style="font-size:14px" text-anchor="middle">Differential evolution</text>
+<text x="430.0" y="205" class="m" text-anchor="middle">follows valleys</text>
+<ellipse cx="430.0" cy="91" rx="68" ry="27" transform="rotate(-32 430.0 91)" class="ln"/>
+<ellipse cx="430.0" cy="91" rx="46" ry="18" transform="rotate(-32 430.0 91)" class="ln"/>
+<ellipse cx="430.0" cy="91" rx="24" ry="10" transform="rotate(-32 430.0 91)" class="ln"/>
+<circle cx="380.0" cy="117.0" r="4" class="a"/>
+<circle cx="396.0" cy="127.0" r="4" class="a"/>
+<circle cx="406.0" cy="99.0" r="4" class="a"/>
+<circle cx="382.0" cy="135.0" r="4" class="a"/>
+<circle cx="422.0" cy="115.0" r="4" class="a"/>
+<path d="M406.0 99L426.0 90" class="lb" marker-end="url(#ao)"/>
+<circle cx="430.0" cy="91.0" r="5" class="b"/>
+<path d="M382.0 135L416.0 118" class="lb" marker-end="url(#ao)"/>
+<rect x="518" y="14" width="160" height="212" rx="6" class="card"/>
+<text x="598.0" y="183" class="h" style="font-size:14px" text-anchor="middle">NSGA-II</text>
+<text x="598.0" y="205" class="m" text-anchor="middle">trade-offs</text>
+<path d="M542 36V140H660" class="ln"/>
+<path d="M552 44L560 72L576 96L600 113L628 124L654 130" class="lb"/>
+<circle cx="588.0" cy="62.0" r="4" class="d"/>
+<circle cx="608.0" cy="82.0" r="4" class="d"/>
+<circle cx="628.0" cy="58.0" r="4" class="d"/>
+<circle cx="636.0" cy="98.0" r="4" class="d"/>
+<circle cx="594.0" cy="84.0" r="4" class="d"/>
+<circle cx="650.0" cy="78.0" r="4" class="d"/>
+<circle cx="616.0" cy="44.0" r="4" class="d"/>
+<circle cx="552.0" cy="44.0" r="5" class="b"/>
+<circle cx="560.0" cy="72.0" r="5" class="b"/>
+<circle cx="576.0" cy="96.0" r="5" class="b"/>
+<circle cx="600.0" cy="113.0" r="5" class="b"/>
+<circle cx="628.0" cy="124.0" r="5" class="b"/>
+<circle cx="654.0" cy="130.0" r="5" class="b"/>
+<rect x="686" y="14" width="160" height="212" rx="6" class="card"/>
+<text x="766.0" y="183" class="h" style="font-size:14px" text-anchor="middle">MAP-Elites</text>
+<text x="766.0" y="205" class="m" text-anchor="middle">a map of solutions</text>
+<rect x="705" y="37" width="15" height="15" rx="2" class="a" opacity="0.36"/>
+<rect x="723" y="37" width="15" height="15" rx="2" class="a" opacity="0.47"/>
+<rect x="741" y="37" width="15" height="15" rx="2" class="a" opacity="0.56"/>
+<rect x="759" y="37" width="15" height="15" rx="2" class="a" opacity="0.63"/>
+<rect x="777" y="37" width="15" height="15" rx="2" class="a" opacity="0.66"/>
+<rect x="795" y="37" width="15" height="15" rx="2" class="a" opacity="0.63"/>
+<rect x="813" y="37" width="15" height="15" rx="2" class="s0" opacity="1.00"/>
+<rect x="705" y="55" width="15" height="15" rx="2" class="s0" opacity="1.00"/>
+<rect x="723" y="55" width="15" height="15" rx="2" class="a" opacity="0.52"/>
+<rect x="741" y="55" width="15" height="15" rx="2" class="a" opacity="0.63"/>
+<rect x="759" y="55" width="15" height="15" rx="2" class="a" opacity="0.73"/>
+<rect x="777" y="55" width="15" height="15" rx="2" class="b" opacity="1.00"/>
+<rect x="795" y="55" width="15" height="15" rx="2" class="a" opacity="0.73"/>
+<rect x="813" y="55" width="15" height="15" rx="2" class="a" opacity="0.63"/>
+<rect x="705" y="73" width="15" height="15" rx="2" class="a" opacity="0.42"/>
+<rect x="723" y="73" width="15" height="15" rx="2" class="s0" opacity="1.00"/>
+<rect x="741" y="73" width="15" height="15" rx="2" class="a" opacity="0.66"/>
+<rect x="759" y="73" width="15" height="15" rx="2" class="b" opacity="1.00"/>
+<rect x="777" y="73" width="15" height="15" rx="2" class="b" opacity="1.00"/>
+<rect x="795" y="73" width="15" height="15" rx="2" class="b" opacity="1.00"/>
+<rect x="813" y="73" width="15" height="15" rx="2" class="a" opacity="0.66"/>
+<rect x="705" y="91" width="15" height="15" rx="2" class="s0" opacity="1.00"/>
+<rect x="723" y="91" width="15" height="15" rx="2" class="a" opacity="0.52"/>
+<rect x="741" y="91" width="15" height="15" rx="2" class="a" opacity="0.63"/>
+<rect x="759" y="91" width="15" height="15" rx="2" class="a" opacity="0.73"/>
+<rect x="777" y="91" width="15" height="15" rx="2" class="b" opacity="1.00"/>
+<rect x="795" y="91" width="15" height="15" rx="2" class="a" opacity="0.73"/>
+<rect x="813" y="91" width="15" height="15" rx="2" class="a" opacity="0.63"/>
+<rect x="705" y="109" width="15" height="15" rx="2" class="a" opacity="0.36"/>
+<rect x="723" y="109" width="15" height="15" rx="2" class="a" opacity="0.47"/>
+<rect x="741" y="109" width="15" height="15" rx="2" class="a" opacity="0.56"/>
+<rect x="759" y="109" width="15" height="15" rx="2" class="a" opacity="0.63"/>
+<rect x="777" y="109" width="15" height="15" rx="2" class="a" opacity="0.66"/>
+<rect x="795" y="109" width="15" height="15" rx="2" class="a" opacity="0.63"/>
+<rect x="813" y="109" width="15" height="15" rx="2" class="a" opacity="0.56"/>
+<rect x="705" y="127" width="15" height="15" rx="2" class="a" opacity="0.30"/>
+<rect x="723" y="127" width="15" height="15" rx="2" class="s0" opacity="1.00"/>
+<rect x="741" y="127" width="15" height="15" rx="2" class="a" opacity="0.47"/>
+<rect x="759" y="127" width="15" height="15" rx="2" class="s0" opacity="1.00"/>
+<rect x="777" y="127" width="15" height="15" rx="2" class="a" opacity="0.54"/>
+<rect x="795" y="127" width="15" height="15" rx="2" class="a" opacity="0.52"/>
+<rect x="813" y="127" width="15" height="15" rx="2" class="a" opacity="0.47"/>
+</svg>

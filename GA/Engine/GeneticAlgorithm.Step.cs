@@ -8,7 +8,7 @@ public partial class GeneticAlgorithm<TGenome>
     {
         long start = Stopwatch.GetTimestamp();
         UpdateMutationRate();
-        int elite = _elite.Length;
+        int elite = _elite.Length, bred = _nextScores.Length;
         SelectElite();
         for (int k = 0; k < elite; k++)
         {
@@ -18,24 +18,31 @@ public partial class GeneticAlgorithm<TGenome>
             if (_constrained) _nextViolations[k] = _violations[e];
         }
 
-        // Children use indices below PopulationSize of this stream, so the last index is free.
+        // Children use small indices of this stream, so the last index is free.
         var rng = new Rng(_seed, (ulong)Generation, ulong.MaxValue);
         _ranking.Invalidate();
         _selector.Prepare(CreateSelectionContext(), ref rng);
         if (_hashes.Length == 0)
         {
-            ForRange(elite, PopulationSize, _breedRange, ref _ticksPerIndividual);
+            ForRange(elite, bred, _breedRange, ref _ticksPerIndividual);
         }
         else
         {
-            ForRange(elite, PopulationSize, _breedRange, ref _breedTicks);
+            ForRange(elite, bred, _breedRange, ref _breedTicks);
             MutateDuplicates();
-            ForRange(elite, PopulationSize, _evaluateRange, ref _ticksPerIndividual);
+            ForRange(elite, bred, _evaluateRange, ref _ticksPerIndividual);
         }
 
-        (_current, _next) = (_next, _current);
-        (_scores, _nextScores) = (_nextScores, _scores);
-        if (_constrained) (_violations, _nextViolations) = (_nextViolations, _violations);
+        if (_childRanking is not null)
+        {
+            ReplaceWorstParents(_childRanking);
+        }
+        else
+        {
+            (_current, _next) = (_next, _current);
+            (_scores, _nextScores) = (_nextScores, _scores);
+            if (_constrained) (_violations, _nextViolations) = (_nextViolations, _violations);
+        }
         Generation++;
         UpdateBest();
         _elapsedTicks += Stopwatch.GetElapsedTime(start).Ticks;
@@ -111,7 +118,7 @@ public partial class GeneticAlgorithm<TGenome>
             EvaluateChildren(start, end);
             return;
         }
-        for (int i = start; i < end; i++) _hashes[i] = XxHash3.HashToUInt64(next.RecordBytes<TGenome>(i));
+        for (int i = start; i < end; i++) _hashes[_hashedParents + i] = XxHash3.HashToUInt64(next.RecordBytes<TGenome>(i));
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

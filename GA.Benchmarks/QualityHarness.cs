@@ -25,7 +25,8 @@ public static class QualityHarness
         Func<GaOptions, GaOptions> Change,
         IslandOptions? Islands = null,
         Func<int, GaOptions, GaOptions>? PerIsland = null,
-        DeOptions? De = null);
+        DeOptions? De = null,
+        CmaOptions? Cma = null);
 
     private static Config[] Set(string name) => name switch
     {
@@ -82,7 +83,20 @@ public static class QualityHarness
             new("DE/rand/1 (F=0.5, CR=0.9, 100)", o => o, De: new DeOptions { PopulationSize = 100, Strategy = DeStrategy.Rand1, ScaleFactor = 0.5f, CrossoverRate = 0.9f, ArchiveSize = 0 }),
             new("DE/best/1 (F=0.5, CR=0.9, 100)", o => o, De: new DeOptions { PopulationSize = 100, Strategy = DeStrategy.Best1, ScaleFactor = 0.5f, CrossoverRate = 0.9f, ArchiveSize = 0 }),
         ],
-        _ => throw new ArgumentException("Usage: quality [defaults|population|pressure|tournament|rates|scale|diversity|islands|de] [--problem NAME] [--seeds N] [--evals N] [--threads N]"),
+        "cma" => [ // only genomes made of real numbers: use --problem real
+            new("defaults (GA)", o => o),
+            new("DE SHADE", o => o, De: new DeOptions()),
+            new("CMA-ES", o => o, Cma: new CmaOptions()),
+            new("CMA-ES, no restarts", o => o, Cma: new CmaOptions { Restart = false }),
+            new("CMA-ES, population 50", o => o, Cma: new CmaOptions { PopulationSize = 50 })],
+        "replacement" => [new("defaults", o => o),
+            new("MutateDuplicates", o => o with { MutateDuplicates = true }),
+            new("Plus()", o => o with { Replacement = Replacement.Plus() }),
+            .. new[] { 50, 10, 1 }.Select(c => new Config($"Plus({c})", o => o with { Replacement = Replacement.Plus(c) })),
+            new("Plus(), MutateDuplicates", o => o with { Replacement = Replacement.Plus(), MutateDuplicates = true }),
+            new("Plus(10), MutateDuplicates", o => o with { Replacement = Replacement.Plus(10), MutateDuplicates = true }),
+            new("Plus(10), tournament 2", o => o with { Replacement = Replacement.Plus(10), Selection = Selection.Tournament(2) })],
+        _ => throw new ArgumentException("Usage: quality [defaults|population|pressure|tournament|rates|scale|diversity|islands|de|cma|replacement] [--problem NAME] [--seeds N] [--evals N] [--threads N]"),
     };
 
     /// <summary>Only the population changes; the elite stays 1% of it, as in the generated defaults. The tournament size stays.</summary>
@@ -231,6 +245,11 @@ public static class QualityHarness
                     gaps[c, s, b] = de.BestIsFeasible ? gap(s, de.BestFitness) : double.PositiveInfinity;
                 }
             }
+            else if (cfg.Cma is CmaOptions cmaOpts)
+            {
+                CmaRun<TGenome> run = CmaRuns.Of<TGenome>() ?? throw new ArgumentException($"CMA-ES cannot run {name}: use --problem real.");
+                run(problem(s), cmaOpts with { Seed = (ulong)s, Parallel = false }, budgets, (b, best) => gaps[c, s, b] = gap(s, best));
+            }
             else if (cfg.Islands is IslandOptions islandOpts)
             {
                 var model = new IslandModel<TGenome>(
@@ -250,7 +269,7 @@ public static class QualityHarness
             {
                 GaOptions Configure(GaOptions o) => cfg.Change(o) with { Seed = (ulong)s, Parallel = false };
                 var ga = new GeneticAlgorithm<TGenome>(problem(s), Configure);
-                int children = ga.PopulationSize - ga.Options.EliteCount;
+                int children = ga.ChildrenPerGeneration;
                 long used = ga.PopulationSize;
                 for (int b = 0; b < budgets.Length; b++)
                 {
@@ -279,4 +298,30 @@ public static class QualityHarness
     }
 
     private static string Format(double value) => value is < 0.01 and > 1e-12 ? value.ToString("0.0e0") : value.ToString("F2");
+}
+
+/// <summary>One CMA-ES run that reports its best at every budget.</summary>
+internal delegate void CmaRun<TGenome>(IProblem<TGenome> problem, CmaOptions options, long[] budgets, Action<int, double> report)
+    where TGenome : IGenome<TGenome>, allows ref struct;
+
+/// <summary>CMA-ES only accepts genomes of reals at compile time, but the harness is generic over all genomes.</summary>
+internal static class CmaRuns
+{
+    private static void Run<TGenome>(IProblem<TGenome> problem, CmaOptions options, long[] budgets, Action<int, double> report)
+        where TGenome : IRealGenome<TGenome>, allows ref struct
+    {
+        var cma = new CmaEs<TGenome>(problem, options);
+        for (int b = 0; b < budgets.Length; b++)
+        {
+            while (cma.Evaluations + cma.NextPopulationSize <= budgets[b]) cma.Step();
+            report(b, cma.BestFitness);
+        }
+    }
+
+    public static CmaRun<TGenome>? Of<TGenome>() where TGenome : IGenome<TGenome>, allows ref struct =>
+        new Delegate[]
+        {
+            (CmaRun<Real10>)Run, (CmaRun<Real20>)Run, (CmaRun<Real50>)Run, (CmaRun<Real50Polynomial>)Run, (CmaRun<Real50Sbx>)Run,
+            (CmaRun<Real50SbxPolynomial>)Run, (CmaRun<Float4>)Run, (CmaRun<Float5>)Run, (CmaRun<Float6>)Run, (CmaRun<Float7>)Run,
+        }.OfType<CmaRun<TGenome>>().FirstOrDefault();
 }
