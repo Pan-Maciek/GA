@@ -259,6 +259,101 @@ public static class IntegerOperators
         }
     }
 
+    /// <summary>
+    /// Discrete Differential Evolution trial vector with binomial crossover and midpoint boundary repair, rounded to
+    /// the nearest integer inside [<paramref name="min"/>, <paramref name="max"/>].
+    /// </summary>
+    public static void DifferentialTrial<T>(
+        ReadOnlySpan<T> target, ReadOnlySpan<T> baseDonor, ReadOnlySpan<T> diffA, ReadOnlySpan<T> diffB,
+        Span<T> trial, T min, T max, float scaleFactor, float crossoverRate, bool currentToBase, int forcedIndex, ref Rng rng)
+        where T : unmanaged, IBinaryInteger<T>
+    {
+        Rng r = rng;
+        ulong crThreshold = Rng.ChanceThreshold(crossoverRate);
+        double f = scaleFactor;
+        if (Unsafe.SizeOf<T>() <= 8)
+        {
+            ulong lo64 = ToKey64(min), width64 = Width64(lo64, ToKey64(max));
+            double dWidth = width64;
+            for (int i = 0; i < trial.Length; i++)
+            {
+                if (i == forcedIndex || r.Chance(crThreshold))
+                    trial[i] = DifferentialMutant64<T>(target[i], baseDonor[i], diffA[i], diffB[i], lo64, width64, dWidth, f, currentToBase);
+                else
+                    trial[i] = target[i];
+            }
+            rng = r;
+            return;
+        }
+        UInt128 lo = ToKey(min), width = Width(lo, ToKey(max));
+        double dWidth128 = (double)width;
+        for (int i = 0; i < trial.Length; i++)
+        {
+            if (i == forcedIndex || r.Chance(crThreshold))
+                trial[i] = DifferentialMutant128<T>(target[i], baseDonor[i], diffA[i], diffB[i], lo, width, dWidth128, f, currentToBase);
+            else
+                trial[i] = target[i];
+        }
+        rng = r;
+    }
+
+    /// <summary>Single-scalar discrete Differential Evolution trial. For generated code.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static T DifferentialTrialSingle<T>(
+        T target, T baseDonor, T diffA, T diffB, T min, T max,
+        float scaleFactor, float crossoverRate, bool currentToBase, bool force, ref Rng rng)
+        where T : unmanaged, IBinaryInteger<T>
+    {
+        if (!force && !rng.Chance(Rng.ChanceThreshold(crossoverRate)))
+            return target;
+        if (Unsafe.SizeOf<T>() <= 8)
+        {
+            ulong lo64 = ToKey64(min), width64 = Width64(lo64, ToKey64(max));
+            return DifferentialMutant64<T>(target, baseDonor, diffA, diffB, lo64, width64, width64, scaleFactor, currentToBase);
+        }
+        UInt128 lo = ToKey(min), width = Width(lo, ToKey(max));
+        return DifferentialMutant128<T>(target, baseDonor, diffA, diffB, lo, width, (double)width, scaleFactor, currentToBase);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static T DifferentialMutant64<T>(T target, T baseDonor, T diffA, T diffB, ulong lo, ulong width, double dWidth, double f, bool currentToBase)
+        where T : unmanaged, IBinaryInteger<T>
+    {
+        if (width == 0) return FromKey64<T>(lo);
+        ulong kx = ToKey64(target), kb = ToKey64(baseDonor), ka = ToKey64(diffA), kc = ToKey64(diffB);
+        double x = kx >= lo ? (double)(kx - lo) : -(double)(lo - kx);
+        double b = kb >= lo ? (double)(kb - lo) : -(double)(lo - kb);
+        double a = ka >= lo ? (double)(ka - lo) : -(double)(lo - ka);
+        double c = kc >= lo ? (double)(kc - lo) : -(double)(lo - kc);
+        double v = currentToBase ? x + f * (b - x) + f * (a - c) : b + f * (a - c);
+        if (v < 0.0) v = Math.Clamp(x, 0.0, dWidth) * 0.5;
+        else if (v > dWidth) v = (dWidth + Math.Clamp(x, 0.0, dWidth)) * 0.5;
+        double rounded = Math.Round(v, MidpointRounding.AwayFromZero);
+        ulong offset = rounded <= 0.0 ? 0UL : rounded >= dWidth ? width : (ulong)rounded;
+        if (offset > width) offset = width;
+        return FromKey64<T>(lo + offset);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static T DifferentialMutant128<T>(T target, T baseDonor, T diffA, T diffB, UInt128 lo, UInt128 width, double dWidth, double f, bool currentToBase)
+        where T : unmanaged, IBinaryInteger<T>
+    {
+        if (width == 0) return FromKey<T>(lo);
+        UInt128 kx = ToKey(target), kb = ToKey(baseDonor), ka = ToKey(diffA), kc = ToKey(diffB);
+        double x = kx >= lo ? (double)(kx - lo) : -(double)(lo - kx);
+        double b = kb >= lo ? (double)(kb - lo) : -(double)(lo - kb);
+        double a = ka >= lo ? (double)(ka - lo) : -(double)(lo - ka);
+        double c = kc >= lo ? (double)(kc - lo) : -(double)(lo - kc);
+        double v = currentToBase ? x + f * (b - x) + f * (a - c) : b + f * (a - c);
+        if (v < 0.0) v = Math.Clamp(x, 0.0, dWidth) * 0.5;
+        else if (v > dWidth) v = (dWidth + Math.Clamp(x, 0.0, dWidth)) * 0.5;
+        double rounded = Math.Round(v, MidpointRounding.AwayFromZero);
+        UInt128 offset = rounded <= 0.0 ? UInt128.Zero : rounded >= dWidth ? width : (UInt128)rounded;
+        if (offset > width) offset = width;
+        return FromKey<T>(lo + offset);
+    }
+
     private const ulong SignFlip64 = 1UL << 63;
     private static readonly UInt128 SignFlip = UInt128.One << 127;
 

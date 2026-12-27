@@ -79,4 +79,14 @@ public interface IGenome<TSelf>
     /// <summary>Writes a child of <paramref name="a"/> and <paramref name="b"/> into <paramref name="child"/>.</summary>
     [EditorBrowsable(EditorBrowsableState.Never)]
     static abstract void Crossover(TSelf a, TSelf b, TSelf child, ref Rng rng);
+
+    /// <summary>
+    /// Writes a Differential Evolution trial individual into <paramref name="trial"/> from <paramref name="target"/>,
+    /// <paramref name="baseDonor"/>, <paramref name="diffA"/> and <paramref name="diffB"/>.
+    /// </summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    static virtual void DifferentialRecombine(
+        TSelf target, TSelf baseDonor, TSelf diffA, TSelf diffB, TSelf trial,
+        float scaleFactor, float crossoverRate, bool currentToBase, ref Rng rng)
+        => throw new NotSupportedException("This hand-written genome must implement IGenome<TSelf>.DifferentialRecombine to be used with DifferentialEvolution.");
 }

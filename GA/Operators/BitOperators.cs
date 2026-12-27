@@ -230,6 +230,37 @@ public static class BitOperators
         SpliceWord(a, b, child, last, start, end, cut, end);
     }
 
+    /// <summary>
+    /// Binomial crossover for Differential Evolution on mixed genomes: each bit in [<paramref name="offset"/>,
+    /// <paramref name="offset"/> + <paramref name="count"/>) comes from <paramref name="donor"/> with probability
+    /// <paramref name="crossoverRate"/> (and unconditionally at <paramref name="forcedIndex"/>), otherwise from <paramref name="target"/>.
+    /// </summary>
+    public static void Binomial(
+        ReadOnlySpan<ulong> target, ReadOnlySpan<ulong> donor, Span<ulong> trial,
+        int offset, int count, float crossoverRate, int forcedIndex, ref Rng rng)
+    {
+        if (count <= 0) return;
+        Rng r = rng;
+        ulong crThreshold = Rng.ChanceThreshold(crossoverRate);
+        int end = offset + count;
+        int first = offset >> 6, last = (end - 1) >> 6;
+        for (int w = first; w <= last; w++)
+        {
+            ulong rangeMask = RangeMask(w, offset, end);
+            int bitStart = Math.Max(offset, w << 6);
+            int bitEnd = Math.Min(end, (w + 1) << 6);
+            ulong pick = 0;
+            for (int p = bitStart; p < bitEnd; p++)
+            {
+                if (p - offset == forcedIndex || r.Chance(crThreshold))
+                    pick |= 1UL << (p & 63);
+            }
+            ulong blended = (target[w] & ~pick) | (donor[w] & pick);
+            trial[w] = (trial[w] & ~rangeMask) | (blended & rangeMask);
+        }
+        rng = r;
+    }
+
     /// <summary>Mask of the bits of word <paramref name="w"/> that fall within [start, end).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static ulong RangeMask(int w, int start, int end)

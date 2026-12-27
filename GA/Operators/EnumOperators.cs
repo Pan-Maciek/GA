@@ -87,6 +87,31 @@ public static class EnumOperators
         rng = r;
     }
 
+    /// <summary>Binomial crossover for a single bit-packed enum gene.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void BinomialBits(
+        ReadOnlySpan<ulong> target, ReadOnlySpan<ulong> donor, Span<ulong> trial,
+        int offset, int bitCount, float crossoverRate, bool force, ref Rng rng)
+    {
+        ulong value = (force || rng.Chance(Rng.ChanceThreshold(crossoverRate)))
+            ? BitCodec.Read(donor, offset, bitCount)
+            : BitCodec.Read(target, offset, bitCount);
+        BitCodec.Write(trial, offset, bitCount, value);
+    }
+
+    /// <summary>Binomial crossover for a <c>Span&lt;TEnum&gt;</c> gene.</summary>
+    public static void Binomial<T>(
+        ReadOnlySpan<T> target, ReadOnlySpan<T> donor, Span<T> trial,
+        float crossoverRate, int forcedIndex, ref Rng rng) where T : unmanaged
+    {
+        Rng r = rng;
+        ulong crThreshold = Rng.ChanceThreshold(crossoverRate);
+        for (int i = 0; i < trial.Length; i++)
+            trial[i] = (i == forcedIndex || r.Chance(crThreshold)) ? donor[i] : target[i];
+        rng = r;
+    }
+
     /// <summary>A uniform choice among the values other than <paramref name="current"/>: the last one stands in for it.</summary>
     private static T Other<T>(T current, ReadOnlySpan<T> values, ref Rng rng) where T : unmanaged
     {

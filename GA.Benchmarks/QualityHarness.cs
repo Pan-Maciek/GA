@@ -24,7 +24,8 @@ public static class QualityHarness
         string Name,
         Func<GaOptions, GaOptions> Change,
         IslandOptions? Islands = null,
-        Func<int, GaOptions, GaOptions>? PerIsland = null);
+        Func<int, GaOptions, GaOptions>? PerIsland = null,
+        DeOptions? De = null);
 
     private static Config[] Set(string name) => name switch
     {
@@ -70,7 +71,16 @@ public static class QualityHarness
             new("4x(P/2) ring, every 25", o => WithPopulation(o, Math.Max(8, o.PopulationSize / 2)),
                 new IslandOptions { Count = 4, MigrationInterval = 25, MigrantCount = 1, Topology = MigrationTopology.Ring }),
         ],
-        _ => throw new ArgumentException("Usage: quality [defaults|population|pressure|tournament|rates|scale|diversity|islands] [--problem NAME] [--seeds N] [--evals N] [--threads N]"),
+        "de" => [
+            new("defaults (GA)", o => o),
+            new("DE SHADE (default pop)", o => o, De: new DeOptions()),
+            new("DE SHADE (pop 100)", o => o, De: new DeOptions { PopulationSize = 100 }),
+            new("DE SHADE (pop 50)", o => o, De: new DeOptions { PopulationSize = 50 }),
+            new("DE/cur-to-best/1 SHADE (100)", o => o, De: new DeOptions { PopulationSize = 100, Strategy = DeStrategy.CurrentToBest1 }),
+            new("DE/rand/1 (F=0.5, CR=0.9, 100)", o => o, De: new DeOptions { PopulationSize = 100, Strategy = DeStrategy.Rand1, ScaleFactor = 0.5f, CrossoverRate = 0.9f, ArchiveSize = 0 }),
+            new("DE/best/1 (F=0.5, CR=0.9, 100)", o => o, De: new DeOptions { PopulationSize = 100, Strategy = DeStrategy.Best1, ScaleFactor = 0.5f, CrossoverRate = 0.9f, ArchiveSize = 0 }),
+        ],
+        _ => throw new ArgumentException("Usage: quality [defaults|population|pressure|tournament|rates|scale|diversity|islands|de] [--problem NAME] [--seeds N] [--evals N] [--threads N]"),
     };
 
     /// <summary>Only the population changes; the elite stays 1% of it, as in the generated defaults. The tournament size stays.</summary>
@@ -193,7 +203,18 @@ public static class QualityHarness
         {
             int c = k / seeds, s = k % seeds;
             var cfg = configs[c];
-            if (cfg.Islands is IslandOptions islandOpts)
+            if (cfg.De is DeOptions deOpts)
+            {
+                var de = new DifferentialEvolution<TGenome>(problem(s), deOpts with { Seed = (ulong)s, Parallel = false });
+                int evalsPerStep = de.PopulationSize;
+                long used = de.PopulationSize;
+                for (int b = 0; b < budgets.Length; b++)
+                {
+                    for (; used + evalsPerStep <= budgets[b]; used += evalsPerStep) de.Step();
+                    gaps[c, s, b] = de.BestIsFeasible ? gap(s, de.BestFitness) : double.PositiveInfinity;
+                }
+            }
+            else if (cfg.Islands is IslandOptions islandOpts)
             {
                 var model = new IslandModel<TGenome>(
                     problem(s),

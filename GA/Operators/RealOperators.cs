@@ -414,6 +414,170 @@ public static class RealOperators
     }
 
     /// <summary>
+    /// Differential Evolution trial vector with binomial crossover and JADE/SHADE midpoint boundary repair:
+    /// when <paramref name="currentToBase"/> is true, <c>v = target + F * (baseDonor - target) + F * (diffA - diffB)</c>;
+    /// otherwise <c>v = baseDonor + F * (diffA - diffB)</c>.
+    /// </summary>
+    public static void DifferentialTrial<T>(
+        ReadOnlySpan<T> target, ReadOnlySpan<T> baseDonor, ReadOnlySpan<T> diffA, ReadOnlySpan<T> diffB,
+        Span<T> trial, T min, T max, float scaleFactor, float crossoverRate, bool currentToBase, int forcedIndex, ref Rng rng)
+        where T : unmanaged, IBinaryFloatingPointIeee754<T>
+    {
+        if (Vector256.IsHardwareAccelerated
+            && ((typeof(T) == typeof(float) && trial.Length >= 8) || (typeof(T) == typeof(double) && trial.Length >= 4)))
+        {
+            DifferentialTrialWide(target, baseDonor, diffA, diffB, trial, min, max, scaleFactor, crossoverRate, currentToBase, forcedIndex, ref rng);
+            return;
+        }
+        Rng r = rng;
+        DifferentialTrialFrom(0, target, baseDonor, diffA, diffB, trial, min, max, scaleFactor, crossoverRate, currentToBase, forcedIndex, ref r);
+        rng = r;
+    }
+
+    /// <summary>Single-scalar Differential Evolution trial with midpoint boundary repair. For generated code.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static T DifferentialTrialSingle<T>(
+        T target, T baseDonor, T diffA, T diffB, T min, T max,
+        float scaleFactor, float crossoverRate, bool currentToBase, bool force, ref Rng rng)
+        where T : unmanaged, IBinaryFloatingPointIeee754<T>
+    {
+        if (!force && !rng.Chance(Rng.ChanceThreshold(crossoverRate)))
+            return target;
+        return DifferentialMutant(target, baseDonor, diffA, diffB, min, max, scaleFactor, currentToBase);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void DifferentialTrialWide<T>(
+        ReadOnlySpan<T> target, ReadOnlySpan<T> baseDonor, ReadOnlySpan<T> diffA, ReadOnlySpan<T> diffB,
+        Span<T> trial, T min, T max, float scaleFactor, float crossoverRate, bool currentToBase, int forcedIndex, ref Rng rng)
+        where T : unmanaged, IBinaryFloatingPointIeee754<T>
+    {
+        double dMin = double.CreateTruncating(min), dMax = double.CreateTruncating(max);
+        int len = trial.Length;
+        Rng r = rng;
+        int i = 0;
+        if (double.IsFinite((dMax - dMin) * 4.0)
+            && target.Length >= len && baseDonor.Length >= len && diffA.Length >= len && diffB.Length >= len)
+        {
+            if (typeof(T) == typeof(float) && float.IsFinite((float)((dMax - dMin) * 4.0)))
+            {
+                ref float rx = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, float>(target));
+                ref float rb = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, float>(baseDonor));
+                ref float ra = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, float>(diffA));
+                ref float rc = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, float>(diffB));
+                ref float rt = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, float>(trial));
+                var vMin = Vector256.Create((float)dMin);
+                var vMax = Vector256.Create((float)dMax);
+                var vHalf = Vector256.Create(0.5f);
+                var vF = Vector256.Create(scaleFactor);
+                var vCr = Vector256.Create(crossoverRate);
+                bool all = crossoverRate >= 1f;
+                for (; i <= len - 8; i += 8)
+                {
+                    var vx = Vector256.LoadUnsafe(ref rx, (nuint)i);
+                    var vb = Vector256.LoadUnsafe(ref rb, (nuint)i);
+                    var va = Vector256.LoadUnsafe(ref ra, (nuint)i);
+                    var vc = Vector256.LoadUnsafe(ref rc, (nuint)i);
+                    var vv = currentToBase
+                        ? vx + vF * (vb - vx) + vF * (va - vc)
+                        : vb + vF * (va - vc);
+                    var vxClamped = Vector256.MaxNative(vMin, Vector256.MinNative(vMax, vx));
+                    vv = Vector256.ConditionalSelect(Vector256.LessThan(vv, vMin), (vMin + vxClamped) * vHalf, vv);
+                    vv = Vector256.ConditionalSelect(Vector256.GreaterThan(vv, vMax), (vMax + vxClamped) * vHalf, vv);
+                    vv = Vector256.MaxNative(vMin, Vector256.MinNative(vMax, vv));
+                    var res = all ? vv : Vector256.ConditionalSelect(Vector256.LessThan(r.NextUnitVector256Single(), vCr), vv, vx);
+                    res.StoreUnsafe(ref rt, (nuint)i);
+                }
+            }
+            else if (typeof(T) == typeof(double))
+            {
+                ref double rx = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, double>(target));
+                ref double rb = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, double>(baseDonor));
+                ref double ra = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, double>(diffA));
+                ref double rc = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, double>(diffB));
+                ref double rt = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, double>(trial));
+                var vMin = Vector256.Create(dMin);
+                var vMax = Vector256.Create(dMax);
+                var vHalf = Vector256.Create(0.5);
+                var vF = Vector256.Create((double)scaleFactor);
+                var vCr = Vector256.Create((double)crossoverRate);
+                bool all = crossoverRate >= 1f;
+                for (; i <= len - 4; i += 4)
+                {
+                    var vx = Vector256.LoadUnsafe(ref rx, (nuint)i);
+                    var vb = Vector256.LoadUnsafe(ref rb, (nuint)i);
+                    var va = Vector256.LoadUnsafe(ref ra, (nuint)i);
+                    var vc = Vector256.LoadUnsafe(ref rc, (nuint)i);
+                    var vv = currentToBase
+                        ? vx + vF * (vb - vx) + vF * (va - vc)
+                        : vb + vF * (va - vc);
+                    var vxClamped = Vector256.MaxNative(vMin, Vector256.MinNative(vMax, vx));
+                    vv = Vector256.ConditionalSelect(Vector256.LessThan(vv, vMin), (vMin + vxClamped) * vHalf, vv);
+                    vv = Vector256.ConditionalSelect(Vector256.GreaterThan(vv, vMax), (vMax + vxClamped) * vHalf, vv);
+                    vv = Vector256.MaxNative(vMin, Vector256.MinNative(vMax, vv));
+                    var res = all ? vv : Vector256.ConditionalSelect(Vector256.LessThan(r.NextUnitVector256Double(), vCr), vv, vx);
+                    res.StoreUnsafe(ref rt, (nuint)i);
+                }
+            }
+        }
+
+        if (i > 0 && (uint)forcedIndex < (uint)i && crossoverRate < 1f)
+            trial[forcedIndex] = DifferentialMutant(target[forcedIndex], baseDonor[forcedIndex], diffA[forcedIndex], diffB[forcedIndex], min, max, scaleFactor, currentToBase);
+
+        DifferentialTrialFrom(i, target, baseDonor, diffA, diffB, trial, min, max, scaleFactor, crossoverRate, currentToBase, forcedIndex, ref r);
+        rng = r;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void DifferentialTrialFrom<T>(
+        int i, ReadOnlySpan<T> target, ReadOnlySpan<T> baseDonor, ReadOnlySpan<T> diffA, ReadOnlySpan<T> diffB,
+        Span<T> trial, T min, T max, float scaleFactor, float crossoverRate, bool currentToBase, int forcedIndex, ref Rng r)
+        where T : unmanaged, IBinaryFloatingPointIeee754<T>
+    {
+        ulong crThreshold = Rng.ChanceThreshold(crossoverRate);
+        for (; i < trial.Length; i++)
+        {
+            if (i == forcedIndex || r.Chance(crThreshold))
+                trial[i] = DifferentialMutant(target[i], baseDonor[i], diffA[i], diffB[i], min, max, scaleFactor, currentToBase);
+            else
+                trial[i] = target[i];
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static T DifferentialMutant<T>(T target, T baseDonor, T diffA, T diffB, T min, T max, double f, bool currentToBase)
+        where T : unmanaged, IBinaryFloatingPointIeee754<T>
+    {
+        double lo = double.CreateTruncating(min), hi = double.CreateTruncating(max);
+        double x = double.CreateTruncating(target);
+        double b = double.CreateTruncating(baseDonor);
+        double a = double.CreateTruncating(diffA);
+        double c = double.CreateTruncating(diffB);
+        double v = currentToBase
+            ? x + f * (b - x) + f * (a - c)
+            : b + f * (a - c);
+        if (!double.IsFinite(v))
+        {
+            double halfDiff = a * 0.5 - c * 0.5;
+            v = currentToBase
+                ? x + (f * (b * 0.5 - x * 0.5) + f * halfDiff) * 2.0
+                : b + (f * halfDiff) * 2.0;
+        }
+        if (v < lo)
+        {
+            double xc = double.MaxNative(lo, double.MinNative(hi, x));
+            v = lo * 0.5 + xc * 0.5;
+        }
+        else if (v > hi)
+        {
+            double xc = double.MaxNative(lo, double.MinNative(hi, x));
+            v = hi * 0.5 + xc * 0.5;
+        }
+        return ToDomain(v, min, max);
+    }
+
+    /// <summary>
     /// lo + (hi - lo) * t without overflow: when the width is not representable the two-term
     /// form is used (then lo &lt; 0 &lt; hi, so neither term can be an infinity of opposite sign).
     /// </summary>

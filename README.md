@@ -785,6 +785,56 @@ At equal evaluation budgets (300,000 evaluations, 10 seeds), 4-island rings cut 
 quadratic assignment from `3.47%` to `1.92%` with swap+CX (10/10 seeds better) and from `15.50%` to `9.40%` with
 heterogeneous inversion+CX (10/10), and on 50-city TSP from `3.51%` to `2.01%` with 4×100 islands (8/10).
 
+### Differential Evolution
+`DifferentialEvolution<TGenome>` evolves the same `[Genome]` and `[Problem]` types using difference-vector perturbation
+(`DE/current-to-pbest/1/bin` with SHADE success-history adaptation by default). Because trial vectors move along
+differences between population members, search automatically aligns with correlated valleys and non-separable
+landscapes where coordinate-aligned crossovers (BLX-α, SBX) stall.
+
+```csharp
+var de = DifferentialEvolution.Create<Rosenbrock>(new DeOptions { Seed = 1 });
+de.Run(3000);
+Console.WriteLine($"{de.BestFitness} (F̄={de.MeanScaleFactor:F2}, CR̄={de.MeanCrossoverRate:F2}, archive={de.ArchiveCount})");
+```
+
+For problems with external data use `new DifferentialEvolution<MyGenome>(problem, options)`. Genomes sized at run
+time take a `GenomeShape`: `DifferentialEvolution.Create<Ones>(new Ones.Shape(12), options)`.
+
+| `DeOptions` | Default | Meaning |
+|---|---|---|
+| `PopulationSize` | half of problem default, clamped to `[20, 100]` | Number of target vectors (`>= 4`) |
+| `Strategy` | `CurrentToPBest1` | `CurrentToPBest1` (SHADE), `Rand1`, `Best1`, or `CurrentToBest1` |
+| `ScaleFactor` | `null` (SHADE adaptive) | Fixed scale factor `F` in `(0, 2]`, or adaptive Cauchy draws from success history |
+| `CrossoverRate` | `null` (SHADE adaptive) | Fixed binomial crossover rate `CR` in `[0, 1]`, or adaptive Gaussian draws from success history |
+| `PBestFraction` | `null` (uniform in `[2/N, 0.2]`) | Fixed top fraction `p` in `(0, 1]` for `CurrentToPBest1` |
+| `ArchiveSize` | `PopulationSize` | Capacity of the external archive of replaced parents (`0` disables it) |
+| `MemorySize` | `6` | Number of SHADE historical memory slots (`>= 1`) |
+| `Seed` | random | Seed for reproducible sequential and parallel runs |
+| `Parallel` | `true` | Runs trial generation, repair and evaluation in parallel; `MaxDegreeOfParallelism` caps threads |
+| `MaxGenerations` / `MaxDuration` | problem's / none | Default generation budget and wall-clock limit for `Run` |
+
+Trial generation runs through source-generated `IGenome<T>.DifferentialRecombine` with AVX2-vectorized real operators,
+JADE/SHADE midpoint boundary repair, and binomial / crossover fallbacks for discrete, enum, binary, nested and
+variable-length genes. Selection is 1-to-1 greedy with Deb's feasibility rules for `[Constraint]` problems and full
+`[Repair]` support. Seeded runs are bit-identical sequentially, in parallel, and between `Step()` and `Run()`;
+steady-state serial steps allocate nothing. `Best`, `BestFitness`, `BestViolation`, `BestIsFeasible`, `BestIndex`,
+`StagnantGenerations`, `SnapshotBest()`, `Inject`, `Replace`, `Elapsed`, `BestImproved` and `GenerationCompleted`
+mirror `GeneticAlgorithm<TGenome>`.
+
+At equal evaluation budgets (10 seeds, `GA.Benchmarks -- quality de --problem real --seeds 10 --evals 300000`), default
+SHADE reaches the optimum on every 50-variable continuous benchmark, including non-separable Rosenbrock where
+coordinate-aligned GA stalls:
+
+| Problem | Evaluations | GA (`defaults`) | DE SHADE (`defaults`) | Seeds DE beats GA |
+|---|---|---|---|---|
+| `rosenbrock50` | 300,000 | `45.40` | **`0.00`** | **10 / 10** |
+| `rosenbrock20` | 100,000 | `16.46` | **`0.00`** | **10 / 10** |
+| `rosenbrock10` | 30,000 | `7.26` | **`0.00`** | **10 / 10** |
+| `ackley50` | 30,000 | `0.02` | **`1.9e-4`** | **10 / 10** |
+| `griewank50` | 30,000 | `0.02` | **`2.0e-6`** | **10 / 10** |
+| `ellipsoid50` | 30,000 | `0.06` | **`1.6e-3`** | **10 / 10** |
+| `schwefel22250` | 30,000 | `6.5e-3` | **`5.1e-4`** | **10 / 10** |
+
 ### Checkpoints
 A run can be saved and continued later, also in another process:
 

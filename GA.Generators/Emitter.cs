@@ -290,6 +290,7 @@ internal static partial class Emitter
             if (!model.IsSized && CanMutateUnits(model.Genes, model.Nested))
                 EmitMutateSpan(w, placed, recordSize, hidden: true);
             EmitCrossover(w, model.Name, placed, nested);
+            EmitDifferentialRecombine(w, model.Name, placed, nested);
 
             if (model.Fitness is { } fitness && sized)
             {

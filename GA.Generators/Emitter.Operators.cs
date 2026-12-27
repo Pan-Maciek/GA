@@ -160,8 +160,172 @@ internal static partial class Emitter
         if (UsesMutateSpan(n.Nested))
             EmitMutateSpan(w, fields, n.Nested.ChildRecordSize, hidden: false);
         EmitCrossover(w, name, fields, none);
+        EmitDifferentialRecombine(w, name, fields, none, isItemView: true);
         EmitOperatorTrampolines(w, fields);
         w.Close();
+    }
+
+    private static void EmitDifferentialRecombine(CodeWriter w, string name, List<Placed> placed, List<PlacedNested> nested, bool isItemView = false)
+    {
+        w.Block($$"""
+
+            /// <summary>Writes a Differential Evolution trial of <paramref name="target"/>, <paramref name="baseDonor"/>, <paramref name="diffA"/> and <paramref name="diffB"/> into <paramref name="trial"/>.</summary>
+            {{(isItemView ? "" : Never + "\n")}}public static void DifferentialRecombine({{name}} target, {{name}} baseDonor, {{name}} diffA, {{name}} diffB, {{name}} trial, float scaleFactor, float crossoverRate, bool currentToBase, ref global::GA.Rng rng)
+            """);
+        w.Open();
+
+        if (placed.Count > 0)
+        {
+            bool dynamicUnits = placed.Any(p => p.IsVariable || p.IsRuntime);
+            if (dynamicUnits)
+            {
+                var terms = placed.Select(DifferentialUnitsExpr).ToList();
+                w.Line($"int __totalUnits = {string.Join(" + ", terms)};");
+                w.Line("int __forced = __totalUnits > 0 ? rng.NextInt(__totalUnits) : -1;");
+                if (placed.Count > 1) w.Line("int __cursor = 0;");
+            }
+            else
+            {
+                int totalUnits = placed.Sum(DifferentialFixedUnits);
+                w.Line(totalUnits > 0 ? $"int __forced = rng.NextInt({totalUnits});" : "int __forced = -1;");
+            }
+
+            int fixedCursor = 0;
+            for (int idx = 0; idx < placed.Count; idx++)
+            {
+                var p = placed[idx];
+                bool isLast = idx == placed.Count - 1;
+                string forcedOffset = dynamicUnits
+                    ? (idx == 0 ? "__forced" : "__forced - __cursor")
+                    : (fixedCursor == 0 ? "__forced" : $"__forced - {fixedCursor}");
+                string forcedEq = dynamicUnits
+                    ? (idx == 0 ? "__forced == 0" : "__forced == __cursor")
+                    : $"__forced == {fixedCursor}";
+
+                EmitDifferentialGene(w, p, forcedOffset, forcedEq);
+
+                if (!isLast)
+                {
+                    if (dynamicUnits)
+                        w.Line($"__cursor += {DifferentialUnitsExpr(p)};");
+                    else
+                        fixedCursor += DifferentialFixedUnits(p);
+                }
+            }
+        }
+
+        foreach (var n in nested)
+        {
+            if (n.Nested is { Variable: { } v, Struct: { } item })
+            {
+                string tLen = n.LengthOf("target"), bLen = n.LengthOf("baseDonor"), aLen = n.LengthOf("diffA"), cLen = n.LengthOf("diffB"), uLen = n.LengthOf("trial");
+                w.Line($"if ({tLen} == {bLen} && {tLen} == {aLen} && {tLen} == {cLen})");
+                w.Open();
+                w.Line($"int __len = {tLen};");
+                w.Line($"{uLen} = __len;");
+                w.Line($"{NestedCapacity(n, "trial")}.Slice(__len).Clear();");
+                w.Line($"for (int i = 0; i < __len; i++) {n.Nested.ChildType}.DifferentialRecombine({n.View("target", "i")}, {n.View("baseDonor", "i")}, {n.View("diffA", "i")}, {n.View("diffB", "i")}, {n.View("trial", "i")}, scaleFactor, crossoverRate, currentToBase, ref rng);");
+                w.Close();
+                w.Line("else");
+                w.Open();
+                w.Line($"{uLen} = global::GA.VariableLengthOperators.CutAndSplice<{item.Type}>({ItemsOf(n, item, "target")}, {ItemsOf(n, item, "baseDonor")}, {NestedCapacity(n, "trial")}, {v.Min}, ref rng);");
+                w.Close();
+                continue;
+            }
+            EmitNestedCall(w, n, i => $"{n.Nested.ChildType}.DifferentialRecombine({n.View("target", i)}, {n.View("baseDonor", i)}, {n.View("diffA", i)}, {n.View("diffB", i)}, {n.View("trial", i)}, scaleFactor, crossoverRate, currentToBase, ref rng);");
+        }
+
+        w.Close();
+    }
+
+    private static int DifferentialFixedUnits(Placed p) => p.Gene.Kind switch
+    {
+        GeneKind.Enum or GeneKind.Permutation => 1,
+        GeneKind.EnumSpan => p.Gene.Length,
+        _ => p.Gene.Count,
+    };
+
+    private static string DifferentialUnitsExpr(Placed p)
+    {
+        var g = p.Gene;
+        if (g.Kind is GeneKind.Enum or GeneKind.Permutation) return "1";
+        if (g.Kind == GeneKind.EnumSpan)
+            return p.IsVariable ? p.LengthOf("target") : p.IsRuntime ? p.FullLengthOf("target") : g.Length.ToString(CultureInfo.InvariantCulture);
+        if (p.IsVariable)
+            return p.PerItem == 1 ? p.LengthOf("target") : $"({p.LengthOf("target")} * {p.PerItem})";
+        if (p.IsRuntime)
+            return p.PerItem == 1 ? p.FullLengthOf("target") : $"({p.FullLengthOf("target")} * {p.PerItem})";
+        return g.Count.ToString(CultureInfo.InvariantCulture);
+    }
+
+    private static void EmitDifferentialGene(CodeWriter w, Placed p, string forcedOffset, string forcedEq)
+    {
+        var g = p.Gene;
+        string t = p.Scalar;
+
+        if (g.Variable is { } v)
+        {
+            string tLen = p.LengthOf("target"), bLen = p.LengthOf("baseDonor"), aLen = p.LengthOf("diffA"), cLen = p.LengthOf("diffB"), uLen = p.LengthOf("trial");
+            w.Line($"if ({tLen} == {bLen} && {tLen} == {aLen} && {tLen} == {cLen})");
+            w.Open();
+            w.Line($"int __len = {tLen};");
+            w.Line($"{uLen} = __len;");
+            w.Line($"{p.CapacityOf("trial")}.Slice(__len).Clear();");
+            if (g.Kind == GeneKind.EnumSpan)
+                w.Line($"global::GA.EnumOperators.Binomial<{g.ElementType}>({p.ItemsOf("target", "__len")}, {p.ItemsOf("baseDonor", "__len")}, {p.ItemsOf("trial", "__len")}, crossoverRate, {forcedOffset}, ref rng);");
+            else
+                w.Line($"global::GA.{Family(g)}.DifferentialTrial<{t}>({p.ScalarsOf("target", "__len")}, {p.ScalarsOf("baseDonor", "__len")}, {p.ScalarsOf("diffA", "__len")}, {p.ScalarsOf("diffB", "__len")}, {p.ScalarsOf("trial", "__len")}, {Bounds(g)}, scaleFactor, crossoverRate, currentToBase, {forcedOffset}, ref rng);");
+            w.Close();
+            w.Line("else");
+            w.Open();
+            w.Line($"{uLen} = global::GA.VariableLengthOperators.CutAndSplice<{g.ElementType}>({p.ItemsOf("target")}, {p.ItemsOf("baseDonor")}, {p.CapacityOf("trial")}, {v.Min}, ref rng);");
+            w.Close();
+            return;
+        }
+
+        switch (g.Kind)
+        {
+            case GeneKind.Real:
+            case GeneKind.Integer:
+                if (g.Shape != GeneShape.Span && g.Count == 1 && !p.IsRuntime)
+                {
+                    w.Line($"trial.__Ref<{t}>({p.Offset}) = global::GA.{Family(g)}.DifferentialTrialSingle<{t}>(target.__Ref<{t}>({p.Offset}), baseDonor.__Ref<{t}>({p.Offset}), diffA.__Ref<{t}>({p.Offset}), diffB.__Ref<{t}>({p.Offset}), {Bounds(g)}, scaleFactor, crossoverRate, currentToBase, {forcedEq}, ref rng);");
+                }
+                else
+                {
+                    w.Line($"global::GA.{Family(g)}.DifferentialTrial<{t}>({p.ScalarsOf("target")}, {p.ScalarsOf("baseDonor")}, {p.ScalarsOf("diffA")}, {p.ScalarsOf("diffB")}, {p.ScalarsOf("trial")}, {Bounds(g)}, scaleFactor, crossoverRate, currentToBase, {forcedOffset}, ref rng);");
+                }
+                break;
+
+            case GeneKind.Binary:
+            case GeneKind.Bool:
+                w.Line($"global::GA.BitOperators.Binomial(target.__bits, baseDonor.__bits, trial.__bits, {p.Offset}, {g.Count}, crossoverRate, {forcedOffset}, ref rng);");
+                break;
+
+            case GeneKind.Enum:
+                w.Line($"global::GA.EnumOperators.BinomialBits(target.__bits, baseDonor.__bits, trial.__bits, {p.Offset}, {g.Count}, crossoverRate, {forcedEq}, ref rng);");
+                break;
+
+            case GeneKind.EnumSpan:
+                w.Line($"global::GA.EnumOperators.Binomial<{g.ElementType}>({p.ItemsOf("target")}, {p.ItemsOf("baseDonor")}, {p.ItemsOf("trial")}, crossoverRate, {forcedOffset}, ref rng);");
+                break;
+
+            case GeneKind.Permutation:
+            {
+                string method = g.Crossover.Kind switch
+                {
+                    OpKind.Pmx => "PartiallyMappedCrossover",
+                    OpKind.CycleX => "CycleCrossover",
+                    OpKind.PositionX => "PositionBasedCrossover",
+                    OpKind.AlternatingX => "AlternatingPositionCrossover",
+                    OpKind.EdgeX => "EdgeRecombinationCrossover",
+                    _ => "OrderCrossover",
+                };
+                w.Line($"if ({forcedEq} || rng.Chance(global::GA.Rng.ChanceThreshold(crossoverRate))) global::GA.PermutationOperators.{method}({p.ScalarsOf("target")}, {p.ScalarsOf("baseDonor")}, {p.ScalarsOf("trial")}, ref rng);");
+                w.Line($"else {p.ScalarsOf("target")}.CopyTo({p.ScalarsOf("trial")});");
+                break;
+            }
+        }
     }
 
     internal static bool CanMutateStructSpan(IEnumerable<GeneModel> fields) =>
