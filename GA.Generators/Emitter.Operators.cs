@@ -19,14 +19,15 @@ internal static partial class Emitter
     private static string RandomLength(VariableLength v, string capacity, string length, string? runtimeMax = null) =>
         $"{{ int length = {v.Min} + rng.NextInt({(runtimeMax is null ? (v.Max - v.Min + 1).ToString(CultureInfo.InvariantCulture) : (v.Min == 1 ? runtimeMax : v.Min == 0 ? $"{runtimeMax} + 1" : $"{runtimeMax} - {v.Min - 1}"))}); {capacity}.Slice(length).Clear(); {length} = length; }}";
 
-    private static void EmitRandomize(CodeWriter w, string name, List<Placed> placed, List<PlacedNested> nested, string? randomMethod = null)
+    private static void EmitRandomize(CodeWriter w, string name, List<Placed> placed, List<PlacedNested> nested, string? randomMethod = null, bool isItemView = false)
     {
         w.Block($$"""
 
             /// <summary>{{(randomMethod is null ? "Initialises every gene with uniform random values from its domain." : $"Constructs the genome with its [Random] method <c>{randomMethod}</c>.")}}</summary>
             {{Never}}
-            public static void Randomize({{name}} genome, ref global::GA.Rng rng)
             """);
+        if (isItemView) w.Line(AggressiveInlining);
+        w.Line($"public static void Randomize({name} genome, ref global::GA.Rng rng)");
         w.Open();
         if (randomMethod is not null)
         {
@@ -36,14 +37,29 @@ internal static partial class Emitter
             return;
         }
         GroupBitRuns(placed, static p => p.Gene.Kind is GeneKind.Binary or GeneKind.Bool, static (_, _) => true, out var randRuns, out var randCovered);
+        GroupByteRuns(
+            placed,
+            static p => p.Gene.RandomMethod is null && p.Gene.Kind is GeneKind.Real or GeneKind.Integer,
+            static (first, p) => first.Gene.Kind == p.Gene.Kind && first.Scalar == p.Scalar && Bounds(first.Gene) == Bounds(p.Gene),
+            out var scalarRandRuns,
+            out var scalarRandCovered);
         foreach (var p in placed)
         {
-            if (randCovered.Contains(p)) continue;
+            if (randCovered.Contains(p) || scalarRandCovered.Contains(p)) continue;
             if (randRuns.TryGetValue(p, out var run) && run.Count > 1)
             {
                 int offset = run[0].Offset, count = run.Sum(x => x.Gene.Count);
                 w.Line($"// {string.Join(", ", run.Select(x => x.Gene.Name))}: bits [{offset}, {offset + count}), uniform random bits.");
                 w.Line($"global::GA.BitOperators.Randomize(genome.__bits, {offset}, {count}, ref rng);");
+                continue;
+            }
+            if (scalarRandRuns.TryGetValue(p, out var srun) && srun.Count > 1)
+            {
+                int offset = srun[0].Offset, count = srun.Sum(x => x.Gene.Count);
+                string t = srun[0].Scalar;
+                long endByte = offset + (long)count * srun[0].Gene.Storage.Size();
+                w.Line($"// {string.Join(", ", srun.Select(x => x.Gene.Name))}: bytes [{offset}, {endByte}), uniform in {Domain(srun[0])}.");
+                w.Line($"global::GA.{Family(srun[0].Gene)}.RandomUniform<{t}>(genome.__Span<{t}>({offset}, {count}), {Bounds(srun[0].Gene)}, ref rng);");
                 continue;
             }
             if (p.Gene.Variable is { } v)
@@ -67,11 +83,14 @@ internal static partial class Emitter
             if (n.Nested.Struct is { RandomMethod: { } random } item)
             {
                 w.Line($"// {n.Nested.Name}: {NestedWhere(n)}, {n.Nested.Label()}: every item from {ShortCall(random)}.");
-                w.Line($"foreach (ref {item.Type} item in {ItemsOf(n, item)}) item = {random}(ref rng);");
+                w.Line($"{{ var __rng = rng; foreach (ref {item.Type} item in {ItemsOf(n, item)}) item = {random}(ref __rng); rng = __rng; }}");
                 continue;
             }
             w.Line($"// {n.Nested.Name}: {NestedWhere(n)}, {n.Nested.Label()}: its own Randomize.");
-            EmitNestedCall(w, n, i => $"{n.Nested.ChildType}.Randomize({n.View("genome", i)}, ref rng);");
+            if (n.Nested.IsSpan)
+                w.Line($"{{ var __rng = rng; {NestedCall(n, i => $"{n.Nested.ChildType}.Randomize({n.View("genome", i)}, ref __rng);")} rng = __rng; }}");
+            else
+                EmitNestedCall(w, n, i => $"{n.Nested.ChildType}.Randomize({n.View("genome", i)}, ref rng);");
         }
         w.Close();
     }
@@ -95,24 +114,62 @@ internal static partial class Emitter
         ? $"{{ var items = {items}; for (int i = {rateOrSkip}.Next(ref rng); i < items.Length; i += 1 + {rateOrSkip}.Next(ref rng)) items[i] = {method}(ref rng); }}"
         : $"foreach (ref {type} item in {items}) if (rng.NextDouble() < {rateOrSkip}) item = {method}(ref rng);";
 
-    private static void EmitCrossover(CodeWriter w, string name, List<Placed> placed, List<PlacedNested> nested)
+    private static void EmitCrossover(CodeWriter w, string name, List<Placed> placed, List<PlacedNested> nested, bool isItemView = false)
     {
         w.Block($$"""
 
             /// <summary>Writes a child of <paramref name="a"/> and <paramref name="b"/> into <paramref name="child"/>, gene by gene.</summary>
             {{Never}}
-            public static void Crossover({{name}} a, {{name}} b, {{name}} child, ref global::GA.Rng rng)
             """);
+        if (isItemView) w.Line(AggressiveInlining);
+        w.Line($"public static void Crossover({name} a, {name} b, {name} child, ref global::GA.Rng rng)");
         w.Open();
         GroupBitRuns(placed, static p => p.Gene.Kind is GeneKind.Binary or GeneKind.Bool && p.Gene.Crossover.Kind == OpKind.Uniform, static (_, _) => true, out var crossRuns, out var crossCovered);
+        GroupByteRuns(
+            placed,
+            static p => UniformElementSize(p) > 0,
+            static (first, p) => UniformElementSize(first) == UniformElementSize(p),
+            out var uniformRuns,
+            out var uniformCovered);
+        GroupByteRuns(
+            placed,
+            static p => p.Gene.Kind == GeneKind.Real && p.Gene.Crossover.Kind is OpKind.Blend or OpKind.Sbx,
+            static (first, p) => first.Gene.Crossover.Kind == p.Gene.Crossover.Kind
+                && first.Scalar == p.Scalar
+                && Bounds(first.Gene) == Bounds(p.Gene)
+                && Literal(first.Gene.Crossover.Parameter, first.Scalar) == Literal(p.Gene.Crossover.Parameter, p.Scalar),
+            out var realCrossRuns,
+            out var realCrossCovered);
         foreach (var p in placed)
         {
-            if (crossCovered.Contains(p)) continue;
+            if (crossCovered.Contains(p) || uniformCovered.Contains(p) || realCrossCovered.Contains(p)) continue;
             if (crossRuns.TryGetValue(p, out var run) && run.Count > 1)
             {
                 int offset = run[0].Offset, count = run.Sum(x => x.Gene.Count);
                 w.Line($"// {string.Join(", ", run.Select(x => x.Gene.Name))}: bits [{offset}, {offset + count}), uniform.");
                 w.Line($"global::GA.BitOperators.Uniform(a.__bits, b.__bits, child.__bits, {offset}, {count}, ref rng);");
+                continue;
+            }
+            if (uniformRuns.TryGetValue(p, out var urun) && urun.Count > 1)
+            {
+                int offset = urun[0].Offset;
+                int elemSize = UniformElementSize(urun[0]);
+                int count = urun.Sum(UniformElementCount);
+                long endByte = offset + (long)count * elemSize;
+                bool sameScalar = urun.All(x => x.Gene.ElementIsScalar && x.Gene.Kind != GeneKind.EnumSpan && x.Scalar == urun[0].Scalar);
+                string t = sameScalar ? urun[0].Scalar : elemSize switch { 1 => "byte", 2 => "ushort", 4 => "uint", _ => "ulong" };
+                w.Line($"// {string.Join(", ", urun.Select(x => x.Gene.Name))}: bytes [{offset}, {endByte}), uniform.");
+                w.Line($"global::GA.CrossoverOperators.Uniform<{t}>(a.__Span<{t}>({offset}, {count}), b.__Span<{t}>({offset}, {count}), child.__Span<{t}>({offset}, {count}), ref rng);");
+                continue;
+            }
+            if (realCrossRuns.TryGetValue(p, out var rrun) && rrun.Count > 1)
+            {
+                int offset = rrun[0].Offset, count = rrun.Sum(x => x.Gene.Count);
+                string t = rrun[0].Scalar;
+                long endByte = offset + (long)count * rrun[0].Gene.Storage.Size();
+                string opName = rrun[0].Gene.Crossover.Kind == OpKind.Sbx ? "Sbx" : "Blend";
+                w.Line($"// {string.Join(", ", rrun.Select(x => x.Gene.Name))}: bytes [{offset}, {endByte}), {CrossoverText(rrun[0], brief: true)}.");
+                w.Line($"global::GA.RealOperators.{opName}<{t}>(a.__Span<{t}>({offset}, {count}), b.__Span<{t}>({offset}, {count}), child.__Span<{t}>({offset}, {count}), {Bounds(rrun[0].Gene)}, {Literal(rrun[0].Gene.Crossover.Parameter, t)}, ref rng);");
                 continue;
             }
             w.Line($"// {p.Gene.Name}: {p.Where}, {CrossoverText(p, brief: true)}.");
@@ -127,7 +184,10 @@ internal static partial class Emitter
                 continue;
             }
             w.Line($"// {n.Nested.Name}: {NestedWhere(n)}, {n.Nested.Label()}: its own Crossover.");
-            EmitNestedCall(w, n, i => $"{n.Nested.ChildType}.Crossover({n.View("a", i)}, {n.View("b", i)}, {n.View("child", i)}, ref rng);");
+            if (n.Nested.IsSpan)
+                w.Line($"{{ var __rng = rng; {NestedCall(n, i => $"{n.Nested.ChildType}.Crossover({n.View("a", i)}, {n.View("b", i)}, {n.View("child", i)}, ref __rng);")} rng = __rng; }}");
+            else
+                EmitNestedCall(w, n, i => $"{n.Nested.ChildType}.Crossover({n.View("a", i)}, {n.View("b", i)}, {n.View("child", i)}, ref rng);");
         }
         w.Close();
     }
@@ -155,11 +215,11 @@ internal static partial class Emitter
             """);
         EmitReferenceHelpers(w);
         foreach (var f in fields.Where(f => f.Gene.Kind == GeneKind.EnumSpan)) EmitMembers(w, f);
-        EmitRandomize(w, name, fields, none);
+        EmitRandomize(w, name, fields, none, isItemView: true);
         EmitMutate(w, name, fields, none);
         if (UsesMutateSpan(n.Nested))
             EmitMutateSpan(w, fields, n.Nested.ChildRecordSize, hidden: false);
-        EmitCrossover(w, name, fields, none);
+        EmitCrossover(w, name, fields, none, isItemView: true);
         EmitDifferentialRecombine(w, name, fields, none, isItemView: true);
         EmitOperatorTrampolines(w, fields);
         w.Close();
@@ -883,6 +943,60 @@ internal static partial class Emitter
         public int GetHashCode(Placed obj) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
     }
 
+    private static void GroupByteRuns(
+        List<Placed> placed,
+        Func<Placed, bool> eligible,
+        Func<Placed, Placed, bool> canJoin,
+        out Dictionary<Placed, List<Placed>> runs,
+        out HashSet<Placed> covered)
+    {
+        runs = new Dictionary<Placed, List<Placed>>(PlacedByReference.Instance);
+        covered = new HashSet<Placed>(PlacedByReference.Instance);
+        List<Placed>? current = null;
+        long runEnd = -1;
+        foreach (var p in placed.Where(p => !p.InBits && !p.IsVariable && !p.IsRuntime).OrderBy(p => p.Offset))
+        {
+            long byteLen = (long)p.Gene.Count * p.Gene.Storage.Size();
+            if (eligible(p))
+            {
+                if (current is not null && p.Offset == runEnd && canJoin(current[0], p))
+                {
+                    current.Add(p);
+                    covered.Add(p);
+                    runEnd += byteLen;
+                }
+                else
+                {
+                    current = [p];
+                    runs[p] = current;
+                    runEnd = p.Offset + byteLen;
+                }
+            }
+            else
+            {
+                current = null;
+                runEnd = -1;
+            }
+        }
+    }
+
+    private static int UniformElementSize(Placed p)
+    {
+        var g = p.Gene;
+        if (p.InBits || p.IsVariable || p.IsRuntime || g.Crossover.Kind != OpKind.Uniform) return 0;
+        if (g.Kind == GeneKind.EnumSpan) return g.Storage.Size();
+        if (g.Kind is not (GeneKind.Real or GeneKind.Integer)) return 0;
+        int size = g.ElementIsScalar || g.Crossover.PerScalar ? g.Storage.Size() : g.PerItem * g.Storage.Size();
+        return size is 1 or 2 or 4 or 8 ? size : 0;
+    }
+
+    private static int UniformElementCount(Placed p)
+    {
+        var g = p.Gene;
+        if (g.Kind == GeneKind.EnumSpan) return g.Length;
+        return g.ElementIsScalar || g.Crossover.PerScalar ? g.Count : g.Length;
+    }
+
     private static void GroupBitRuns(
         List<Placed> placed,
         Func<Placed, bool> eligible,
@@ -1097,8 +1211,9 @@ internal static partial class Emitter
         };
     }
 
-    private static string SequenceCall(Placed p, OpModel op, string rate) =>
-        $"global::GA.SequenceOperators.{op.Kind}<{p.Gene.ElementType}>({p.ItemsOf("genome")}, {rate}, ref rng);";
+    private static string SequenceCall(Placed p, OpModel op, string? rate) => rate is null
+        ? $"global::GA.SequenceOperators.{op.Kind}<{p.Gene.ElementType}>({p.ItemsOf("genome")}, ref rng);"
+        : $"global::GA.SequenceOperators.{op.Kind}<{p.Gene.ElementType}>({p.ItemsOf("genome")}, {rate}, ref rng);";
 
     /// <summary>Decides once whether the gene is mutated, then picks one of its mutations by weight and always applies it.</summary>
     private static string MixedSequenceCall(Placed p, string rate)
@@ -1110,9 +1225,9 @@ internal static partial class Emitter
         for (int i = 0; i < mix.Length - 1; i++)
         {
             upTo += shares[i];
-            branches.Add($"if (pick < {ChanceLiteral(upTo)}) {SequenceCall(p, mix[i], "1f")}");
+            branches.Add($"if (pick < {ChanceLiteral(upTo)}) {SequenceCall(p, mix[i], null)}");
         }
-        branches.Add(SequenceCall(p, mix[mix.Length - 1], "1f"));
+        branches.Add(SequenceCall(p, mix[mix.Length - 1], null));
         return $"if (rng.NextDouble() < {rate}) {{ ulong pick = rng.NextUInt64() >> 11; {string.Join(" else ", branches)} }}";
     }
 

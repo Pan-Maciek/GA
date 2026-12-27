@@ -1,3 +1,5 @@
+using System.Runtime.Intrinsics.X86;
+
 namespace GA;
 
 /// <summary>
@@ -11,6 +13,9 @@ namespace GA;
 /// </remarks>
 public static class BitOperators
 {
+    // Below this many whole words, seeding the 4-lane generator costs more than it saves.
+    private const int MinSimdWords = 16;
+
     public static void Randomize(Span<ulong> bits, int offset, int count, ref Rng rng)
     {
         if (count <= 0) return;
@@ -33,13 +38,29 @@ public static class BitOperators
         Rng r = rng;
         int end = offset + count;
         int first = offset >> 6, last = (end - 1) >> 6;
-        ulong firstMask = ~0UL << (offset & 63);
-        bits[first] = (bits[first] & ~firstMask) | (r.NextUInt64() & firstMask);
-        for (int w = first + 1; w < last; w++)
+        int w = first;
+        int loBit = offset & 63;
+        if (loBit != 0)
+        {
+            ulong firstMask = ~0UL << loBit;
+            bits[w] = (bits[w] & ~firstMask) | (r.NextUInt64() & firstMask);
+            w++;
+        }
+        int fullEnd = (end & 63) == 0 ? last + 1 : last;
+        if (Avx2.IsSupported && fullEnd - w >= MinSimdWords && bits.Length >= fullEnd)
+        {
+            ref ulong rDst = ref MemoryMarshal.GetReference(bits);
+            var simd = new Rng4x64(ref r);
+            for (; w <= fullEnd - 4; w += 4)
+                simd.NextUInt64PlusPlus().StoreUnsafe(ref rDst, (nuint)w);
+        }
+        for (; w < fullEnd; w++)
             bits[w] = r.NextUInt64();
-        int rem = end & 63;
-        ulong lastMask = rem == 0 ? ~0UL : (1UL << rem) - 1;
-        bits[last] = (bits[last] & ~lastMask) | (r.NextUInt64() & lastMask);
+        if (fullEnd == last)
+        {
+            ulong lastMask = (1UL << (end & 63)) - 1;
+            bits[last] = (bits[last] & ~lastMask) | (r.NextUInt64() & lastMask);
+        }
         rng = r;
     }
 
@@ -72,11 +93,71 @@ public static class BitOperators
             Flip(bits, offset, count, skip.Rate, ref rng);
             return;
         }
+        if (skip.Rate == 0.5f && count >= 16)
+        {
+            FlipHalf(bits, offset, count, ref rng);
+            return;
+        }
+        if (Avx2.IsSupported && skip.Rate >= 0.15f && count >= 32)
+        {
+            FlipHighRate(bits, offset, count, skip.Rate, ref rng);
+            return;
+        }
         Rng r = rng;
         for (int i = skip.Next(ref r); i < count; i += 1 + skip.Next(ref r))
         {
             int p = offset + i;
             bits[p >> 6] ^= 1UL << (p & 63);
+        }
+        rng = r;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void FlipHalf(Span<ulong> bits, int offset, int count, ref Rng rng)
+    {
+        Rng r = rng;
+        int end = offset + count;
+        int first = offset >> 6, last = (end - 1) >> 6;
+        if (first == last)
+        {
+            bits[first] ^= r.NextUInt64() & RangeMask(first, offset, end);
+            rng = r;
+            return;
+        }
+        int w = first;
+        int loBit = offset & 63;
+        if (loBit != 0)
+        {
+            bits[w] ^= r.NextUInt64() & (~0UL << loBit);
+            w++;
+        }
+        int fullEnd = (end & 63) == 0 ? last + 1 : last;
+        if (Avx2.IsSupported && fullEnd - w >= MinSimdWords && bits.Length >= fullEnd)
+        {
+            ref ulong rDst = ref MemoryMarshal.GetReference(bits);
+            var simd = new Rng4x64(ref r);
+            for (; w <= fullEnd - 4; w += 4)
+                (Vector256.LoadUnsafe(ref rDst, (nuint)w) ^ simd.NextUInt64PlusPlus()).StoreUnsafe(ref rDst, (nuint)w);
+        }
+        for (; w < fullEnd; w++)
+            bits[w] ^= r.NextUInt64();
+        if (fullEnd == last)
+            bits[last] ^= r.NextUInt64() & ((1UL << (end & 63)) - 1);
+        rng = r;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void FlipHighRate(Span<ulong> bits, int offset, int count, float rate, ref Rng rng)
+    {
+        Rng r = rng;
+        var simd = new Rng8x32(ref r);
+        var vCr31 = Vector256.Create((int)Math.Ceiling((double)rate * (1L << 31)));
+        int end = offset + count;
+        int first = offset >> 6, last = (end - 1) >> 6;
+        for (int w = first; w <= last; w++)
+        {
+            ulong m = RangeMask(w, offset, end);
+            bits[w] ^= NextMask64(ref simd, vCr31) & m;
         }
         rng = r;
     }
@@ -121,20 +202,39 @@ public static class BitOperators
         Rng r = rng;
         int end = offset + count;
         int first = offset >> 6, last = (end - 1) >> 6;
+        int w = first;
+        int loBit = offset & 63;
+        if (loBit != 0)
         {
-            ulong m = ~0UL << (offset & 63);
+            ulong m = ~0UL << loBit;
             ulong pick = r.NextUInt64();
-            ulong mixed = (a[first] & pick) | (b[first] & ~pick);
-            child[first] = (child[first] & ~m) | (mixed & m);
+            ulong mixed = (a[w] & pick) | (b[w] & ~pick);
+            child[w] = (child[w] & ~m) | (mixed & m);
+            w++;
         }
-        for (int w = first + 1; w < last; w++)
+        int fullEnd = (end & 63) == 0 ? last + 1 : last;
+        if (Avx2.IsSupported && fullEnd - w >= MinSimdWords && a.Length >= fullEnd && b.Length >= fullEnd && child.Length >= fullEnd)
+        {
+            ref ulong ra = ref MemoryMarshal.GetReference(a);
+            ref ulong rb = ref MemoryMarshal.GetReference(b);
+            ref ulong rc = ref MemoryMarshal.GetReference(child);
+            var simd = new Rng4x64(ref r);
+            for (; w <= fullEnd - 4; w += 4)
+            {
+                var pick = simd.NextUInt64PlusPlus();
+                var va = Vector256.LoadUnsafe(ref ra, (nuint)w);
+                var vb = Vector256.LoadUnsafe(ref rb, (nuint)w);
+                Vector256.ConditionalSelect(pick, va, vb).StoreUnsafe(ref rc, (nuint)w);
+            }
+        }
+        for (; w < fullEnd; w++)
         {
             ulong pick = r.NextUInt64();
             child[w] = (a[w] & pick) | (b[w] & ~pick);
         }
+        if (fullEnd == last)
         {
-            int rem = end & 63;
-            ulong m = rem == 0 ? ~0UL : (1UL << rem) - 1;
+            ulong m = (1UL << (end & 63)) - 1;
             ulong pick = r.NextUInt64();
             ulong mixed = (a[last] & pick) | (b[last] & ~pick);
             child[last] = (child[last] & ~m) | (mixed & m);
@@ -262,25 +362,104 @@ public static class BitOperators
         int offset, int count, float crossoverRate, int forcedIndex, ref Rng rng)
     {
         if (count <= 0) return;
-        Rng r = rng;
-        ulong crThreshold = Rng.ChanceThreshold(crossoverRate);
         int end = offset + count;
         int first = offset >> 6, last = (end - 1) >> 6;
+        int forcedPos = (uint)forcedIndex < (uint)count ? offset + forcedIndex : -1;
+        int forcedWord = forcedPos >= 0 ? forcedPos >> 6 : -1;
+        ulong forcedBit = forcedPos >= 0 ? 1UL << (forcedPos & 63) : 0UL;
+
+        if (crossoverRate >= 1f)
+        {
+            for (int w = first; w <= last; w++)
+            {
+                ulong m = RangeMask(w, offset, end);
+                trial[w] = m == ~0UL ? donor[w] : (trial[w] & ~m) | (donor[w] & m);
+            }
+            return;
+        }
+        if (!(crossoverRate > 0f))
+        {
+            for (int w = first; w <= last; w++)
+            {
+                ulong m = RangeMask(w, offset, end);
+                ulong pick = w == forcedWord ? forcedBit : 0UL;
+                ulong blended = (target[w] & ~pick) | (donor[w] & pick);
+                trial[w] = m == ~0UL ? blended : (trial[w] & ~m) | (blended & m);
+            }
+            return;
+        }
+        if (crossoverRate == 0.5f)
+        {
+            Rng r50 = rng;
+            for (int w = first; w <= last; w++)
+            {
+                ulong m = RangeMask(w, offset, end);
+                ulong pick = r50.NextUInt64();
+                if (w == forcedWord) pick |= forcedBit;
+                ulong blended = (target[w] & ~pick) | (donor[w] & pick);
+                trial[w] = m == ~0UL ? blended : (trial[w] & ~m) | (blended & m);
+            }
+            rng = r50;
+            return;
+        }
+        if (Avx2.IsSupported && count >= 32)
+        {
+            BinomialWide(target, donor, trial, offset, count, crossoverRate, forcedWord, forcedBit, ref rng);
+            return;
+        }
+        Rng r = rng;
+        ulong crThreshold = Rng.ChanceThreshold(crossoverRate);
         for (int w = first; w <= last; w++)
         {
             ulong rangeMask = RangeMask(w, offset, end);
             int bitStart = Math.Max(offset, w << 6);
             int bitEnd = Math.Min(end, (w + 1) << 6);
-            ulong pick = 0;
+            ulong pick = w == forcedWord ? forcedBit : 0UL;
             for (int p = bitStart; p < bitEnd; p++)
             {
-                if (p - offset == forcedIndex || r.Chance(crThreshold))
+                if (r.Chance(crThreshold))
                     pick |= 1UL << (p & 63);
             }
             ulong blended = (target[w] & ~pick) | (donor[w] & pick);
             trial[w] = (trial[w] & ~rangeMask) | (blended & rangeMask);
         }
         rng = r;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void BinomialWide(
+        ReadOnlySpan<ulong> target, ReadOnlySpan<ulong> donor, Span<ulong> trial,
+        int offset, int count, float crossoverRate, int forcedWord, ulong forcedBit, ref Rng rng)
+    {
+        Rng r = rng;
+        var simd = new Rng8x32(ref r);
+        var vCr31 = Vector256.Create((int)Math.Ceiling((double)crossoverRate * (1L << 31)));
+        int end = offset + count;
+        int first = offset >> 6, last = (end - 1) >> 6;
+        for (int w = first; w <= last; w++)
+        {
+            ulong m = RangeMask(w, offset, end);
+            ulong pick = NextMask64(ref simd, vCr31);
+            if (w == forcedWord) pick |= forcedBit;
+            ulong blended = (target[w] & ~pick) | (donor[w] & pick);
+            trial[w] = m == ~0UL ? blended : (trial[w] & ~m) | (blended & m);
+        }
+        rng = r;
+    }
+
+    /// <summary>Builds 64 independent Bernoulli(cr) bits in 8 AVX2 steps using 31-bit integer comparisons.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong NextMask64(ref Rng8x32 simd, Vector256<int> vCr31)
+    {
+        uint lo = (uint)Avx2.MoveMask(Vector256.LessThan((simd.NextUInt32Plus() >>> 1).AsInt32(), vCr31).AsSingle())
+            | ((uint)Avx2.MoveMask(Vector256.LessThan((simd.NextUInt32Plus() >>> 1).AsInt32(), vCr31).AsSingle()) << 8)
+            | ((uint)Avx2.MoveMask(Vector256.LessThan((simd.NextUInt32Plus() >>> 1).AsInt32(), vCr31).AsSingle()) << 16)
+            | ((uint)Avx2.MoveMask(Vector256.LessThan((simd.NextUInt32Plus() >>> 1).AsInt32(), vCr31).AsSingle()) << 24);
+        uint hi = (uint)Avx2.MoveMask(Vector256.LessThan((simd.NextUInt32Plus() >>> 1).AsInt32(), vCr31).AsSingle())
+            | ((uint)Avx2.MoveMask(Vector256.LessThan((simd.NextUInt32Plus() >>> 1).AsInt32(), vCr31).AsSingle()) << 8)
+            | ((uint)Avx2.MoveMask(Vector256.LessThan((simd.NextUInt32Plus() >>> 1).AsInt32(), vCr31).AsSingle()) << 16)
+            | ((uint)Avx2.MoveMask(Vector256.LessThan((simd.NextUInt32Plus() >>> 1).AsInt32(), vCr31).AsSingle()) << 24);
+        return lo | ((ulong)hi << 32);
     }
 
     /// <summary>Mask of the bits of word <paramref name="w"/> that fall within [start, end).</summary>

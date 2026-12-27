@@ -15,6 +15,14 @@ public static class SequenceOperators
     public static void Inversion<T>(Span<T> items, float rate, ref Rng rng) where T : unmanaged
     {
         if (items.Length < 2 || rng.NextDouble() >= rate) return;
+        Inversion(items, ref rng);
+    }
+
+    /// <summary>Reverses the items between two distinct random positions unconditionally. For generated code.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public static void Inversion<T>(Span<T> items, ref Rng rng) where T : unmanaged
+    {
+        if (items.Length < 2) return;
         (int i, int j) = DistinctPair(items.Length, ref rng);
         items.Slice(i, j - i + 1).Reverse();
     }
@@ -23,6 +31,14 @@ public static class SequenceOperators
     public static void Swap<T>(Span<T> items, float rate, ref Rng rng) where T : unmanaged
     {
         if (items.Length < 2 || rng.NextDouble() >= rate) return;
+        Swap(items, ref rng);
+    }
+
+    /// <summary>Exchanges the items at two distinct random positions unconditionally. For generated code.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public static void Swap<T>(Span<T> items, ref Rng rng) where T : unmanaged
+    {
+        if (items.Length < 2) return;
         (int i, int j) = DistinctPair(items.Length, ref rng);
         (items[i], items[j]) = (items[j], items[i]);
     }
@@ -34,6 +50,14 @@ public static class SequenceOperators
     public static void Insertion<T>(Span<T> items, float rate, ref Rng rng) where T : unmanaged
     {
         if (items.Length < 2 || rng.NextDouble() >= rate) return;
+        Insertion(items, ref rng);
+    }
+
+    /// <summary>Removes one random item and inserts it at a different position unconditionally. For generated code.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public static void Insertion<T>(Span<T> items, ref Rng rng) where T : unmanaged
+    {
+        if (items.Length < 2) return;
         int from = rng.NextInt(items.Length);
         int to = rng.NextInt(items.Length - 1);
         if (to >= from) to++; // a different position
@@ -47,6 +71,14 @@ public static class SequenceOperators
     public static void Scramble<T>(Span<T> items, float rate, ref Rng rng) where T : unmanaged
     {
         if (items.Length < 2 || rng.NextDouble() >= rate) return;
+        Scramble(items, ref rng);
+    }
+
+    /// <summary>Shuffles the items between two distinct random positions unconditionally. For generated code.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public static void Scramble<T>(Span<T> items, ref Rng rng) where T : unmanaged
+    {
+        if (items.Length < 2) return;
         Rng r = rng;
         (int i, int j) = DistinctPair(items.Length, ref r);
         var segment = items.Slice(i, j - i + 1);
@@ -65,6 +97,14 @@ public static class SequenceOperators
     public static void Displacement<T>(Span<T> items, float rate, ref Rng rng) where T : unmanaged
     {
         if (items.Length < 2 || rng.NextDouble() >= rate) return;
+        Displacement(items, ref rng);
+    }
+
+    /// <summary>Moves a random section to another place unconditionally. For generated code.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public static void Displacement<T>(Span<T> items, ref Rng rng) where T : unmanaged
+    {
+        if (items.Length < 2) return;
         (int low, int high) = DistinctPair(items.Length + 1, ref rng); // cuts lie in [0, n]
         int cut = rng.NextInt(items.Length - 1);
         if (cut >= low) cut++;
@@ -84,6 +124,14 @@ public static class SequenceOperators
     public static void OrOpt<T>(Span<T> items, float rate, ref Rng rng) where T : unmanaged
     {
         if (items.Length < 2 || rng.NextDouble() >= rate) return;
+        OrOpt(items, ref rng);
+    }
+
+    /// <summary>Moves a random 1..3-item section to another place unconditionally. For generated code.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public static void OrOpt<T>(Span<T> items, ref Rng rng) where T : unmanaged
+    {
+        if (items.Length < 2) return;
         int length = 1 + rng.NextInt(Math.Min(3, items.Length - 1));
         int places = items.Length - length + 1;
         int from = rng.NextInt(places), to = rng.NextInt(places - 1);

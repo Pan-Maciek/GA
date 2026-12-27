@@ -17,6 +17,18 @@ public static class IntegerOperators
         if (Unsafe.SizeOf<T>() <= 8)
         {
             ulong lo64 = ToKey64(min), width64 = Width64(lo64, ToKey64(max));
+            // The 8-lane path for int and uint multiplies 32 random bits by the range without rejection, so it is only
+            // used where the bias stays below 2^-8 (or the domain is the whole type, which needs no multiply).
+            if (Avx2.IsSupported && genes.Length * Unsafe.SizeOf<T>() >= 32
+                && (((typeof(T) == typeof(int) || typeof(T) == typeof(uint)) && (width64 < 1UL << 24 || width64 == uint.MaxValue))
+                    || typeof(T) == typeof(short) || typeof(T) == typeof(ushort)
+                    || typeof(T) == typeof(byte) || typeof(T) == typeof(sbyte)
+                    || ((typeof(T) == typeof(long) || typeof(T) == typeof(ulong)) && width64 == ulong.MaxValue)))
+            {
+                RandomUniformWide(genes, min, lo64, width64, ref r);
+                rng = r;
+                return;
+            }
             for (int i = 0; i < genes.Length; i++)
                 genes[i] = FromKey64<T>(lo64 + NextUInt64Range(ref r, width64));
             rng = r;
@@ -26,6 +38,83 @@ public static class IntegerOperators
         for (int i = 0; i < genes.Length; i++)
             genes[i] = FromKey<T>(lo + NextUInt128(ref r, width));
         rng = r;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void RandomUniformWide<T>(Span<T> genes, T min, ulong lo64, ulong width64, ref Rng r)
+        where T : unmanaged, IBinaryInteger<T>
+    {
+        int i = 0, len = genes.Length;
+        ulong fullMask = Unsafe.SizeOf<T>() == 8 ? ulong.MaxValue : (1UL << (Unsafe.SizeOf<T>() * 8)) - 1;
+        if (width64 == fullMask)
+        {
+            Span<byte> bytes = MemoryMarshal.AsBytes(genes);
+            ref byte rBytes = ref MemoryMarshal.GetReference(bytes);
+            int byteLen = bytes.Length;
+            int b = 0;
+            var simd = new Rng4x64(ref r);
+            for (; b <= byteLen - 32; b += 32)
+                simd.NextUInt64PlusPlus().AsByte().StoreUnsafe(ref rBytes, (nuint)b);
+            i = b / Unsafe.SizeOf<T>();
+        }
+        else if (typeof(T) == typeof(int) || typeof(T) == typeof(uint))
+        {
+            ref uint rDst = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, uint>(genes));
+            uint minBits = typeof(T) == typeof(int) ? (uint)Unsafe.As<T, int>(ref min) : Unsafe.As<T, uint>(ref min);
+            var vRange = Vector256.Create(width64 + 1).AsUInt32(); // range in even 32-bit lanes
+            var vMin = Vector256.Create(minBits);
+            var simd = new Rng8x32(ref r);
+            for (; i <= len - 8; i += 8)
+            {
+                var raw = simd.NextUInt32PlusPlus();
+                var even = (Avx2.Multiply(raw, vRange) >>> 32).AsUInt32();
+                var odd = Avx2.Multiply((raw.AsUInt64() >>> 32).AsUInt32(), vRange).AsUInt32();
+                var off = Avx2.Blend(even, odd, 0b1010_1010);
+                (vMin + off).StoreUnsafe(ref rDst, (nuint)i);
+            }
+        }
+        else if (typeof(T) == typeof(short) || typeof(T) == typeof(ushort))
+        {
+            ref ushort rDst = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, ushort>(genes));
+            ushort minBits = typeof(T) == typeof(short) ? (ushort)Unsafe.As<T, short>(ref min) : Unsafe.As<T, ushort>(ref min);
+            var vMin = Vector256.Create(minBits);
+            var vRange = Vector256.Create(width64 + 1).AsUInt32();
+            var simd = new Rng8x32(ref r);
+            for (; i <= len - 16; i += 16)
+            {
+                var raw0 = simd.NextUInt32PlusPlus();
+                var even0 = (Avx2.Multiply(raw0, vRange) >>> 32).AsUInt32();
+                var odd0 = Avx2.Multiply((raw0.AsUInt64() >>> 32).AsUInt32(), vRange).AsUInt32();
+                var off0 = Avx2.Blend(even0, odd0, 0b1010_1010).AsInt32();
+
+                var raw1 = simd.NextUInt32PlusPlus();
+                var even1 = (Avx2.Multiply(raw1, vRange) >>> 32).AsUInt32();
+                var odd1 = Avx2.Multiply((raw1.AsUInt64() >>> 32).AsUInt32(), vRange).AsUInt32();
+                var off1 = Avx2.Blend(even1, odd1, 0b1010_1010).AsInt32();
+
+                // Offsets are in [0, 65534], so PackUnsignedSaturate narrows without saturation; lane interleaving is IID-invariant.
+                var packed = Avx2.PackUnsignedSaturate(off0, off1);
+                (vMin + packed).StoreUnsafe(ref rDst, (nuint)i);
+            }
+        }
+        else if (typeof(T) == typeof(byte) || typeof(T) == typeof(sbyte))
+        {
+            ref byte rDst = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, byte>(genes));
+            byte minBits = typeof(T) == typeof(sbyte) ? (byte)Unsafe.As<T, sbyte>(ref min) : Unsafe.As<T, byte>(ref min);
+            var vRange = Vector256.Create((ushort)(width64 + 1));
+            var vMin = Vector256.Create(minBits);
+            var simd = new Rng8x32(ref r);
+            for (; i <= len - 32; i += 32)
+            {
+                var off0 = Avx2.MultiplyHigh(simd.NextUInt32PlusPlus().AsUInt16(), vRange).AsInt16();
+                var off1 = Avx2.MultiplyHigh(simd.NextUInt32PlusPlus().AsUInt16(), vRange).AsInt16();
+                // Offsets are in [0, 254], so PackUnsignedSaturate extracts the exact low byte.
+                var packed = Avx2.PackUnsignedSaturate(off0, off1);
+                (vMin + packed).StoreUnsafe(ref rDst, (nuint)i);
+            }
+        }
+        for (; i < len; i++)
+            genes[i] = FromKey64<T>(lo64 + NextUInt64Range(ref r, width64));
     }
 
     public static void RandomReset<T>(Span<T> genes, T min, T max, float rate, ref Rng rng)
@@ -169,12 +258,19 @@ public static class IntegerOperators
     private static void CreepOne64<T>(ref T gene, ulong lo, ulong hi, int step, ref Rng rng)
         where T : unmanaged, IBinaryInteger<T>
     {
-        ulong delta = (ulong)rng.NextInt64(1, step);
+        ulong s = (ulong)(uint)step;
+        ulong d = Math.BigMul(rng.NextUInt64(), s * 2, out _);
         ulong key = Math.Clamp(ToKey64(gene), lo, hi);
-        if ((rng.NextUInt64() & 1) != 0)
+        if (d < s)
+        {
+            ulong delta = d + 1;
             key = key - lo < delta ? lo : key - delta;
+        }
         else
+        {
+            ulong delta = d - s + 1;
             key = hi - key < delta ? hi : key + delta;
+        }
         gene = FromKey64<T>(key);
     }
 
@@ -182,12 +278,19 @@ public static class IntegerOperators
     private static void CreepOne<T>(ref T gene, UInt128 lo, UInt128 hi, int step, ref Rng rng)
         where T : unmanaged, IBinaryInteger<T>
     {
-        UInt128 delta = (ulong)rng.NextInt64(1, step);
+        ulong s = (ulong)(uint)step;
+        ulong d = Math.BigMul(rng.NextUInt64(), s * 2, out _);
         UInt128 key = UInt128.Clamp(ToKey(gene), lo, hi);
-        if ((rng.NextUInt64() & 1) != 0)
+        if (d < s)
+        {
+            UInt128 delta = d + 1;
             key = key - lo < delta ? lo : key - delta;
+        }
         else
+        {
+            UInt128 delta = d - s + 1;
             key = hi - key < delta ? hi : key + delta;
+        }
         gene = FromKey<T>(key);
     }
 
@@ -205,24 +308,114 @@ public static class IntegerOperators
             ulong u32 = u >> 32;
             int i = 0;
             int len = child.Length;
-            if (typeof(T) == typeof(int) && Avx2.IsSupported && len >= 8 && a.Length >= len && b.Length >= len)
+            if (Avx2.IsSupported && len >= 8 && a.Length >= len && b.Length >= len)
             {
-                ref int ra = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, int>(a));
-                ref int rb = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, int>(b));
-                ref int rc = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, int>(child));
                 var vu = Vector256.Create(u32).AsUInt32(); // u in the even dwords, which vpmuludq multiplies
                 var half = Vector256.Create(1UL << 31);
-                for (; i <= len - 8; i += 8)
+                if (typeof(T) == typeof(int))
                 {
-                    var va = Vector256.LoadUnsafe(ref ra, (nuint)i);
-                    var vb = Vector256.LoadUnsafe(ref rb, (nuint)i);
-                    var dist = (Avx2.Max(va, vb) - Avx2.Min(va, vb)).AsUInt32(); // |a − b|, exact as unsigned
-                    // The high dword of dist·u + 2^31, for even elements and (shifted down) odd ones.
-                    var even = (Avx2.Multiply(dist, vu) + half) >>> 32;
-                    var odd = Avx2.Multiply((dist.AsUInt64() >>> 32).AsUInt32(), vu) + half;
-                    var off = Avx2.Blend(even.AsInt32(), odd.AsInt32(), 0b1010_1010);
-                    var neg = Avx2.CompareGreaterThan(vb, va); // all ones where a < b
-                    (vb + ((off ^ neg) - neg)).StoreUnsafe(ref rc, (nuint)i);
+                    ref int ra = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, int>(a));
+                    ref int rb = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, int>(b));
+                    ref int rc = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, int>(child));
+                    for (; i <= len - 8; i += 8)
+                    {
+                        var va = Vector256.LoadUnsafe(ref ra, (nuint)i);
+                        var vb = Vector256.LoadUnsafe(ref rb, (nuint)i);
+                        ArithStepInt32(va, vb, vu, half).StoreUnsafe(ref rc, (nuint)i);
+                    }
+                }
+                else if (typeof(T) == typeof(uint))
+                {
+                    ref uint ra = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, uint>(a));
+                    ref uint rb = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, uint>(b));
+                    ref uint rc = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, uint>(child));
+                    for (; i <= len - 8; i += 8)
+                    {
+                        var va = Vector256.LoadUnsafe(ref ra, (nuint)i);
+                        var vb = Vector256.LoadUnsafe(ref rb, (nuint)i);
+                        var vmax = Avx2.Max(va, vb);
+                        var dist = vmax - Avx2.Min(va, vb);
+                        var even = (Avx2.Multiply(dist, vu) + half) >>> 32;
+                        var odd = Avx2.Multiply((dist.AsUInt64() >>> 32).AsUInt32(), vu) + half;
+                        var off = Avx2.Blend(even.AsUInt32(), odd.AsUInt32(), 0b1010_1010);
+                        Vector256.ConditionalSelect(Vector256.Equals(vmax, va), vb + off, vb - off).StoreUnsafe(ref rc, (nuint)i);
+                    }
+                }
+                else if (typeof(T) == typeof(short))
+                {
+                    ref short ra = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, short>(a));
+                    ref short rb = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, short>(b));
+                    ref short rc = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, short>(child));
+                    for (; i <= len - 8; i += 8)
+                    {
+                        var va = Avx2.ConvertToVector256Int32(Vector128.LoadUnsafe(ref ra, (nuint)i));
+                        var vb = Avx2.ConvertToVector256Int32(Vector128.LoadUnsafe(ref rb, (nuint)i));
+                        var res = ArithStepInt32(va, vb, vu, half);
+                        Sse2.PackSignedSaturate(res.GetLower(), res.GetUpper()).StoreUnsafe(ref rc, (nuint)i);
+                    }
+                }
+                else if (typeof(T) == typeof(ushort))
+                {
+                    ref ushort ra = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, ushort>(a));
+                    ref ushort rb = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, ushort>(b));
+                    ref ushort rc = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, ushort>(child));
+                    for (; i <= len - 8; i += 8)
+                    {
+                        var va = Avx2.ConvertToVector256Int32(Vector128.LoadUnsafe(ref ra, (nuint)i));
+                        var vb = Avx2.ConvertToVector256Int32(Vector128.LoadUnsafe(ref rb, (nuint)i));
+                        var res = ArithStepInt32(va, vb, vu, half);
+                        Sse41.PackUnsignedSaturate(res.GetLower(), res.GetUpper()).StoreUnsafe(ref rc, (nuint)i);
+                    }
+                }
+                else if (typeof(T) == typeof(sbyte))
+                {
+                    ref sbyte ra = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, sbyte>(a));
+                    ref sbyte rb = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, sbyte>(b));
+                    ref sbyte rc = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, sbyte>(child));
+                    for (; i <= len - 16; i += 16)
+                    {
+                        var a16 = Vector128.LoadUnsafe(ref ra, (nuint)i);
+                        var b16 = Vector128.LoadUnsafe(ref rb, (nuint)i);
+                        var r0 = ArithStepInt32(Avx2.ConvertToVector256Int32(a16), Avx2.ConvertToVector256Int32(b16), vu, half);
+                        var r1 = ArithStepInt32(Avx2.ConvertToVector256Int32(Sse2.ShiftRightLogical128BitLane(a16, 8)), Avx2.ConvertToVector256Int32(Sse2.ShiftRightLogical128BitLane(b16, 8)), vu, half);
+                        var s0 = Sse2.PackSignedSaturate(r0.GetLower(), r0.GetUpper());
+                        var s1 = Sse2.PackSignedSaturate(r1.GetLower(), r1.GetUpper());
+                        Sse2.PackSignedSaturate(s0, s1).StoreUnsafe(ref rc, (nuint)i);
+                    }
+                    if (i <= len - 8)
+                    {
+                        var va = Avx2.ConvertToVector256Int32(Vector64.LoadUnsafe(ref ra, (nuint)i).ToVector128Unsafe());
+                        var vb = Avx2.ConvertToVector256Int32(Vector64.LoadUnsafe(ref rb, (nuint)i).ToVector128Unsafe());
+                        var res = ArithStepInt32(va, vb, vu, half);
+                        var s0 = Sse2.PackSignedSaturate(res.GetLower(), res.GetUpper());
+                        Sse2.PackSignedSaturate(s0, s0).GetLower().StoreUnsafe(ref rc, (nuint)i);
+                        i += 8;
+                    }
+                }
+                else if (typeof(T) == typeof(byte))
+                {
+                    ref byte ra = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, byte>(a));
+                    ref byte rb = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, byte>(b));
+                    ref byte rc = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, byte>(child));
+                    for (; i <= len - 16; i += 16)
+                    {
+                        var a16 = Vector128.LoadUnsafe(ref ra, (nuint)i);
+                        var b16 = Vector128.LoadUnsafe(ref rb, (nuint)i);
+                        var r0 = ArithStepInt32(Avx2.ConvertToVector256Int32(a16), Avx2.ConvertToVector256Int32(b16), vu, half);
+                        var r1 = ArithStepInt32(Avx2.ConvertToVector256Int32(Sse2.ShiftRightLogical128BitLane(a16, 8)), Avx2.ConvertToVector256Int32(Sse2.ShiftRightLogical128BitLane(b16, 8)), vu, half);
+                        var s0 = Sse2.PackSignedSaturate(r0.GetLower(), r0.GetUpper());
+                        var s1 = Sse2.PackSignedSaturate(r1.GetLower(), r1.GetUpper());
+                        Sse2.PackUnsignedSaturate(s0, s1).StoreUnsafe(ref rc, (nuint)i);
+                    }
+                    if (i <= len - 8)
+                    {
+                        var va = Avx2.ConvertToVector256Int32(Vector64.LoadUnsafe(ref ra, (nuint)i).ToVector128Unsafe());
+                        var vb = Avx2.ConvertToVector256Int32(Vector64.LoadUnsafe(ref rb, (nuint)i).ToVector128Unsafe());
+                        var res = ArithStepInt32(va, vb, vu, half);
+                        var s0 = Sse2.PackSignedSaturate(res.GetLower(), res.GetUpper());
+                        Sse2.PackUnsignedSaturate(s0, s0).GetLower().StoreUnsafe(ref rc, (nuint)i);
+                        i += 8;
+                    }
                 }
             }
             for (; i < child.Length; i++)
@@ -407,6 +600,17 @@ public static class IntegerOperators
         UInt128 offset = rounded <= 0.0 ? UInt128.Zero : rounded >= dWidth ? width : (UInt128)rounded;
         if (offset > width) offset = width;
         return FromKey<T>(lo + offset);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<int> ArithStepInt32(Vector256<int> va, Vector256<int> vb, Vector256<uint> vu, Vector256<ulong> half)
+    {
+        var dist = (Avx2.Max(va, vb) - Avx2.Min(va, vb)).AsUInt32(); // |a − b|, exact as unsigned
+        var even = (Avx2.Multiply(dist, vu) + half) >>> 32;
+        var odd = Avx2.Multiply((dist.AsUInt64() >>> 32).AsUInt32(), vu) + half;
+        var off = Avx2.Blend(even.AsInt32(), odd.AsInt32(), 0b1010_1010);
+        var neg = Avx2.CompareGreaterThan(vb, va); // all ones where a < b
+        return vb + ((off ^ neg) - neg);
     }
 
     private const ulong SignFlip64 = 1UL << 63;
