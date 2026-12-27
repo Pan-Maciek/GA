@@ -96,6 +96,26 @@ public class DifferentialEvolutionAllocationTests
 
 public class DifferentialEvolutionTests
 {
+    [Theory]
+    [InlineData(0)]     // no archive
+    [InlineData(50)]    // far more successes than slots, so most slots are given out twice
+    [InlineData(4000)]
+    public void Large_population_gives_the_same_result_when_copies_are_shared_between_threads(int archive)
+    {
+        // 4000 records of 160 bytes are above the size from which accepted trials are copied in parallel.
+        var options = new DeOptions { PopulationSize = 4000, ArchiveSize = archive, Seed = 5, Parallel = false };
+        var serial = DifferentialEvolution.Create<ShiftedRosenbrock20>(options);
+        var parallel = DifferentialEvolution.Create<ShiftedRosenbrock20>(options with { Parallel = true, MaxDegreeOfParallelism = 4 });
+        for (int generation = 0; generation < 30; generation++)
+        {
+            serial.Step();
+            parallel.Step();
+            Assert.Equal(serial.ArchiveCount, parallel.ArchiveCount);
+        }
+        Assert.Equal(serial.Scores, parallel.Scores);
+        for (int i = 0; i < serial.PopulationSize; i++) Assert.True(serial[i].X.SequenceEqual(parallel[i].X));
+    }
+
     private static void AssertSameState<TGenome>(DifferentialEvolution<TGenome> expected, DifferentialEvolution<TGenome> actual)
         where TGenome : IGenome<TGenome>, allows ref struct
     {

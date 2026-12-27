@@ -62,19 +62,37 @@ internal sealed class PopulationRanking(bool hasConstraints)
         {
             double a = values[lo], b = values[lo + (hi - lo) / 2], c = values[hi];
             double pivot = Math.Max(Math.Min(a, b), Math.Min(Math.Max(a, b), c));
-            int i = lo, j = hi;
-            while (i <= j)
+            int below = Partition(values, lo, hi, pivot, orEqual: false);
+            if (target < below) hi = below - 1;
+            else if (below > lo) lo = below;
+            else
             {
-                while (values[i] < pivot) i++;
-                while (values[j] > pivot) j--;
-                if (i <= j) { (values[i], values[j]) = (values[j], values[i]); i++; j--; }
+                // Nothing is below the pivot: split off the values equal to it, so that ties cannot stall the search.
+                int equal = Partition(values, lo, hi, pivot, orEqual: true);
+                if (target < equal) return pivot;
+                lo = equal;
             }
-            if (target <= j) hi = j;
-            else if (target >= i) lo = i;
-            else return values[target];
         }
         if (lo < hi) values.Slice(lo, hi - lo + 1).Sort();
         return values[target];
+    }
+
+    /// <summary>
+    /// Moves the values of [<paramref name="lo"/>, <paramref name="hi"/>] below the pivot (or equal to it) to the front
+    /// and returns the index after them. Without a branch on the comparison: on random scores it would mispredict half the time.
+    /// </summary>
+    private static int Partition(Span<double> values, int lo, int hi, double pivot, bool orEqual)
+    {
+        int store = lo;
+        for (int i = lo; i <= hi; i++)
+        {
+            double v = values[i];
+            values[i] = values[store];
+            values[store] = v;
+            bool front = orEqual ? v <= pivot : v < pivot;
+            store += Unsafe.BitCast<bool, byte>(front);
+        }
+        return store;
     }
 
     private void Sort(ReadOnlySpan<double> scores, ReadOnlySpan<double> violations)

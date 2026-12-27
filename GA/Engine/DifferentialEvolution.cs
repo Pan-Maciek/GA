@@ -76,6 +76,14 @@ public sealed class DifferentialEvolution<TGenome> : IEngineLoop
     private readonly byte[] _successKind; // 0 = feasible fitness gain, 1 = constraint violation reduction
     private int _memoryIndex;
 
+    // Copying the accepted trials of a large population is shared between the threads; see SelectAndAdapt.
+    private const int ParallelCopyBytes = 256 * 1024;
+    private readonly int[] _copyPlan = [];     // per individual: an archive slot, AcceptOnly or Reject
+    private readonly int[] _slotSource = [];   // per archive slot: the last individual that was given it
+    private readonly Action<int, int> _copyRange;
+    private double _ticksPerCopy;
+    private const int AcceptOnly = -1, Reject = -2;
+
     private readonly PopulationRanking _ranking;
     private int[] _ranked = [];
 
@@ -198,6 +206,13 @@ public sealed class DifferentialEvolution<TGenome> : IEngineLoop
         }
         _ranking = new PopulationRanking(_constrained);
         _runner = EngineHelpers.CreateRunner(Options.Parallel, Options.MaxDegreeOfParallelism);
+
+        if (_runner is not null && (long)popSize * _current.RecordSize >= ParallelCopyBytes)
+        {
+            _copyPlan = new int[popSize];
+            _slotSource = new int[_archiveCapacity];
+        }
+        _copyRange = CopyRange;
 
         _initRange = InitRange;
         _trialRange = TrialRange;
@@ -492,6 +507,9 @@ public sealed class DifferentialEvolution<TGenome> : IEngineLoop
         int feasibleSuccesses = 0;
         int violationSuccesses = 0;
         var archiveRng = new Rng(_seed, RngStreams.Archive, (ulong)Generation);
+        // Decisions are made here, in order. The copies they lead to are independent, so large populations only record them.
+        int[] plan = _copyPlan;
+        bool deferCopies = plan.Length != 0;
 
         for (int i = 0; i < n; i++)
         {
@@ -502,8 +520,13 @@ public sealed class DifferentialEvolution<TGenome> : IEngineLoop
             bool accept = tv != cv
                 ? (tv < cv || (double.IsNaN(cv) && !double.IsNaN(tv)))
                 : (ts >= cs || (double.IsNaN(cs) && !double.IsNaN(ts)));
-            if (!accept) continue;
+            if (!accept)
+            {
+                if (deferCopies) plan[i] = Reject;
+                continue;
+            }
 
+            int archiveSlot = AcceptOnly;
             bool strictlyBetter = SelectionMath.IsBetterPair(ts, tv, cs, cv);
             if (strictlyBetter)
             {
@@ -512,7 +535,8 @@ public sealed class DifferentialEvolution<TGenome> : IEngineLoop
                     int slot = _archiveCount < _archiveCapacity
                         ? _archiveCount++
                         : archiveRng.NextInt(_archiveCapacity);
-                    _current.CopyToUnchecked<TGenome>(i, _archive!, slot);
+                    if (deferCopies) _slotSource[archiveSlot = slot] = i;
+                    else _current.CopyToUnchecked<TGenome>(i, _archive!, slot);
                 }
 
                 if (trackAdaptation)
@@ -541,10 +565,13 @@ public sealed class DifferentialEvolution<TGenome> : IEngineLoop
                 }
             }
 
-            _trial.CopyToUnchecked<TGenome>(i, _current, i);
+            if (deferCopies) plan[i] = archiveSlot;
+            else _trial.CopyToUnchecked<TGenome>(i, _current, i);
             _scores[i] = ts;
             if (constrained) _violations[i] = tv;
         }
+
+        if (deferCopies) ForRange(0, n, _copyRange, ref _ticksPerCopy);
 
         if (trackAdaptation && successCount > 0)
         {
@@ -575,6 +602,18 @@ public sealed class DifferentialEvolution<TGenome> : IEngineLoop
                 _memoryCr[idx] = Math.Clamp(sumCr / sumW, 0.0, 1.0);
 
             _memoryIndex = idx + 1 == _memoryF.Length ? 0 : idx + 1;
+        }
+    }
+
+    private void CopyRange(int start, int end)
+    {
+        for (int i = start; i < end; i++)
+        {
+            int slot = _copyPlan[i];
+            if (slot == Reject) continue;
+            // The parent goes to the archive before its trial overwrites it. A slot given out twice keeps the later parent.
+            if (slot >= 0 && _slotSource[slot] == i) _current.CopyToUnchecked<TGenome>(i, _archive!, slot);
+            _trial.CopyToUnchecked<TGenome>(i, _current, i);
         }
     }
 
