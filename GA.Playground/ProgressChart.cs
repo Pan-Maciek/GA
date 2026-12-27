@@ -99,6 +99,10 @@ public static class ChartAxis
         return top + height * (1 - frac);
     }
 
+    /// <summary>The top of a label beside <paramref name="y"/>, kept inside the chart. A chart can be lower than the label while the layout changes.</summary>
+    public static double LabelY(double y, FormattedText label, double baseY) =>
+        Math.Clamp(y - label.Height / 2, 0, Math.Max(0, baseY - label.Height + 2));
+
     /// <summary>Draws horizontal gridlines and Y-axis endpoint (plus intermediate or power-of-10 decade) labels.</summary>
     public static void DrawYAxis(
         DrawingContext context, double low, double high, double left, double width, double top, double height,
@@ -111,7 +115,7 @@ public static class ChartAxis
             context.DrawLine(gridPen, new Point(left, y), new Point(left + width, y));
             if (!drawLabel) return;
             var label = Mono(FormatAxis(val), textBrush);
-            context.DrawText(label, new Point(left - 8 - label.Width, Math.Clamp(y - label.Height / 2, 0, baseY - label.Height + 2)));
+            context.DrawText(label, new Point(left - 8 - label.Width, LabelY(y, label, baseY)));
         }
 
         DrawTick(high, drawLabel: true);
@@ -398,7 +402,7 @@ public sealed class ConstraintChart : Control
             if (pct != 0.5)
             {
                 var label = ChartAxis.Mono($"{pct * 100:0}%", textBrush);
-                context.DrawText(label, new Point(LeftMargin - 6 - label.Width, Math.Clamp(y - label.Height / 2, 0, baseY - label.Height + 2)));
+                context.DrawText(label, new Point(LeftMargin - 6 - label.Width, ChartAxis.LabelY(y, label, baseY)));
             }
         }
 
