@@ -455,6 +455,9 @@ public sealed class Nsga2<TGenome> : IEvolutionEngine, IEngineLoop
         GeometricSkip mutationSkip = _mutationSkip;
         ulong streamKey = Rng.StreamKey(_seed, (ulong)Generation);
 
+        bool problemCrossover = _problem.HasProblemCrossover;
+        bool replaceMutation = _problem.ReplaceGenomeMutation;
+
         var nextRng = Rng.FromStreamKey(streamKey, (ulong)start);
         var (nextA, nextB) = SelectParents(n, ref nextRng);
         for (int i = start; i < end; i++)
@@ -471,13 +474,21 @@ public sealed class Nsga2<TGenome> : IEvolutionEngine, IEngineLoop
 
             TGenome child = offspring.ViewUnchecked<TGenome>(i);
             if (rng.NextFloat() < crossoverRate)
-                TGenome.Crossover(current.ViewUnchecked<TGenome>(pa), current.ViewUnchecked<TGenome>(pb), child, ref rng);
+            {
+                if (problemCrossover)
+                    _problem.Crossover(current, pa, pb, offspring, i, ref rng);
+                else
+                    TGenome.Crossover(current.ViewUnchecked<TGenome>(pa), current.ViewUnchecked<TGenome>(pb), child, ref rng);
+            }
             else
                 current.CopyToUnchecked<TGenome>(pa, offspring, i);
 
-            TGenome.Mutate(child, mutationSkip, ref rng);
+            if (!replaceMutation)
+                TGenome.Mutate(child, mutationSkip, ref rng);
         }
 
+        if (_problem.HasProblemMutation)
+            _problem.Mutate(offspring, start, end, _mutationRate, _seed, RngStreams.ProblemMutate(Generation + 1));
         _problem.Repair(offspring, start, end, _seed, RngStreams.Repair(Generation + 1));
         _problem.Evaluate(offspring, _combinedScores.AsSpan(n * m, n * m),
             _constrained ? _combinedViolations.AsSpan(n, n) : default, start, end);

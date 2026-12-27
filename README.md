@@ -927,6 +927,29 @@ serial steps (including `FeasiblePriority`, `Curiosity`, `LineVariation`, `Compu
 
 All five engines (`GeneticAlgorithm<T>`, `DifferentialEvolution<T>`, `IslandModel<T>`, `Nsga2<T>`, and `MapElites<T>`) implement the non-generic `IEvolutionEngine` interface (`Generation`, `StagnantGenerations`, `Elapsed`, `Step`, `Run`). Single-objective and QD engines expose zero-allocation `GetStats()` returning `PopulationStats` (`Count`, `FeasibleCount`, `FeasibleFraction`, `Best`, `Worst`, `Mean`, `StandardDeviation`, `Median`, `BestViolation`, `MeanViolation`); `GeneticAlgorithm<T>` and `DifferentialEvolution<T>` also expose `WorstIndex` and `IsBetter(a, b)`.
 
+### Problem-aware operators (`[Mutation]` and `[Crossover]` on `[Problem]`)
+When a domain-specific operator needs access to the problem's data (city distances, target images, floorplans) or a
+per-thread `[Workspace]`, declare `[Mutation]` or `[Crossover]` directly on the `[Problem]` class:
+
+```csharp
+[Problem]
+public sealed partial class TspProblem(Point[] cities)
+{
+    [Mutation] // runs after genome mutation (memetic local search); use [Mutation(Replace = true)] to replace it
+    public void TwoOpt(Tour g, ref Rng rng) { /* inspect cities and reverse improving sub-tours */ }
+
+    [Crossover] // replaces genome crossover when crossover fires
+    public void EdgeCrossover(Tour a, Tour b, Tour child, ref Rng rng) { /* ... */ }
+}
+```
+
+`[Mutation]` accepts `(TGenome g)` with optional `float rate` (current generation's mutation rate), `ref Rng rng`, and
+`[Workspace]` parameters in any order after `g`. `[Crossover]` accepts `(TGenome a, TGenome b, TGenome child)` with
+optional `ref Rng rng` and `[Workspace]` parameters. Both run in parallel with deterministic per-individual RNG streams,
+allocate nothing in steady state, and work across `GeneticAlgorithm`, `IslandModel`, `Nsga2`, and `MapElites` (before
+`[Repair]`). Concrete domain operators stay in user/example code (e.g. 2-opt in `TspDemo` and residual pin polishing in
+`StringArtDemo`), keeping the core `GA` library problem-agnostic.
+
 ### Checkpoints
 A run can be saved and continued later, also in another process:
 
@@ -976,8 +999,8 @@ interruption. Both methods also take a `Stream`, and genomes with their own `[Fi
 | GA031 | `[Fitness]` genome is less accessible than its `[Problem]` class (the generated `IProblem<T>` would not compile) |
 | GA032 / GA033 | `[Domain]` on a property without `[Gene]`; integer gene without `[Domain]` |
 | GA034 | Invalid enum gene: `[Binary]`, `ref` shape, `[Domain]`, or an enum with no members |
-| GA035 / GA036 | Invalid `[Constraint]` / `[Repair]` / `[Initialize]` signature; it takes a genome the problem has no `[Fitness]` or `[Evaluate]` method for |
-| GA037 / GA038 | More than one `[Repair]` (or `[Initialize]`) method for a genome; `[Constraint]` / `[Repair]` / `[Initialize]` / `[Evaluate]` / `[Workspace]` declared on a genome instead of a problem |
+| GA035 / GA036 | Invalid `[Constraint]` / `[Repair]` / `[Initialize]` / `[Mutation]` / `[Crossover]` signature; it takes a genome the problem has no `[Fitness]` or `[Evaluate]` method for |
+| GA037 / GA038 | More than one `[Repair]` (or `[Initialize]`, `[Mutation]`, `[Crossover]`) method for a genome; `[Constraint]` / `[Repair]` / `[Initialize]` / `[Mutation]` / `[Crossover]` / `[Evaluate]` / `[Workspace]` declared on a genome instead of a problem |
 | GA042 | `MutationRateFactor` is negative, NaN or infinite |
 | GA045 | Invalid nested genome gene: a setter, `ref` or `Span` shape; `GenomeSpan` without `Length >= 1`; `Length` on a single child; `[Binary]`, `[Permutation]` or `[Domain]` on it; a child that is not a usable `[Genome]`, comes from another assembly or has genes sized at run time; a record beyond 1 GiB |
 | GA046 | A genome contains itself directly or through other genomes, or nests more than 32 levels deep |
@@ -1001,6 +1024,5 @@ so the genome keeps implementing `IGenome<T>` and you see the GA diagnostic rath
 
 ## Roadmap
 - Per-item domains for `Span` genes (e.g. a different max count per item)
-- Problem-aware operators (e.g. `[Mutation] void TwoOpt(Tour g, ref Rng rng)` on the problem)
 - User-written `[BatchFitness]` for SIMD/GPU evaluation of a whole chunk
 - Merging adjacent genes with identical operators into a single call; BenchmarkDotNet suite

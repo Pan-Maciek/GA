@@ -87,4 +87,26 @@ public interface IProblem<TGenome>
     /// Generated problems call their <see cref="InitializeAttribute"/> method.
     /// </summary>
     void Initialize(PopulationStorage population, int start, int end, ulong seed, ulong stream) { }
+
+    /// <summary>Whether the problem declares a <see cref="MutationAttribute"/> method for <typeparamref name="TGenome"/>.</summary>
+    bool HasProblemMutation => false;
+
+    /// <summary>Whether the problem's <see cref="MutationAttribute"/> method replaces <see cref="IGenome{TSelf}.Mutate(TSelf, float, ref Rng)"/> instead of running after it.</summary>
+    bool ReplaceGenomeMutation => false;
+
+    /// <summary>
+    /// Applies the problem's <see cref="MutationAttribute"/> method to newly bred individuals [<paramref name="start"/>, <paramref name="end"/>)
+    /// in place, before <see cref="Repair"/>. Individual <c>i</c> uses <c>new Rng(seed, stream, i)</c>.
+    /// </summary>
+    void Mutate(PopulationStorage population, int start, int end, float rate, ulong seed, ulong stream) { }
+
+    /// <summary>Whether the problem declares a <see cref="CrossoverAttribute"/> method for <typeparamref name="TGenome"/>.</summary>
+    bool HasProblemCrossover => false;
+
+    /// <summary>
+    /// Combines parents <paramref name="parentA"/> and <paramref name="parentB"/> from <paramref name="parents"/>
+    /// into <paramref name="childIndex"/> of <paramref name="children"/> using the problem's <see cref="CrossoverAttribute"/> method.
+    /// </summary>
+    void Crossover(PopulationStorage parents, int parentA, int parentB, PopulationStorage children, int childIndex, ref Rng rng)
+        => TGenome.Crossover(parents.ViewUnchecked<TGenome>(parentA), parents.ViewUnchecked<TGenome>(parentB), children.ViewUnchecked<TGenome>(childIndex), ref rng);
 }

@@ -30,6 +30,8 @@ internal static partial class Parser
     private const string ConstraintAttribute = "GA.ConstraintAttribute";
     private const string RepairAttribute = "GA.RepairAttribute";
     private const string InitializeAttribute = "GA.InitializeAttribute";
+    private const string ProblemMutationAttribute = "GA.MutationAttribute";
+    private const string ProblemCrossoverAttribute = "GA.CrossoverAttribute";
     private const string EvaluateAttribute = "GA.EvaluateAttribute";
     private const string RandomAttribute = "GA.RandomAttribute";
     private const string RandomResetAttribute = "GA.RandomResetMutationAttribute";
@@ -52,7 +54,8 @@ internal static partial class Parser
     private const double DefaultSigma = 0.1, DefaultAlpha = 0.5; // the attributes' constructor defaults
 
     private static readonly (string Attribute, string Label)[] ProblemOnlyAttributes =
-        [(ConstraintAttribute, "Constraint"), (RepairAttribute, "Repair"), (InitializeAttribute, "Initialize")];
+        [(ConstraintAttribute, "Constraint"), (RepairAttribute, "Repair"), (InitializeAttribute, "Initialize"),
+         (ProblemMutationAttribute, "Mutation"), (ProblemCrossoverAttribute, "Crossover")];
 
     private static readonly (string Attribute, string Label)[] GenomeMethodAttributes = [.. ProblemOnlyAttributes, (RandomAttribute, "Random")];
 

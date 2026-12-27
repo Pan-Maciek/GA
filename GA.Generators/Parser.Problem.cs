@@ -106,6 +106,8 @@ internal static partial class Parser
         var repairs = new List<RepairModel>();
         var initializers = new List<InitializeModel>();
         var randomizers = new List<RepairModel>();
+        var mutations = new List<ProblemMutationModel>();
+        var crossovers = new List<ProblemCrossoverModel>();
         foreach (var method in genomeMethods)
         {
             var labels = GenomeMethodAttributes.Where(a => HasAttribute(method, a.Attribute)).Select(a => a.Label).ToList();
@@ -117,7 +119,26 @@ internal static partial class Parser
                 continue;
             }
             string label = labels[0];
-            bool isConstraint = label == "Constraint", isRepair = label == "Repair";
+            if (label == "Crossover")
+            {
+                var crossModel = ParseProblemCrossover(symbol, method, workspaces, diagnostics);
+                if (crossModel is null) continue;
+                if (fitness.All(f => f.GenomeType != crossModel.GenomeType))
+                {
+                    if (!evaluated.Contains(method.Parameters[0].Type))
+                        Report(diagnostics, Diagnostics.ConstraintTargetNotEvaluated, methodLocation, label, method.Name, Text.ShortName(crossModel.GenomeType), symbol.Name);
+                    continue;
+                }
+                if (crossovers.Any(c => c.GenomeType == crossModel.GenomeType))
+                {
+                    Report(diagnostics, Diagnostics.MultipleRepairs, methodLocation, symbol.Name, label, Text.ShortName(crossModel.GenomeType));
+                    continue;
+                }
+                crossovers.Add(crossModel);
+                continue;
+            }
+
+            bool isConstraint = label == "Constraint", isRepair = label == "Repair", isMutation = label == "Mutation";
             var genome = ParseGenomeMethod(symbol, method, label, workspaces, diagnostics, out string prefix, out bool takesIndex, out bool takesRng, out var extra);
             if (genome is null) continue;
             if (fitness.All(f => f.GenomeType != genome))
@@ -132,6 +153,7 @@ internal static partial class Parser
                 constraints.Add(new ConstraintModel(method.Name, genome, prefix, extra));
             }
             else if (isRepair ? repairs.Any(r => r.GenomeType == genome)
+                : isMutation ? mutations.Any(m => m.GenomeType == genome)
                 : label == "Random" ? randomizers.Any(r => r.GenomeType == genome) : initializers.Any(r => r.GenomeType == genome))
             {
                 Report(diagnostics, Diagnostics.MultipleRepairs, methodLocation, symbol.Name, label, Text.ShortName(genome));
@@ -139,6 +161,13 @@ internal static partial class Parser
             else if (isRepair)
             {
                 repairs.Add(new RepairModel(method.Name, genome, prefix, extra));
+            }
+            else if (isMutation)
+            {
+                bool replace = false;
+                foreach (var arg in GetAttribute(method, ProblemMutationAttribute)!.NamedArguments)
+                    if (arg.Key == "Replace" && TryGet(arg.Value, out bool rep)) replace = rep;
+                mutations.Add(new ProblemMutationModel(method.Name, genome, prefix, replace, extra));
             }
             else if (label == "Random")
             {
@@ -150,10 +179,14 @@ internal static partial class Parser
             }
         }
 
-        var used = new HashSet<string>(fitness.SelectMany(f => f.Extra.Workspaces).Concat(constraints.SelectMany(c => c.Extra.Workspaces)).Concat(repairs.Concat(randomizers).SelectMany(x => x.Extra.Workspaces)));
+        var used = new HashSet<string>(fitness.SelectMany(f => f.Extra.Workspaces)
+            .Concat(constraints.SelectMany(c => c.Extra.Workspaces))
+            .Concat(repairs.Concat(randomizers).SelectMany(x => x.Extra.Workspaces))
+            .Concat(mutations.SelectMany(m => m.Extra.Workspaces))
+            .Concat(crossovers.SelectMany(c => c.Extra.Workspaces)));
         var workspaceModels = workspaces.Where(x => used.Contains(x.Method.Name))
             .Select(x => new WorkspaceModel(x.Method.Name, x.Method.ReturnType.ToDisplayString(NullableFormat))).ToList();
-        return new ProblemModel(ns, containing, symbol.Name, hintName, fitness, options, constraints, repairs, initializers, randomizers, workspaceModels, diagnostics, shapes);
+        return new ProblemModel(ns, containing, symbol.Name, hintName, fitness, options, constraints, repairs, initializers, randomizers, workspaceModels, diagnostics, shapes, mutations, crossovers);
     }
 
     // ---- shapes -------------------------------------------------------------------------------
@@ -279,18 +312,26 @@ internal static partial class Parser
     /// optionally a <c>ref Rng</c>. Wrong workspaces are reported as GA053; false when a parameter is something else entirely.
     /// </summary>
     private static bool TryParseExtraArguments(
-        IMethodSymbol method, List<Workspace> workspaces, bool allowRng, List<DiagnosticInfo> diagnostics, out ExtraArguments extra)
+        IMethodSymbol method, List<Workspace> workspaces, bool allowRng, List<DiagnosticInfo> diagnostics, out ExtraArguments extra,
+        int skip = 1, bool allowRate = false)
     {
         extra = default;
         string text = "";
         var used = new List<string>();
         bool takesRng = false;
-        foreach (var parameter in method.Parameters.Skip(1))
+        bool takesRate = false;
+        foreach (var parameter in method.Parameters.Skip(skip))
         {
             if (allowRng && !takesRng && IsRng(parameter))
             {
                 takesRng = true;
                 text += ", ref rng";
+                continue;
+            }
+            if (allowRate && !takesRate && parameter.RefKind == RefKind.None && parameter.Type.SpecialType == SpecialType.System_Single)
+            {
+                takesRate = true;
+                text += ", rate";
                 continue;
             }
             void Invalid(string reason) =>
@@ -480,13 +521,13 @@ internal static partial class Parser
         prefix = "";
         extra = default;
         takesIndex = takesRng = false;
-        bool isRepair = label is "Repair" or "Random" /* same signature */, isInitialize = label == "Initialize";
+        bool isRepair = label is "Repair" or "Random" /* same signature */, isInitialize = label == "Initialize", isMutation = label == "Mutation";
         var location = LocationInfo.Of(method);
         int errorsBefore = CountErrors(diagnostics);
         void Invalid(string reason) => Report(diagnostics, Diagnostics.InvalidConstraintOrRepair, location, label, method.Name, reason);
 
         CheckInstanceMethod(method, Invalid);
-        if (isRepair || isInitialize)
+        if (isRepair || isInitialize || isMutation)
         {
             if (!method.ReturnsVoid) Invalid("must return void");
         }
@@ -496,6 +537,7 @@ internal static partial class Parser
         }
 
         string expected = isInitialize ? "(TGenome genome, int index), (TGenome genome, ref Rng rng) or (TGenome genome, int index, ref Rng rng)"
+            : isMutation ? "(TGenome genome), (TGenome genome, float rate), (TGenome genome, ref Rng rng) or (TGenome genome, float rate, ref Rng rng), optionally with [Workspace] objects,"
             : isRepair ? "(TGenome genome) or (TGenome genome, ref Rng rng), optionally with [Workspace] objects," : "(TGenome genome), optionally followed by [Workspace] objects,";
         var parameters = method.Parameters;
         bool shapeOk = isInitialize ? parameters.Length is 2 or 3 : parameters.Length >= 1;
@@ -512,7 +554,7 @@ internal static partial class Parser
             if (!(parameters.Length == 3 ? indexFirst && IsRng(parameters[2]) : indexFirst || IsRng(parameters[1])))
                 Invalid($"must take {expected}");
         }
-        else if (!TryParseExtraArguments(method, workspaces, allowRng: isRepair, diagnostics, out extra))
+        else if (!TryParseExtraArguments(method, workspaces, allowRng: isRepair || isMutation, diagnostics, out extra, allowRate: isMutation))
         {
             Invalid($"must take {expected} where TGenome is marked with [Genome]");
         }
@@ -522,6 +564,39 @@ internal static partial class Parser
 
         if (CountErrors(diagnostics) > errorsBefore) return null;
         return genomeType;
+    }
+
+    private static ProblemCrossoverModel? ParseProblemCrossover(
+        INamedTypeSymbol owner, IMethodSymbol method, List<Workspace> workspaces, List<DiagnosticInfo> diagnostics)
+    {
+        var location = LocationInfo.Of(method);
+        int errorsBefore = CountErrors(diagnostics);
+        void Invalid(string reason) => Report(diagnostics, Diagnostics.InvalidConstraintOrRepair, location, "Crossover", method.Name, reason);
+
+        CheckInstanceMethod(method, Invalid);
+        if (!method.ReturnsVoid) Invalid("must return void");
+
+        const string expected = "(TGenome a, TGenome b, TGenome child) or (TGenome a, TGenome b, TGenome child, ref Rng rng), optionally with [Workspace] objects,";
+        var parameters = method.Parameters;
+        if (parameters.Length < 3 ||
+            !HasAttribute(parameters[0].Type, GenomeAttribute) ||
+            !SymbolEqualityComparer.Default.Equals(parameters[0].Type, parameters[1].Type) ||
+            !SymbolEqualityComparer.Default.Equals(parameters[0].Type, parameters[2].Type))
+        {
+            Invalid($"must take {expected} where TGenome is marked with [Genome]");
+            return null;
+        }
+
+        if (!TryParseExtraArguments(method, workspaces, allowRng: true, diagnostics, out var extra, skip: 3))
+            Invalid($"must take {expected} where TGenome is marked with [Genome]");
+
+        string genomeType = ParseGenomeParameter(owner, parameters[0], Invalid,
+            (genome, problem) => Invalid($"takes genome '{genome}', which is less accessible than problem '{problem}'"), out string prefixA);
+        ParseGenomeParameter(owner, parameters[1], Invalid, (_, _) => { }, out string prefixB);
+        ParseGenomeParameter(owner, parameters[2], Invalid, (_, _) => { }, out string prefixChild);
+
+        if (CountErrors(diagnostics) > errorsBefore) return null;
+        return new ProblemCrossoverModel(method.Name, genomeType, prefixA, prefixB, prefixChild, extra);
     }
 
     /// <summary>

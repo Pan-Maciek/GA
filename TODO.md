@@ -112,7 +112,7 @@ One implementing agent at a time: every item touches the parser, layout and emit
 - [x] **40. `[Evaluate]`**: fitness and constraints from one call, as a struct with `[Fitness]` and `[Constraint]` members. `[Objective]` and
   `[Descriptor]` members are meant for multi-objective and multi-modal engines later. Id GA052.
 - [x] **41. `[Workspace]`**: reusable objects per thread and problem, injected by type, or by name when ambiguous. Id GA053.
-- [ ] **42. Operators on struct items and on the problem instance.** Discussed later.
+- [x] **42. Operators on the problem instance:** `[Mutation]` (additive or `Replace = true`, optional `float rate`, `ref Rng`, `[Workspace]`) and `[Crossover]` on `[Problem]`, wired across `GeneticAlgorithm`, `IslandModel`, `Nsga2`, and `MapElites`.
 - [x] **43. Small additions:** population statistics (`PopulationStats` / `GetStats()`), `IsBetter`, `WorstIndex`, and the non-generic `IEvolutionEngine` interface across all five engines.
 
 ## Waiting

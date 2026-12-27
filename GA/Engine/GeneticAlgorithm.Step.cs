@@ -63,23 +63,39 @@ public partial class GeneticAlgorithm<TGenome>
         GeometricSkip mutationSkip = _mutationSkip;
         ulong streamKey = Rng.StreamKey(_seed, (ulong)Generation);
 
-        if (!skipUnchanged)
+        bool problemCrossover = _problem.HasProblemCrossover;
+        bool replaceMutation = _problem.ReplaceGenomeMutation;
+
+        if (!problemCrossover && !replaceMutation)
         {
-            if (selector is TournamentSelection.RandomDraw { IsFastUnconstrained: true } tournament)
-                BreedLoop(start, end, elite, new TournamentPicker(_scores, tournament.BaseSize), crossoverRate, current, next, mutationSkip, streamKey, default(NoTrack));
-            else if (selector is WeightedSelection.Universal universal)
-                BreedLoop(start, end, elite, new UniversalPicker(universal.FirstParents, universal.SecondParents), crossoverRate, current, next, mutationSkip, streamKey, default(NoTrack));
-            else if (selector is TruncationSelection.BestOnly bestOnly)
-                BreedLoop(start, end, elite, new TruncationPicker(bestOnly.PoolIndices, bestOnly.PoolCount), crossoverRate, current, next, mutationSkip, streamKey, default(NoTrack));
+            if (!skipUnchanged)
+            {
+                if (selector is TournamentSelection.RandomDraw { IsFastUnconstrained: true } tournament)
+                    BreedLoop(start, end, elite, new TournamentPicker(_scores, tournament.BaseSize), crossoverRate, current, next, mutationSkip, streamKey, default(NoTrack));
+                else if (selector is WeightedSelection.Universal universal)
+                    BreedLoop(start, end, elite, new UniversalPicker(universal.FirstParents, universal.SecondParents), crossoverRate, current, next, mutationSkip, streamKey, default(NoTrack));
+                else if (selector is TruncationSelection.BestOnly bestOnly)
+                    BreedLoop(start, end, elite, new TruncationPicker(bestOnly.PoolIndices, bestOnly.PoolCount), crossoverRate, current, next, mutationSkip, streamKey, default(NoTrack));
+                else
+                    BreedLoop(start, end, elite, new GenericPicker(selector, CreateSelectionContext()), crossoverRate, current, next, mutationSkip, streamKey, default(NoTrack));
+            }
             else
-                BreedLoop(start, end, elite, new GenericPicker(selector, CreateSelectionContext()), crossoverRate, current, next, mutationSkip, streamKey, default(NoTrack));
+            {
+                BreedLoop(start, end, elite, new GenericPicker(selector, CreateSelectionContext()), crossoverRate, current, next, mutationSkip, streamKey, new TrackParents(_parentA, _parentB));
+            }
+        }
+        else if (!skipUnchanged)
+        {
+            BreedLoopProblem(start, end, elite, new GenericPicker(selector, CreateSelectionContext()), crossoverRate, current, next, mutationSkip, streamKey, default(NoTrack), _problem, problemCrossover, replaceMutation);
         }
         else
         {
-            BreedLoop(start, end, elite, new GenericPicker(selector, CreateSelectionContext()), crossoverRate, current, next, mutationSkip, streamKey, new TrackParents(_parentA, _parentB));
+            BreedLoopProblem(start, end, elite, new GenericPicker(selector, CreateSelectionContext()), crossoverRate, current, next, mutationSkip, streamKey, new TrackParents(_parentA, _parentB), _problem, problemCrossover, replaceMutation);
         }
 
-        // Repair and evaluate the chunk while it is still hot in cache.
+        // Problem-aware mutation, repair and evaluate the chunk while it is still hot in cache.
+        if (_problem.HasProblemMutation)
+            _problem.Mutate(next, start, end, _mutationRate, _seed, RngStreams.ProblemMutate(Generation + 1));
         _problem.Repair(next, start, end, _seed, RngStreams.Repair(Generation + 1));
         if (_hashes.Length == 0)
         {
@@ -123,6 +139,46 @@ public partial class GeneticAlgorithm<TGenome>
                 current.CopyToUnchecked<TGenome>(pa, next, i);
             }
             TGenome.Mutate(child, mutationSkip, ref rng);
+            tracker.Record(i, pa, pb);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void BreedLoopProblem<TPicker, TTracker>(
+        int start, int end, int elite, TPicker picker, float crossoverRate,
+        PopulationStorage current, PopulationStorage next, GeometricSkip mutationSkip, ulong streamKey, TTracker tracker,
+        IProblem<TGenome> problem, bool problemCrossover, bool replaceMutation)
+        where TPicker : IParentPicker, allows ref struct
+        where TTracker : struct, IParentTracker
+    {
+        var nextRng = Rng.FromStreamKey(streamKey, (ulong)start);
+        var (nextA, nextB) = picker.Pick(start - elite, ref nextRng);
+        for (int i = start; i < end; i++)
+        {
+            var rng = nextRng;
+            int pa = nextA, pb = nextB;
+            if (i + 1 < end)
+            {
+                nextRng = Rng.FromStreamKey(streamKey, (ulong)(i + 1));
+                (nextA, nextB) = picker.Pick(i + 1 - elite, ref nextRng);
+                current.Prefetch<TGenome>(nextA);
+                current.Prefetch<TGenome>(nextB);
+            }
+            TGenome child = next.ViewUnchecked<TGenome>(i);
+            if (rng.NextFloat() < crossoverRate)
+            {
+                if (problemCrossover)
+                    problem.Crossover(current, pa, pb, next, i, ref rng);
+                else
+                    TGenome.Crossover(current.ViewUnchecked<TGenome>(pa), current.ViewUnchecked<TGenome>(pb), child, ref rng);
+            }
+            else
+            {
+                pb = pa;
+                current.CopyToUnchecked<TGenome>(pa, next, i);
+            }
+            if (!replaceMutation)
+                TGenome.Mutate(child, mutationSkip, ref rng);
             tracker.Record(i, pa, pb);
         }
     }

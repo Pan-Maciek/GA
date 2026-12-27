@@ -581,6 +581,8 @@ public sealed class MapElites<TGenome> : IEvolutionEngine, IEngineLoop
         float crossoverRate = Options.CrossoverRate;
         float lineVariation = _lineVariation;
         bool recordParents = _selection == MapElitesSelection.Curiosity;
+        bool problemCrossover = _problem.HasProblemCrossover;
+        bool replaceMutation = _problem.ReplaceGenomeMutation;
         PopulationStorage archive = _archive, batch = _batch;
         GeometricSkip mutationSkip = _mutationSkip;
         ulong streamKey = Rng.StreamKey(_seed, (ulong)Generation);
@@ -624,6 +626,10 @@ public sealed class MapElites<TGenome> : IEvolutionEngine, IEngineLoop
                         archive.CopyToUnchecked<TGenome>(cellA, batch, i);
                     }
                 }
+                else if (problemCrossover)
+                {
+                    _problem.Crossover(archive, cellA, cellB, batch, i, ref rng);
+                }
                 else
                 {
                     TGenome.Crossover(archive.ViewUnchecked<TGenome>(cellA), archive.ViewUnchecked<TGenome>(cellB), child, ref rng);
@@ -634,9 +640,12 @@ public sealed class MapElites<TGenome> : IEvolutionEngine, IEngineLoop
                 archive.CopyToUnchecked<TGenome>(cellA, batch, i);
             }
 
-            TGenome.Mutate(child, mutationSkip, ref rng);
+            if (!replaceMutation)
+                TGenome.Mutate(child, mutationSkip, ref rng);
         }
 
+        if (_problem.HasProblemMutation)
+            _problem.Mutate(batch, start, end, _mutationRate, _seed, RngStreams.ProblemMutate(Generation + 1));
         _problem.Repair(batch, start, end, _seed, RngStreams.Repair(Generation + 1));
         _problem.Evaluate(batch, _batchScores, _batchDescriptors, _batchViolations, start, end);
     }

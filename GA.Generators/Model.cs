@@ -197,6 +197,13 @@ internal sealed record ConstraintModel(string MethodName, string GenomeType, str
 /// <summary>A [Repair] method of a problem.</summary>
 internal sealed record RepairModel(string MethodName, string GenomeType, string ArgumentPrefix, ExtraArguments Extra);
 
+/// <summary>A problem-aware [Mutation] method of a problem.</summary>
+internal sealed record ProblemMutationModel(string MethodName, string GenomeType, string ArgumentPrefix, bool Replace, ExtraArguments Extra);
+
+/// <summary>A problem-aware [Crossover] method of a problem.</summary>
+internal sealed record ProblemCrossoverModel(
+    string MethodName, string GenomeType, string PrefixA, string PrefixB, string PrefixChild, ExtraArguments Extra);
+
 /// <summary>An [Initialize] method of a problem; takes an <c>int index</c> and/or a <c>ref Rng</c> after the genome.</summary>
 internal sealed record InitializeModel(string MethodName, string GenomeType, string ArgumentPrefix, bool TakesIndex, bool TakesRng);
 
@@ -222,7 +229,9 @@ internal sealed record ProblemModel(
     EquatableArray<RepairModel> Randomizers, // [Random] methods; they look like repair methods
     EquatableArray<WorkspaceModel> Workspaces, // the ones that are used
     EquatableArray<DiagnosticInfo> Diagnostics,
-    EquatableArray<ShapeModel> Shapes = default); // genomes sized at run time
+    EquatableArray<ShapeModel> Shapes = default, // genomes sized at run time
+    EquatableArray<ProblemMutationModel> Mutations = default,
+    EquatableArray<ProblemCrossoverModel> Crossovers = default);
 
 internal sealed record ContainingTypeModel(string Keyword, string Name);
 

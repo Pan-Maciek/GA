@@ -16,11 +16,14 @@ internal static partial class Emitter
         OpenFile(w, model.Namespace, model.ContainingTypes);
 
         // The methods of the problem that apply to one fitness method's genome.
-        (List<ConstraintModel> Constraints, RepairModel? Repair, RepairModel? Random, InitializeModel? Initialize) For(FitnessModel f) => (
+        (List<ConstraintModel> Constraints, RepairModel? Repair, RepairModel? Random, InitializeModel? Initialize,
+            ProblemMutationModel? Mutation, ProblemCrossoverModel? Crossover) For(FitnessModel f) => (
             model.Constraints.Where(c => c.GenomeType == f.GenomeType).ToList(),
             model.Repairs.FirstOrDefault(r => r.GenomeType == f.GenomeType),
             model.Randomizers.FirstOrDefault(r => r.GenomeType == f.GenomeType),
-            model.Initializers.FirstOrDefault(r => r.GenomeType == f.GenomeType));
+            model.Initializers.FirstOrDefault(r => r.GenomeType == f.GenomeType),
+            model.Mutations.FirstOrDefault(m => m.GenomeType == f.GenomeType),
+            model.Crossovers.FirstOrDefault(c => c.GenomeType == f.GenomeType));
 
         w.Line("// -----------------------------------------------------------------------------");
         w.Line($"// Problem {model.Name} evaluates:");
@@ -41,10 +44,14 @@ internal static partial class Emitter
                     w.Line($"//   {"",-24}   descriptors: {descList}");
                 }
             }
-            var (ownConstraints, repair, random, init) = For(f);
+            var (ownConstraints, repair, random, init, mutation, crossover) = For(f);
             var constraints = f.ConstraintMembers.Select(c => $"{f.MethodName}.{c}").Concat(ownConstraints.Select(c => c.MethodName)).ToList();
             if (constraints.Count > 0)
                 w.Line($"//   {"",-24}   subject to {string.Join(", ", constraints)} (Deb's feasibility rules)");
+            if (crossover is not null)
+                w.Line($"//   {"",-24}   crossed by {crossover.MethodName}()");
+            if (mutation is not null)
+                w.Line($"//   {"",-24}   mutated by {mutation.MethodName}() ({(mutation.Replace ? "replaces" : "after")} genome mutation)");
             if (repair is not null)
                 w.Line($"//   {"",-24}   repaired by {repair.MethodName}() before evaluation");
             if (random is not null)
@@ -77,7 +84,7 @@ internal static partial class Emitter
                 : shape.MethodName is { } method ? $"this.{method}().RecommendedOptions"
                 : $"(({iface})this).CreateShape()!.RecommendedOptions";
             var (expr, doc) = OptionsCall(options, f.GenomeType!, receiver: "this", shapeDefaults);
-            var (constraints, repair, randomize, initialize) = For(f);
+            var (constraints, repair, randomize, initialize, mutation, crossover) = For(f);
             if (f.IsMultiObjective)
                 EmitMultiObjectiveMembers(w, f.GenomeType!, f, fi, signature, expr, doc, sized);
             else
@@ -92,6 +99,10 @@ internal static partial class Emitter
                 EmitInitialize(w, iface, f.GenomeType!, initialize, sized);
             if (randomize is not null)
                 EmitRepair(w, iface, f.GenomeType!, randomize, sized, "Randomize", "of the initial population, instead of the genome's own Randomize");
+            if (mutation is not null)
+                EmitProblemMutation(w, iface, f.GenomeType!, mutation, sized);
+            if (crossover is not null)
+                EmitProblemCrossover(w, iface, f.GenomeType!, crossover, sized);
         }
         foreach (var workspace in model.Workspaces) EmitWorkspace(w, workspace);
         if (model.Constraints.Length > 0 || model.Fitness.Any(f => f.ConstraintMembers.Length > 0))
@@ -439,6 +450,55 @@ internal static partial class Emitter
         if (r.TakesRng) w.Line("var rng = global::GA.Rng.FromStreamKey(__streamKey, (ulong)i);");
         w.Line($"this.{r.MethodName}({r.ArgumentPrefix}genome{(r.TakesIndex ? ", i" : "")}{(r.TakesRng ? ", ref rng" : "")});");
         w.Close();
+        w.Close();
+    }
+
+    private static void EmitProblemMutation(CodeWriter w, string iface, string genomeType, ProblemMutationModel m, bool sized)
+    {
+        w.Block($$"""
+
+            /// <summary>True: problem-aware mutation <c>{{m.MethodName}}</c> runs on every newly bred child.</summary>
+            bool {{iface}}.HasProblemMutation => true;
+            """);
+        if (m.Replace)
+        {
+            w.Block($$"""
+
+                /// <summary>True: <c>{{m.MethodName}}</c> replaces the genome's generated <c>Mutate</c>.</summary>
+                bool {{iface}}.ReplaceGenomeMutation => true;
+                """);
+        }
+        w.Block($$"""
+
+            /// <summary>Calls <c>{{m.MethodName}}</c> on newly bred individuals [<paramref name="start"/>, <paramref name="end"/>) before repair and evaluation.</summary>
+            void {{iface}}.Mutate(global::GA.PopulationStorage population, int start, int end, float rate, ulong seed, ulong stream)
+            """);
+        w.Open();
+        if (m.Extra.TakesRng) w.Line("ulong __streamKey = global::GA.Rng.StreamKey(seed, stream);");
+        OpenLoop(w, genomeType, m.Extra.Workspaces, sized, indexed: m.Extra.TakesRng);
+        if (m.Extra.TakesRng) w.Line("var rng = global::GA.Rng.FromStreamKey(__streamKey, (ulong)i);");
+        w.Line($"this.{m.MethodName}({m.ArgumentPrefix}genome{m.Extra.Text});");
+        w.Close();
+        w.Close();
+    }
+
+    private static void EmitProblemCrossover(CodeWriter w, string iface, string genomeType, ProblemCrossoverModel c, bool sized)
+    {
+        w.Block($$"""
+
+            /// <summary>True: problem-aware crossover <c>{{c.MethodName}}</c> replaces the genome's generated <c>Crossover</c>.</summary>
+            bool {{iface}}.HasProblemCrossover => true;
+
+            /// <summary>Calls <c>{{c.MethodName}}</c> on parents (<paramref name="parentA"/>, <paramref name="parentB"/>) writing into <paramref name="childIndex"/>.</summary>
+            void {{iface}}.Crossover(global::GA.PopulationStorage parents, int parentA, int parentB, global::GA.PopulationStorage children, int childIndex, ref global::GA.Rng rng)
+            """);
+        w.Open();
+        foreach (string workspace in c.Extra.Workspaces.Distinct())
+            w.Line($"var {WorkspaceModel.Local(workspace)} = this.{WorkspaceModel.Property(workspace)};");
+        w.Line($"var a = parents.View<{genomeType}>(parentA);");
+        w.Line($"var b = parents.View<{genomeType}>(parentB);");
+        w.Line($"var child = children.View<{genomeType}>(childIndex);");
+        w.Line($"this.{c.MethodName}({c.PrefixA}a, {c.PrefixB}b, {c.PrefixChild}child{c.Extra.Text});");
         w.Close();
     }
 

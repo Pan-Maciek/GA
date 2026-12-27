@@ -22,6 +22,9 @@ internal static class RngStreams
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ulong FallbackRandom(int generation) => (1UL << 62) + (ulong)generation;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static ulong ProblemMutate(int generation) => (1UL << 60) + (ulong)generation;
 }
 
 /// <summary>Common run-loop contract shared by all iterative engines.</summary>
