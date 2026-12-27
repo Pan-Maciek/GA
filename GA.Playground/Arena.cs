@@ -20,12 +20,29 @@ public interface IArenaBody
     void Restart();
     void Step();
 
+    /// <summary>A description, shown for the best body.</summary>
+    string? Label => null;
+
+    /// <summary>From 1 for a full tank to 0; null without a tank.</summary>
+    float? FuelLevel => null;
+
     /// <summary>Prepares drawing a moment between the last two steps; 1 is after the last one.</summary>
     void Interpolate(float fraction) { }
 }
 
-/// <summary>Bodies of one generation, ready to run. Body 0 is the best ever.</summary>
-public sealed record ArenaFrame<TBody>(int Generation, TBody[] Bodies) where TBody : IArenaBody;
+/// <summary>
+/// Bodies of one generation, ready to run. Body 0 is the best ever. <paramref name="Reached"/> has the distances of the
+/// whole population, for the map of a track with a finish line.
+/// </summary>
+public sealed record ArenaFrame<TBody>(int Generation, TBody[] Bodies, float[]? Reached = null) where TBody : IArenaBody;
+
+/// <summary>Something that moves along with the race but isn't simulated, drawn behind the bodies.</summary>
+public interface IArenaEffects<TBody> where TBody : IArenaBody
+{
+    void Clear();
+    void Advance(ReadOnlySpan<TBody> bodies, float seconds);
+    void Draw(DrawingContext context, Func<Vector2, Point> toScreen, double scale);
+}
 
 /// <summary>Draws one body; <paramref name="toScreen"/> converts metres, <paramref name="scale"/> is pixels per metre.</summary>
 public delegate void DrawBody<in TBody>(DrawingContext context, TBody body, Func<Vector2, Point> toScreen, double scale);
@@ -47,6 +64,8 @@ public sealed class Arena<TBody> : Control where TBody : IArenaBody
     private long _lastTick;
     private double _unplayed; // part of a time step
 
+    public IArenaEffects<TBody>? Effects { get; init; }
+
     /// <param name="draw">Draws a body.</param>
     /// <param name="metres">Height of the visible part of the world.</param>
     /// <param name="drawOthers">Draws the bodies behind the best one; by default like the best one.</param>
@@ -59,6 +78,7 @@ public sealed class Arena<TBody> : Control where TBody : IArenaBody
     public void Reset()
     {
         _shown = _newest = null;
+        Effects?.Clear();
         InvalidateVisual();
     }
 
@@ -77,6 +97,7 @@ public sealed class Arena<TBody> : Control where TBody : IArenaBody
     private void Play(ArenaFrame<TBody> frame)
     {
         foreach (var body in frame.Bodies) body.Restart(); // the same frame again during a pause
+        Effects?.Clear();
         (_shown, _rest) = (frame, 0);
         (_camera, _cameraSpeed, _unplayed) = (Focus(), default, 0);
     }
@@ -130,6 +151,7 @@ public sealed class Arena<TBody> : Control where TBody : IArenaBody
             for (int i = 0; i < steps; i++) body.Step();
             body.Interpolate((float)_unplayed);
         }
+        Effects?.Advance(_shown.Bodies, (float)seconds);
         Follow(Focus(), (float)seconds);
         if (_shown.Bodies.All(b => b.Finished) && (_rest += seconds) > 0.7) Skip();
         InvalidateVisual();
@@ -215,6 +237,7 @@ public sealed class Arena<TBody> : Control where TBody : IArenaBody
         var crustPen = new Pen(new SolidColorBrush(Color.Parse(dark ? "#4B5B78" : "#8A9BB2")), 2.5, lineJoin: PenLineJoin.Round);
         context.DrawGeometry(earthBrush, null, surface);
         context.DrawGeometry(null, crustPen, crust);
+        DrawSurfaces(context, ground, left, right, ToScreen, scale);
 
         // Distance markers along ground
         var markBrush = Ui.Resolve(this, Ui.TextMuted);
@@ -231,6 +254,9 @@ public sealed class Arena<TBody> : Control where TBody : IArenaBody
             context.DrawText(Text($"{x} m", markBrush), at + new Point(4, 5));
         }
 
+        foreach (var section in ground.Sections)
+            if (section.Start >= left - 8 && section.Start <= right) DrawSign(context, ToScreen(new Vector2(section.Start, ground.Height(section.Start))), section.Name, scale);
+
         // Finish line banner
         float finish = _shown.Bodies[0].FinishLine;
         if (float.IsFinite(finish) && finish >= left - 2 && finish <= right + 2)
@@ -244,6 +270,8 @@ public sealed class Arena<TBody> : Control where TBody : IArenaBody
             context.DrawRectangle(FinishBrush, null, flagRect, 4, 4);
             context.DrawText(flag, new Point(flagRect.X + 6, flagRect.Y + 3));
         }
+
+        Effects?.Draw(context, ToScreen, scale);
 
         // Bodies: runners translucent behind, best ever solid on top
         const float reach = 4; // metres; no body extends further from its center
@@ -263,6 +291,95 @@ public sealed class Arena<TBody> : Control where TBody : IArenaBody
             dot: Ui.Resolve(this, Ui.AccentBright));
         if (Bounds.Width >= 460)
             Ui.DrawHintPill(context, this, new Point(Bounds.Width - 10, 10), "Click to jump to newest generation");
+        if (best.Label is { } label) Ui.DrawHudPill(context, this, new Point(10, 40), label);
+        if (best.FuelLevel is { } fuel) DrawFuel(context, fuel);
+        if (float.IsFinite(finish) && Bounds.Width >= 300 && Bounds.Height >= 220) DrawMap(context, _shown, finish);
+    }
+
+    private static readonly IPen MudPen = new Pen(new SolidColorBrush(Color.Parse("#8B5E34")), 7, lineCap: PenLineCap.Round);
+    private static readonly IPen IcePen = new Pen(new SolidColorBrush(Color.Parse("#67D3F5")), 5, lineCap: PenLineCap.Round);
+    private static readonly IPen MudMapPen = new Pen(MudPen.Brush, 2.5), IceMapPen = new Pen(IcePen.Brush, 2.5);
+
+    private static void DrawSurfaces(DrawingContext context, Ground ground, float left, float right, Func<Vector2, Point> toScreen, double scale)
+    {
+        int last = Math.Min(ground.Surfaces.Length - 1, (int)MathF.Ceiling(right / ground.Spacing));
+        for (int i = Math.Max(0, (int)MathF.Floor(left / ground.Spacing)); i <= last; i++)
+        {
+            if (ground.SurfaceOf(i) == Surface.Road) continue;
+            var pen = ground.SurfaceOf(i) == Surface.Mud ? MudPen : IcePen;
+            var below = new Point(0, pen.Thickness / 2 - 1); // the wheels roll on its upper edge
+            context.DrawLine(pen, toScreen(ground.Point(i)) + below, toScreen(ground.Point(i + 1)) + below);
+        }
+    }
+
+    private void DrawFuel(DrawingContext context, float level)
+    {
+        var panel = new Rect(10, 70, 150, 24);
+        context.DrawRectangle(Ui.Resolve(this, Ui.BgHud), new Pen(Ui.Resolve(this, Ui.BorderStrong), 1), panel, 8, 8);
+        context.DrawText(Text("Fuel", Ui.Resolve(this, Ui.TextPrimary)), new Point(panel.X + 10, panel.Y + 5));
+        var gauge = new Rect(panel.X + 46, panel.Y + 8, panel.Width - 56, 8);
+        context.DrawRectangle(Ui.Resolve(this, Ui.BorderSubtle), null, gauge, 4, 4);
+        if (level > 0)
+            context.DrawRectangle(Ui.Resolve(this, level > 0.4f ? Ui.Success : level > 0.15f ? Ui.Warning : Ui.Danger), null, gauge.WithWidth(gauge.Width * level), 4, 4);
+    }
+
+    /// <summary>A sign post where a section of the track starts.</summary>
+    private void DrawSign(DrawingContext context, Point foot, string name, double scale)
+    {
+        var text = new FormattedText(name, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+            new Typeface(Typeface.Default.FontFamily, FontStyle.Normal, FontWeight.SemiBold), 11, Ui.Resolve(this, Ui.TextSecondary));
+        var post = new Pen(Ui.Resolve(this, Ui.BorderStrong), 2);
+        var top = foot - new Point(0, 3.2 * scale);
+        context.DrawLine(post, foot, top);
+        var board = new Rect(top.X - 1, top.Y, text.Width + 14, text.Height + 7);
+        context.DrawRectangle(Ui.Resolve(this, Ui.BgHud), new Pen(Ui.Resolve(this, Ui.BorderStrong), 1), board, 3, 3);
+        context.DrawText(text, new Point(board.X + 7, board.Y + 3.5));
+    }
+
+    /// <summary>The whole track, with the bodies on it and a bar chart of how far the population got.</summary>
+    private void DrawMap(DrawingContext context, ArenaFrame<TBody> frame, float finish)
+    {
+        var panel = new Rect(10, Bounds.Height - 62, Bounds.Width - 20, 52);
+        context.DrawRectangle(Ui.Resolve(this, Ui.BgHud), new Pen(Ui.Resolve(this, Ui.BorderStrong), 1), panel, 8, 8);
+        var inner = panel.Deflate(new Thickness(12, 6));
+        double X(float metres) => inner.X + Math.Clamp(metres / finish, 0, 1) * inner.Width;
+
+        if (frame.Reached is { Length: > 0 } reached)
+        {
+            var bins = new int[Math.Clamp((int)(inner.Width / 8), 10, 120)];
+            foreach (float distance in reached)
+                if (float.IsFinite(distance)) bins[(int)Math.Clamp(distance / finish * bins.Length, 0, bins.Length - 1)]++;
+            var bar = Ui.Resolve(this, Ui.AccentBorder);
+            double width = inner.Width / bins.Length, most = Math.Max(1, bins.Max());
+            for (int i = 0; i < bins.Length; i++)
+            {
+                if (bins[i] == 0) continue;
+                double height = Math.Max(2, Math.Sqrt(bins[i] / most) * inner.Height); // the root keeps single stragglers visible
+                context.FillRectangle(bar, new Rect(inner.X + i * width + 0.5, inner.Bottom - height, width - 1, height));
+            }
+        }
+
+        var ground = frame.Bodies[0].Ground;
+        int pieces = Math.Max(1, (int)(finish / ground.Spacing));
+        float low = float.PositiveInfinity, high = float.NegativeInfinity;
+        for (int i = 0; i <= pieces; i++) (low, high) = (Math.Min(low, ground.Point(i).Y), Math.Max(high, ground.Point(i).Y));
+        double Y(float height) => inner.Bottom - 4 - (height - low) / Math.Max(1, high - low) * (inner.Height - 12);
+        var road = new Pen(Ui.Resolve(this, Ui.TextMuted), 1.5);
+        for (int i = 0; i < pieces; i++)
+        {
+            Vector2 a = ground.Point(i), b = ground.Point(i + 1);
+            var pen = ground.SurfaceOf(i) switch { Surface.Mud => MudMapPen, Surface.Ice => IceMapPen, _ => road };
+            context.DrawLine(pen, new Point(X(a.X), Y(a.Y)), new Point(X(b.X), Y(b.Y)));
+        }
+        context.DrawLine(new Pen(FinishBrush, 2), new Point(X(finish), inner.Y), new Point(X(finish), inner.Bottom));
+
+        for (int i = frame.Bodies.Length - 1; i >= 0; i--)
+        {
+            float x = Math.Clamp(frame.Bodies[i].CenterX(), 0, finish);
+            var at = new Point(X(x), Y(ground.Height(x)) - 4);
+            if (i == 0) context.DrawEllipse(Ui.Resolve(this, Ui.AccentBright), new Pen(Brushes.White, 1.5), at, 4.5, 4.5);
+            else context.DrawEllipse(Ui.Resolve(this, frame.Bodies[i].Finished ? Ui.TextMuted : Ui.TextSecondary), null, at, 2.5, 2.5);
+        }
     }
 
     private static FormattedText Text(string text, IBrush brush) =>
