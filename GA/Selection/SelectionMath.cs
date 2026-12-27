@@ -17,7 +17,6 @@ internal static class SelectionMath
     /// <summary>Fills <paramref name="wheel"/> with the cumulative weights of <paramref name="weighting"/>; the last entry is the (always positive) total.</summary>
     public static void BuildWheel(IWeighting weighting, in SelectionContext population, double[] wheel)
     {
-        Array.Clear(wheel);
         weighting.Fill(in population, wheel);
         double total = 0;
         for (int i = 0; i < wheel.Length; i++)
@@ -112,9 +111,11 @@ internal static class SelectionMath
             double halfMin = min * 0.5;
             double scale = slope / range;
             int i = 0;
-            if (Vector.IsHardwareAccelerated && n >= Vector<double>.Count * 2)
+            if (Vector.IsHardwareAccelerated && n >= Vector<double>.Count * 2 && weights.Length >= n)
             {
                 int width = Vector<double>.Count;
+                ref double rs = ref MemoryMarshal.GetReference(scores);
+                ref double rw = ref MemoryMarshal.GetReference(weights);
                 var vHalf = new Vector<double>(0.5);
                 var vHalfMin = new Vector<double>(halfMin);
                 var vScale = new Vector<double>(scale);
@@ -122,10 +123,10 @@ internal static class SelectionMath
                 var vZero = Vector<double>.Zero;
                 for (; i <= n - width; i += width)
                 {
-                    var s = new Vector<double>(scores.Slice(i, width));
+                    var s = Vector.LoadUnsafe(ref rs, (nuint)i);
                     var finite = Vector.Equals(s - s, vZero); // true iff s is finite (neither Inf nor NaN)
                     var w = Vector.MaxNative(vZero, vOffset + (s * vHalf - vHalfMin) * vScale);
-                    Vector.ConditionalSelect(finite, w, vZero).CopyTo(weights.Slice(i, width));
+                    Vector.ConditionalSelect(finite, w, vZero).StoreUnsafe(ref rw, (nuint)i);
                 }
             }
             for (; i < n; i++)
@@ -178,12 +179,14 @@ internal static class SelectionMath
     private static int Find(double[] wheel, double point)
     {
         point = Math.Min(point, Math.BitDecrement(wheel[^1]));
+        ref double wheelRef = ref MemoryMarshal.GetArrayDataReference(wheel);
         int lo = 0, hi = wheel.Length - 1;
         while (lo < hi)
         {
             int mid = (lo + hi) >>> 1;
-            if (wheel[mid] > point) hi = mid;
-            else lo = mid + 1;
+            bool gt = Unsafe.Add(ref wheelRef, (nint)(uint)mid) > point;
+            hi = gt ? mid : hi;
+            lo = gt ? lo : mid + 1;
         }
         return lo;
     }

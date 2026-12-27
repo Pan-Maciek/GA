@@ -104,21 +104,61 @@ public sealed unsafe class PopulationStorage
         return ref *(_base + (nint)start * Stride<TGenome>());
     }
 
+    /// <summary>The first byte of individual <paramref name="i"/>'s record, using a JIT-constant stride when fixed-size.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ref byte Record<TGenome>(int i)
+        where TGenome : IGenome<TGenome>, allows ref struct
+    {
+        if ((uint)i >= (uint)Size) ThrowIndex(i);
+        return ref *(_base + (nint)i * Stride<TGenome>());
+    }
+
     /// <summary>
     /// Hints the CPU to start loading individual <paramref name="i"/>'s record (its first 8 cache lines) into cache, so a
     /// read a little later does not stall on memory. Changes nothing observable; does nothing without SSE.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void Prefetch(int i)
+    internal void Prefetch<TGenome>(int i)
+        where TGenome : IGenome<TGenome>, allows ref struct
     {
-        if (!Sse.IsSupported || _recordSize == 0) return;
-        byte* first = _base + (nint)i * _recordSize;
-        nint line = (nint)first & ~(nint)(CacheLine - 1), last = Math.Min((nint)(first + _recordSize - 1), line + 7 * CacheLine);
+        if (!Sse.IsSupported) return;
+        int stride = Stride<TGenome>();
+        if (stride == 0) return;
+        byte* first = _base + (nint)i * stride;
+        if (!TGenome.IsSized)
+        {
+            // _base is 64-byte aligned: multiples of 64 start on a cache-line boundary, and divisors of 64 never cross one.
+            if ((stride & (CacheLine - 1)) == 0)
+            {
+                int lines = Math.Min(stride / CacheLine, 8);
+                if (lines >= 1) Sse.Prefetch0(first);
+                if (lines >= 2) Sse.Prefetch0(first + 1 * CacheLine);
+                if (lines >= 3) Sse.Prefetch0(first + 2 * CacheLine);
+                if (lines >= 4) Sse.Prefetch0(first + 3 * CacheLine);
+                if (lines >= 5) Sse.Prefetch0(first + 4 * CacheLine);
+                if (lines >= 6) Sse.Prefetch0(first + 5 * CacheLine);
+                if (lines >= 7) Sse.Prefetch0(first + 6 * CacheLine);
+                if (lines >= 8) Sse.Prefetch0(first + 7 * CacheLine);
+                return;
+            }
+            if (stride < CacheLine && (CacheLine % stride) == 0)
+            {
+                Sse.Prefetch0(first);
+                return;
+            }
+        }
+        nint line = (nint)first & ~(nint)(CacheLine - 1), last = Math.Min((nint)(first + stride - 1), line + 7 * CacheLine);
         for (; line <= last; line += CacheLine) Sse.Prefetch0((void*)line);
     }
 
     /// <summary>All bytes of individual <paramref name="i"/>'s record.</summary>
     public Span<byte> RecordBytes(int i) => new(Unsafe.AsPointer(ref Record(i)), _recordSize);
+
+    /// <summary>All bytes of individual <paramref name="i"/>'s record, specialised with a JIT-constant stride when fixed-size.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal Span<byte> RecordBytes<TGenome>(int i)
+        where TGenome : IGenome<TGenome>, allows ref struct
+        => new(Unsafe.AsPointer(ref Record<TGenome>(i)), Stride<TGenome>());
 
     /// <summary>The records of all individuals.</summary>
     internal Span<byte> AllBytes => new(_base, _recordSize * Size);
@@ -129,8 +169,14 @@ public sealed unsafe class PopulationStorage
         where TGenome : IGenome<TGenome>, allows ref struct
     {
         CheckGenome<TGenome>();
-        return TGenome.Create(ref Record(i), _shape); // the default overload ignores the shape when not sized
+        return TGenome.Create(ref Record<TGenome>(i), _shape); // the default overload ignores the shape when not sized
     }
+
+    /// <summary>Creates a genome view over individual <paramref name="i"/> without re-checking the storage's genome type.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal TGenome ViewUnchecked<TGenome>(int i)
+        where TGenome : IGenome<TGenome>, allows ref struct
+        => TGenome.Create(ref Record<TGenome>(i), _shape);
 
     /// <summary>Copies individual <paramref name="from"/> into <paramref name="target"/>[<paramref name="to"/>]: one block copy of the record.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -151,8 +197,14 @@ public sealed unsafe class PopulationStorage
             return;
         }
         if (TGenome.RecordSize != _recordSize || TGenome.RecordSize != target._recordSize) ThrowRecordSizeMismatch();
-        Unsafe.CopyBlock(ref target.Record(to), ref Record(from), (uint)TGenome.RecordSize);
+        Unsafe.CopyBlock(ref target.Record<TGenome>(to), ref Record<TGenome>(from), (uint)TGenome.RecordSize);
     }
+
+    /// <summary>Like <see cref="CopyTo{TGenome}(int, PopulationStorage, int)"/> when the caller owns both storages.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void CopyToUnchecked<TGenome>(int from, PopulationStorage target, int to)
+        where TGenome : IGenome<TGenome>, allows ref struct
+        => Unsafe.CopyBlock(ref target.Record<TGenome>(to), ref Record<TGenome>(from), (uint)Stride<TGenome>());
 
     /// <summary>Throws unless the records are <typeparamref name="TGenome"/>'s: a JIT-time constant compare for genomes of fixed size.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

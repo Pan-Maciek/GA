@@ -235,7 +235,7 @@ public static class PermutationOperators
     internal static void CycleCrossover(ReadOnlySpan<int> a, ReadOnlySpan<int> b, Span<int> child, bool startWithA)
     {
         int n = CheckCuts(a, b, child, 0, 0);
-        using var scratch = new Scratch(n <= StackLimit ? stackalloc int[2 * StackLimit] : default, 2 * n);
+        using var scratch = new Scratch(n <= StackLimit ? stackalloc int[2 * n] : default, 2 * n);
         Span<int> result = scratch.Span[..n], position = scratch.Span[n..]; // position[v] = i + 1 when a[i] = v
         for (int i = 0; i < n; i++) position[a[i]] = i + 1;
         result.Fill(-1);

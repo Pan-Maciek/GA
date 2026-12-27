@@ -80,6 +80,7 @@ public partial class GeneticAlgorithm<TGenome>
         if (Vector.IsHardwareAccelerated && scores.Length >= Vector<double>.Count * 2 && !double.IsNaN(bestScore))
         {
             int width = Vector<double>.Count;
+            ref double rs = ref MemoryMarshal.GetReference(scores);
             var maxVals = new Vector<double>(bestScore);
             var maxIdx = Vector<long>.Zero;
             var curIdx = Vector<long>.Indices;
@@ -87,7 +88,7 @@ public partial class GeneticAlgorithm<TGenome>
 
             for (i = 0; i <= scores.Length - width; i += width)
             {
-                var v = new Vector<double>(scores.Slice(i, width));
+                var v = Vector.LoadUnsafe(ref rs, (nuint)i);
                 var gt = Vector.GreaterThan(v, maxVals);
                 maxVals = Vector.ConditionalSelect(gt, v, maxVals);
                 maxIdx = Vector.ConditionalSelect(gt, curIdx, maxIdx);

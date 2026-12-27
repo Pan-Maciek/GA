@@ -204,23 +204,25 @@ public static class IntegerOperators
             // |a − b| < 2^32, so dist·u + 2^31 fits 64 bits and rounds to at most dist. Branchless: the sign of a − b is random.
             ulong u32 = u >> 32;
             int i = 0;
-            if (typeof(T) == typeof(int) && Avx2.IsSupported && child.Length >= 8)
+            int len = child.Length;
+            if (typeof(T) == typeof(int) && Avx2.IsSupported && len >= 8 && a.Length >= len && b.Length >= len)
             {
-                ReadOnlySpan<int> ia = MemoryMarshal.Cast<T, int>(a), ib = MemoryMarshal.Cast<T, int>(b);
-                Span<int> ic = MemoryMarshal.Cast<T, int>(child);
+                ref int ra = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, int>(a));
+                ref int rb = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, int>(b));
+                ref int rc = ref MemoryMarshal.GetReference(MemoryMarshal.Cast<T, int>(child));
                 var vu = Vector256.Create(u32).AsUInt32(); // u in the even dwords, which vpmuludq multiplies
                 var half = Vector256.Create(1UL << 31);
-                for (; i <= ic.Length - 8; i += 8)
+                for (; i <= len - 8; i += 8)
                 {
-                    var va = Vector256.Create(ia.Slice(i, 8));
-                    var vb = Vector256.Create(ib.Slice(i, 8));
+                    var va = Vector256.LoadUnsafe(ref ra, (nuint)i);
+                    var vb = Vector256.LoadUnsafe(ref rb, (nuint)i);
                     var dist = (Avx2.Max(va, vb) - Avx2.Min(va, vb)).AsUInt32(); // |a − b|, exact as unsigned
                     // The high dword of dist·u + 2^31, for even elements and (shifted down) odd ones.
                     var even = (Avx2.Multiply(dist, vu) + half) >>> 32;
                     var odd = Avx2.Multiply((dist.AsUInt64() >>> 32).AsUInt32(), vu) + half;
                     var off = Avx2.Blend(even.AsInt32(), odd.AsInt32(), 0b1010_1010);
                     var neg = Avx2.CompareGreaterThan(vb, va); // all ones where a < b
-                    (vb + ((off ^ neg) - neg)).CopyTo(ic.Slice(i, 8));
+                    (vb + ((off ^ neg) - neg)).StoreUnsafe(ref rc, (nuint)i);
                 }
             }
             for (; i < child.Length; i++)

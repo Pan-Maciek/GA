@@ -16,15 +16,19 @@ internal sealed class ParallelChunkRunner
     private int _chunkSize;
     private int _chunks;
 
-    // Separate cache line from the read-only dispatch parameters above to avoid false sharing while workers start up.
+    // Set in RemainingParticipants only when the caller stops spinning and is about to block on _done.
+    private const int WaitingFlag = 1 << 30;
+
+    // Separate cache lines: read-only dispatch parameters above, hot work-stealing counter on its own line,
+    // and drain-end counters on a third line so finishing workers don't invalidate NextChunk.
     private MutableState _state;
 
-    [StructLayout(LayoutKind.Explicit, Size = 128)]
+    [StructLayout(LayoutKind.Explicit, Size = 192)]
     private struct MutableState
     {
         [FieldOffset(64)] public int NextChunk;
-        [FieldOffset(68)] public int RemainingParticipants;
-        [FieldOffset(72)] public long BusyTicks;
+        [FieldOffset(128)] public int RemainingParticipants;
+        [FieldOffset(136)] public long BusyTicks;
     }
 
     public ParallelChunkRunner(int maxWorkers)
@@ -105,7 +109,7 @@ internal sealed class ParallelChunkRunner
             {
                 if (left != 0) WaitForWorkers();
             }
-            else if (left == 0)
+            else if (left == WaitingFlag)
             {
                 _done.Release();
             }
@@ -114,18 +118,15 @@ internal sealed class ParallelChunkRunner
 
     private void WaitForWorkers()
     {
-        // Spin briefly in user mode before blocking on the semaphore: workers finishing right alongside the caller avoid a futex syscall.
+        // Spin briefly in user mode: when workers finish right alongside the caller, neither side touches the semaphore.
         var spin = new SpinWait();
         while (!spin.NextSpinWillYield)
         {
-            if (Volatile.Read(ref _state.RemainingParticipants) == 0)
-            {
-                // Drain the release token that the last worker posted (or is about to post).
-                _done.Wait();
-                return;
-            }
+            if (Volatile.Read(ref _state.RemainingParticipants) == 0) return;
             spin.SpinOnce();
         }
+        // Publish that the caller is going to block; if the last worker already finished, it won't release _done.
+        if (Interlocked.Or(ref _state.RemainingParticipants, WaitingFlag) == 0) return;
         _done.Wait();
     }
 

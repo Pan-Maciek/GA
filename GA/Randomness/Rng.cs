@@ -13,13 +13,27 @@ public struct Rng
     public Rng(ulong seed) : this(seed, 0, 0) { }
 
     public Rng(ulong seed, ulong stream, ulong index)
+        : this(StreamKey(seed, stream), index)
     {
-        ulong x = Mix(seed) ^ Mix(stream + 0x632BE59BD9B4E019UL) ^ Mix(index * 0x9E3779B97F4A7C15UL + 0x8CB92BA72F3D8DD7UL);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private Rng(ulong streamKey, ulong index)
+    {
+        ulong x = streamKey ^ Mix(index * 0x9E3779B97F4A7C15UL + 0x8CB92BA72F3D8DD7UL);
         _s0 = SplitMix(ref x);
         _s1 = SplitMix(ref x);
         _s2 = SplitMix(ref x);
         _s3 = SplitMix(ref x);
     }
+
+    /// <summary>Pre-mixes the loop-invariant seed and stream for <see cref="FromStreamKey"/>.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static ulong StreamKey(ulong seed, ulong stream) => Mix(seed) ^ Mix(stream + 0x632BE59BD9B4E019UL);
+
+    /// <summary>Equivalent to <c>new Rng(seed, stream, index)</c> with a precomputed <see cref="StreamKey"/>.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static Rng FromStreamKey(ulong streamKey, ulong index) => new(streamKey, index);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ulong NextUInt64()
@@ -94,14 +108,14 @@ public struct Rng
     {
         ulong raw = NextUInt64();
         int idx = (int)(raw & 127);
-        // Odd multiples of 2^-51 in (-1, 1), disjoint from the low 7 bits used for idx.
-        double u = (((long)raw >> 12) | 1L) * (1.0 / (1UL << 51));
-        double val = u * Ziggurat.W[idx];
-        return Math.Abs(val) < Ziggurat.X[idx + 1] ? val : NextGaussianSlow(idx, u, val);
+        // Odd multiples of 2^-51 in (-1, 1), disjoint from the low 7 bits used for idx; the exact 2^-51 factor is folded into WScale.
+        ref readonly ZigguratLayer layer = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Ziggurat.Layers), idx);
+        double val = (((long)raw >> 12) | 1L) * layer.WScale;
+        return Math.Abs(val) < layer.XNext ? val : NextGaussianSlow(idx, (long)raw < 0, val);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private double NextGaussianSlow(int idx, double u, double val)
+    private double NextGaussianSlow(int idx, bool negative, double val)
     {
         while (true)
         {
@@ -113,16 +127,17 @@ public struct Rng
                     tx = -Math.Log(1.0 - NextDouble()) * (1.0 / Ziggurat.R);
                     ty = -Math.Log(1.0 - NextDouble());
                 } while (ty + ty < tx * tx);
-                return u >= 0 ? Ziggurat.R + tx : -(Ziggurat.R + tx);
+                return negative ? -(Ziggurat.R + tx) : Ziggurat.R + tx;
             }
             if (Ziggurat.Y[idx] + NextDouble() * (Ziggurat.Y[idx + 1] - Ziggurat.Y[idx]) < Math.Exp(-0.5 * val * val))
                 return val;
 
             ulong raw = NextUInt64();
             idx = (int)(raw & 127);
-            u = (((long)raw >> 12) | 1L) * (1.0 / (1UL << 51));
-            val = u * Ziggurat.W[idx];
-            if (Math.Abs(val) < Ziggurat.X[idx + 1]) return val;
+            negative = (long)raw < 0;
+            ref readonly ZigguratLayer layer = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Ziggurat.Layers), idx);
+            val = (((long)raw >> 12) | 1L) * layer.WScale;
+            if (Math.Abs(val) < layer.XNext) return val;
         }
     }
 
@@ -132,9 +147,10 @@ public struct Rng
     {
         ulong raw = NextUInt64();
         int idx = (int)(raw & 255);
-        // Multiples of 2^-53 in [0, 1), from the 53 bits above the 8 used for idx and 3 unused.
-        double val = (long)(raw >> 11) * (1.0 / (1UL << 53)) * ExponentialZiggurat.W[idx];
-        return val < ExponentialZiggurat.X[idx + 1] ? val : NextExponentialSlow(idx, val);
+        // Multiples of 2^-53 in [0, 1), from the 53 bits above the 8 used for idx and 3 unused; the exact 2^-53 factor is folded into WScale.
+        ref readonly ZigguratLayer layer = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(ExponentialZiggurat.Layers), idx);
+        double val = (long)(raw >> 11) * layer.WScale;
+        return val < layer.XNext ? val : NextExponentialSlow(idx, val);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -149,38 +165,43 @@ public struct Rng
 
             ulong raw = NextUInt64();
             idx = (int)(raw & 255);
-            val = (long)(raw >> 11) * (1.0 / (1UL << 53)) * ExponentialZiggurat.W[idx];
-            if (val < ExponentialZiggurat.X[idx + 1]) return val;
+            ref readonly ZigguratLayer layer = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(ExponentialZiggurat.Layers), idx);
+            val = (long)(raw >> 11) * layer.WScale;
+            if (val < layer.XNext) return val;
         }
     }
+
+    private readonly record struct ZigguratLayer(double WScale, double XNext);
 
     /// <summary>Layers of equal area V under e^-x: layer i ≥ 1 spans x in [0, X[i]) and y in [Y[i], Y[i + 1]).</summary>
     private static class ExponentialZiggurat
     {
         public const double R = 7.69711747013104972;
         private const double V = 3.9496598225815571993e-3;
-        public static readonly double[] W = new double[256];
-        public static readonly double[] X = new double[257];
+        public static readonly ZigguratLayer[] Layers = new ZigguratLayer[256];
         public static readonly double[] Y = new double[257];
 
         static ExponentialZiggurat()
         {
+            double[] x = new double[257];
             double dn = R;
             double f = Math.Exp(-dn);
-            X[1] = dn;
+            x[1] = dn;
             Y[1] = f;
-            W[0] = V / f; // the base layer with its tail, as a rectangle of the same area
+            double w0 = V / f; // the base layer with its tail, as a rectangle of the same area
             for (int i = 2; i <= 255; i++)
             {
                 f += V / dn;
                 dn = -Math.Log(f);
-                X[i] = dn;
+                x[i] = dn;
                 Y[i] = f;
-                W[i - 1] = X[i - 1];
             }
-            W[255] = X[255];
-            X[256] = 0.0;
+            x[256] = 0.0;
             Y[256] = 1.0;
+            const double scale = 1.0 / (1UL << 53);
+            Layers[0] = new(w0 * scale, x[1]);
+            for (int i = 1; i <= 255; i++)
+                Layers[i] = new(x[i] * scale, x[i + 1]);
         }
     }
 
@@ -188,28 +209,30 @@ public struct Rng
     {
         public const double R = 3.442619855899;
         private const double V = 9.91256303526217e-3;
-        public static readonly double[] W = new double[128];
-        public static readonly double[] X = new double[129];
+        public static readonly ZigguratLayer[] Layers = new ZigguratLayer[128];
         public static readonly double[] Y = new double[129];
 
         static Ziggurat()
         {
+            double[] x = new double[129];
             double dn = R;
             double f = Math.Exp(-0.5 * dn * dn);
-            X[1] = dn;
+            x[1] = dn;
             Y[1] = f;
-            W[0] = V / f;
+            double w0 = V / f;
             for (int i = 2; i <= 127; i++)
             {
                 f += V / dn;
                 dn = Math.Sqrt(-2.0 * Math.Log(f));
-                X[i] = dn;
+                x[i] = dn;
                 Y[i] = f;
-                W[i - 1] = X[i - 1];
             }
-            W[127] = X[127];
-            X[128] = 0.0;
+            x[128] = 0.0;
             Y[128] = 1.0;
+            const double scale = 1.0 / (1UL << 51);
+            Layers[0] = new(w0 * scale, x[1]);
+            for (int i = 1; i <= 127; i++)
+                Layers[i] = new(x[i] * scale, x[i + 1]);
         }
     }
 

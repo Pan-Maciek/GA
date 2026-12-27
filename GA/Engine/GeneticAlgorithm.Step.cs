@@ -69,50 +69,54 @@ public partial class GeneticAlgorithm<TGenome>
 
     private void BreedRange(int start, int end)
     {
+        if (start >= end) return;
         float crossoverRate = Options.CrossoverRate;
         var selector = _selector;
         var population = CreateSelectionContext();
         int elite = _elite.Length;
         bool skipUnchanged = _parentA.Length > 0;
+        PopulationStorage current = _current, next = _next;
+        GeometricSkip mutationSkip = _mutationSkip;
+        ulong streamKey = Rng.StreamKey(_seed, (ulong)Generation);
         // Selection runs one child ahead and prefetches the parents it picked, so their records (random rows of the
         // population) are on their way into cache while the current child is bred. Each child has its own generator and
         // selectors are stateless per child, so the results are the same as selecting just in time.
-        var nextRng = new Rng(_seed, (ulong)Generation, (ulong)start);
-        var (nextA, nextB) = start < end ? selector.Select(in population, start - elite, ref nextRng) : default;
+        var nextRng = Rng.FromStreamKey(streamKey, (ulong)start);
+        var (nextA, nextB) = selector.Select(in population, start - elite, ref nextRng);
         for (int i = start; i < end; i++)
         {
             var rng = nextRng;
             var (pa, pb) = (nextA, nextB);
             if (i + 1 < end)
             {
-                nextRng = new Rng(_seed, (ulong)Generation, (ulong)(i + 1));
+                nextRng = Rng.FromStreamKey(streamKey, (ulong)(i + 1));
                 (nextA, nextB) = selector.Select(in population, i + 1 - elite, ref nextRng);
-                _current.Prefetch(nextA);
-                _current.Prefetch(nextB);
+                current.Prefetch<TGenome>(nextA);
+                current.Prefetch<TGenome>(nextB);
             }
-            TGenome child = _next.View<TGenome>(i);
+            TGenome child = next.ViewUnchecked<TGenome>(i);
 
             if (rng.NextFloat() < crossoverRate)
             {
-                TGenome.Crossover(_current.View<TGenome>(pa), _current.View<TGenome>(pb), child, ref rng);
+                TGenome.Crossover(current.ViewUnchecked<TGenome>(pa), current.ViewUnchecked<TGenome>(pb), child, ref rng);
             }
             else
             {
                 pb = pa;
-                _current.CopyTo<TGenome>(pa, _next, i);
+                current.CopyToUnchecked<TGenome>(pa, next, i);
             }
 
-            TGenome.Mutate(child, _mutationSkip, ref rng);
+            TGenome.Mutate(child, mutationSkip, ref rng);
             if (skipUnchanged) (_parentA[i], _parentB[i]) = (pa, pb);
         }
         // Repair and evaluate the chunk while it is still hot in cache.
-        _problem.Repair(_next, start, end, _seed, RepairStream(Generation + 1));
+        _problem.Repair(next, start, end, _seed, RepairStream(Generation + 1));
         if (_hashes.Length == 0)
         {
             EvaluateChildren(start, end);
             return;
         }
-        for (int i = start; i < end; i++) _hashes[i] = XxHash3.HashToUInt64(_next.RecordBytes(i));
+        for (int i = start; i < end; i++) _hashes[i] = XxHash3.HashToUInt64(next.RecordBytes<TGenome>(i));
     }
 
     /// <summary>Scores bred and repaired children, except unchanged ones when those are skipped.</summary>
@@ -147,9 +151,9 @@ public partial class GeneticAlgorithm<TGenome>
     /// <summary>The parent whose record is byte for byte the same as child <paramref name="i"/>'s, or -1.</summary>
     private int UnchangedFrom(int i)
     {
-        var child = _next.RecordBytes(i);
+        var child = _next.RecordBytes<TGenome>(i);
         int a = _parentA[i], b = _parentB[i];
-        if (child.SequenceEqual(_current.RecordBytes(a))) return a;
-        return b != a && child.SequenceEqual(_current.RecordBytes(b)) ? b : -1;
+        if (child.SequenceEqual(_current.RecordBytes<TGenome>(a))) return a;
+        return b != a && child.SequenceEqual(_current.RecordBytes<TGenome>(b)) ? b : -1;
     }
 }
