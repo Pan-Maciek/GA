@@ -419,7 +419,7 @@ public static class RealOperators
     {
         // The vector paths live in their own method, so this one stays small for short genes.
         if (Vector256.IsHardwareAccelerated
-            && ((typeof(T) == typeof(float) && child.Length >= 8) || (typeof(T) == typeof(double) && child.Length >= 4)))
+            && (typeof(T) == typeof(float) || typeof(T) == typeof(double)) && child.Length >= 4)
         {
             BlendWide(a, b, child, min, max, alpha, ref rng);
             return;
@@ -450,7 +450,22 @@ public static class RealOperators
                 var vMax = Vector256.Create((float)dMax);
                 var vNegAl = Vector256.Create(-(float)al);
                 var vSpan = Vector256.Create((float)spanFactor);
-                if (len >= 16)
+                if (len < 8)
+                {
+                    // One 8-lane step over the first four and the last four; where they overlap, the second store wins.
+                    // Everything is loaded before anything is stored, so the child may alias a parent.
+                    nuint tail = (nuint)(len - 4);
+                    var vx = Vector256.Create(Vector128.LoadUnsafe(ref ra), Vector128.LoadUnsafe(ref ra, tail));
+                    var vy = Vector256.Create(Vector128.LoadUnsafe(ref rb), Vector128.LoadUnsafe(ref rb, tail));
+                    var t = MulAdd(r.NextUnitVector256Single(), vSpan, vNegAl);
+                    var vlo = Vector256.MinNative(vx, vy);
+                    var vhi = Vector256.MaxNative(vy, vx);
+                    var v = Vector256.MaxNative(vMin, Vector256.MinNative(vMax, MulAdd(vhi - vlo, t, vlo)));
+                    v.GetLower().StoreUnsafe(ref rc);
+                    v.GetUpper().StoreUnsafe(ref rc, tail);
+                    i = len;
+                }
+                else if (len >= 16)
                 {
                     var simd = new Rng8x32(ref r);
                     for (; i <= len - 8; i += 8)
