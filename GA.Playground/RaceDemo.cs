@@ -168,9 +168,16 @@ public sealed class RacePage : RunPage
 
     private static readonly (string Name, Selection Selection)[] Selections =
     [
-        ("Tournament (2)", Selection.Tournament(2)), ("Tournament (7)", Selection.Tournament(7)), ("Roulette wheel", Selection.Proportional(Sampling.Independent)),
-        ("Stochastic universal", Selection.Proportional()), ("Rank", Selection.Rank()), ("Truncation (30%)", Selection.Truncation(0.3f)),
-        ("Truncation (2%)", Selection.Truncation(0.02)), ("Sigma scaled", Selection.SigmaScaled()),
+        ("Tournament (2)", Selection.Tournament(2)),
+        ("Tournament (2, no repl.)", Selection.Tournament(2, replacement: false)),
+        ("Tournament (7)", Selection.Tournament(7)),
+        ("Tournament (7, no repl.)", Selection.Tournament(7, replacement: false)),
+        ("Roulette wheel", Selection.Proportional(Sampling.Independent)),
+        ("Stochastic universal", Selection.Proportional()),
+        ("Rank", Selection.Rank()),
+        ("Truncation (30%)", Selection.Truncation(0.3f)),
+        ("Truncation (2%)", Selection.Truncation(0.02)),
+        ("Sigma scaled", Selection.SigmaScaled()),
     ];
 
     private static readonly (string Name, Func<float, IRate> Create)[] Rates =
@@ -206,7 +213,7 @@ public sealed class RacePage : RunPage
         _rate = AddEngineNumber("Mutation rate", 0, 1, 0.2, 0.01);
 
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,10,*"), RowDefinitions = new RowDefinitions("*,10,*") };
-        int[] selections = [0, 1, 2, 5];
+        int[] selections = [0, 1, 2, 7];
         for (int i = 0; i < Lanes; i++)
         {
             var lane = _lanes[i] = new Lane();

@@ -485,6 +485,11 @@ public static class Ui
         public const string Life = "M9.5 4 H14.5 V9 H9.5 Z M15 9.5 H20 V14.5 H15 Z M4 15 H9 V20 H4 Z M9.5 15 H14.5 V20 H9.5 Z M15 15 H20 V20 H15 Z";
         public const string Orbit = "M12 12 A4 4 0 1 0 12 12.01 M4 17 C2 13.5, 6 7.5, 13.5 5.2 C19.5 3.5, 22 6.5, 20 10 C18 13.5, 10.5 18.8, 5 18 M19 6 A1.3 1.3 0 1 0 19 6.01";
         public const string Light = "M12 3 A6 6 0 0 0 8 13.5 C8.8 14.3 9 15.2 9 16 H15 C15 15.2 15.2 14.3 16 13.5 A6 6 0 0 0 12 3 Z M9.5 19 H14.5 M10.5 21.5 H13.5";
+        public const string Arm = "M5 20 H13 M9 20 V17 M9 17 L6 11 L13 7 L18 11 M18 11 L21 9 M18 11 L20 14 M6 11 A1.4 1.4 0 1 0 6 11.01 M13 7 A1.4 1.4 0 1 0 13 7.01";
+        public const string Optics = "M12 4 C8.5 8, 8.5 16, 12 20 C15.5 16, 15.5 8, 12 4 Z M3 8 H9.5 M3 12 H9 M3 16 H9.5 M14.5 8 L21 12 L14.5 16 M15 12 H21";
+        public const string Lander = "M12 4 L17 9 L15.5 14 H8.5 L7 9 Z M9 14 L6 19 M15 14 L18 19 M4 20 H20 M10.5 14 L12 18 L13.5 14";
+        public const string Tree = "M12 21 V12 M12 12 L7 8 M12 12 L17 8 M12 15 L8 12 M12 15 L16 12 M12 3 C8 3, 5 6, 5.5 9.5 C5.8 12, 8.5 13, 12 13 C15.5 13, 18.2 12, 18.5 9.5 C19 6, 16 3, 12 3 Z";
+        public const string StringArt = "M12 3 A9 9 0 1 0 12 21 A9 9 0 1 0 12 3 Z M6 6 L18 18 M18 6 L6 18 M12 3 L19 15 M12 3 L5 15 M5 9 L19 9";
         public const string Race = "M5 4 V20 M5 5 H18 L16 9 L18 13 H5";
         public const string Play = "M7 5 L19 12 L7 19 Z";
         public const string Pause = "M7 5 H10 V19 H7 Z M14 5 H17 V19 H14 Z";

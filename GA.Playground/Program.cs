@@ -73,6 +73,11 @@ public sealed class MainView : UserControl
             new("Game of Life", "BitSet seeds", Ui.Icons.Life, new LifePage()),
             new("Orbital slingshot", "Gravity assist", Ui.Icons.Orbit, new OrbitPage()),
             new("Art gallery", "Raycast lights", Ui.Icons.Light, new LightPage()),
+            new("Robot arm", "MAP-Elites", Ui.Icons.Arm, new ArmPage()),
+            new("Optical lens", "NSGA-II Pareto", Ui.Icons.Optics, new OpticsPage()),
+            new("Lunar lander", "SHADE DE swarm", Ui.Icons.Lander, new LanderPage()),
+            new("Botanical forest", "MAP-Elites atlas", Ui.Icons.Tree, new TreePage()),
+            new("String art", "IslandModel loom", Ui.Icons.StringArt, new StringArtPage()),
             new("Selection race", "4-way compare", Ui.Icons.Race, new RacePage()),
         ];
 
