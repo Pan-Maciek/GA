@@ -143,6 +143,7 @@ public sealed partial class RunningProblem(CreatureSpecies species, float gravit
 
         Span<RagdollDrive> drives = stackalloc RagdollDrive[g.Drives.Length];
         for (int i = 0; i < drives.Length; i++) drives[i] = g.Drives[i].ToRagdoll();
+        if (species == CreatureSpecies.Human) SwingArms(drives);
         body.SetDrives(drives);
 
         switch (species)
@@ -161,6 +162,35 @@ public sealed partial class RunningProblem(CreatureSpecies species, float gravit
                 break;
         }
         body.Place();
+    }
+
+    /// <summary>
+    /// Ties the arms of the runner to the hips: they swing from the shoulder against the leg on the same side, with bent elbows.
+    /// Light arms matter so little for the score that evolution alone leaves them waving about. The genes still decide how far
+    /// they swing, how much the elbows are bent and, within limits, when.
+    /// </summary>
+    private static void SwingArms(Span<RagdollDrive> drives)
+    {
+        const float mostAmplitude = 1.3f; // of the genes
+        ref readonly var hip = ref drives[0];
+        ref var shoulder = ref drives[3];
+        ref var elbow = ref drives[4];
+
+        // The joints of the arms are half a stride behind those of the leg already
+        shoulder = new RagdollDrive
+        {
+            Phase = hip.Phase + 0.1f * (shoulder.Phase - 0.5f),
+            Amplitude = 0.6f + 0.5f * shoulder.Amplitude / mostAmplitude,
+            Bias = -0.4f + 0.15f * shoulder.Bias, // further back than forward
+            PitchGain = 0.15f * shoulder.PitchGain,
+        };
+        // Bends a little more in front of the body and opens behind it
+        elbow = new RagdollDrive
+        {
+            Phase = shoulder.Phase + 0.1f * (elbow.Phase - 0.5f),
+            Amplitude = 0.3f + 0.2f * elbow.Amplitude / mostAmplitude,
+            Bias = -0.1f + 0.25f * elbow.Bias,
+        };
     }
 
     /// <summary>Strides per second from a jog to a sprint.</summary>
@@ -268,7 +298,7 @@ public sealed partial class RunningProblem(CreatureSpecies species, float gravit
         Vector2 shoulder = new(0.03f, 1.40f), elbow = new(-0.01f, 1.11f), hand = new(0.30f, 1.16f);
         int upper = body.AddSegment(shoulder, elbow, 0.048f, 0.036f, 2.0f, SegmentKind.Arm, layer, friction: 0.5f);
         int fore = body.AddSegment(elbow, hand, 0.034f, 0.032f, 1.5f, SegmentKind.Arm, layer, friction: 0.5f);
-        body.AddJoint(torso, upper, shoulder, -1.0f, 1.0f, maxTorque: 45f, maxSpeed: 10f, driveIndex: 3, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
+        body.AddJoint(torso, upper, shoulder, -1.3f, 1.0f, maxTorque: 45f, maxSpeed: 10f, driveIndex: 3, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
         body.AddJoint(upper, fore, elbow, -0.8f, 0.7f, maxTorque: 25f, maxSpeed: 10f, driveIndex: 4, phaseOffset: phaseOffset, ownContactGroup: ownGroup, otherContactGroup: otherGroup);
     }
 
