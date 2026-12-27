@@ -731,6 +731,60 @@ the built-in weights never favour an infeasible genome over a feasible one.
 Every individual gets its own `Rng(seed, generation, index)`, with a separate stream for repair, so
 a run with the same seed is identical whether it runs in parallel or sequentially.
 
+### Island model
+`IslandModel<TGenome>` runs several `GeneticAlgorithm<TGenome>` subpopulations in parallel and periodically exchanges
+their best individuals. Keeping populations partially isolated preserves separate basins of attraction and avoids
+per-generation thread barriers between migrations.
+
+```csharp
+var islands = IslandModel.Create<Rastrigin>(
+    new IslandOptions { Count = 4, MigrationInterval = 25, MigrantCount = 1, Topology = MigrationTopology.Ring, Seed = 1 },
+    o => o with { PopulationSize = 50 });
+
+islands.Run(500);
+Console.WriteLine($"{islands.BestFitness} (from island {islands.BestIslandIndex}, {islands.Migrations} migrations)");
+```
+
+For problems with external data use `new IslandModel<MyGenome>(problem, options, configureIsland)`. Genomes sized at run
+time take a `GenomeShape`: `IslandModel.Create<Ones>(new Ones.Shape(12), options)`.
+
+To give each island different rates, selection pressure or population size (heterogeneous islands), pass a delegate that
+takes the island index:
+
+```csharp
+float[] scales = [0.5f, 1.0f, 1.5f, 2.5f];
+int[] tournaments = [7, 5, 3, 2];
+var islands = new IslandModel<Assignment>(problem,
+    new IslandOptions { Count = 4, MigrationInterval = 25, Topology = MigrationTopology.Ring, Seed = 1 },
+    (i, o) => o with
+    {
+        PopulationSize = 50,
+        Selection = Selection.Tournament(tournaments[i]),
+        MutationRate = Rate.Fixed(Math.Min(1f, 0.05f * scales[i])),
+    });
+```
+
+| `IslandOptions` | Default | Meaning |
+|---|---|---|
+| `Count` | `4` | Number of islands (`>= 1`); each island gets a distinct seed derived from `Seed` |
+| `MigrationInterval` | `25` | Generations between migrations (`0` disables automatic migration; `Migrate()` still works) |
+| `MigrantCount` | `1` | Distinct top individuals exported per island per migration |
+| `Topology` | `Ring` | `Ring` (`i -> i+1`), `BidirectionalRing` (`i <-> i±1`), `Random` (random single cycle per round, no self-migration), or `AllToAll` |
+| `Seed` | random | Master seed; derives per-island seeds and `Random` migration routing |
+| `Parallel` | `true` | Runs islands in parallel (with each island's internal `Parallel` off); `MaxDegreeOfParallelism` caps threads |
+| `MaxGenerations` / `MaxDuration` | problem's / none | Default generation budget and wall-clock limit for `Run` |
+
+Migration snapshots every island's top `MigrantCount` individuals before replacing the worst slots of each recipient
+(simultaneous exchange, so migrants never cascade across multiple hops in one round) and reuses the donor's already-computed
+fitness and constraint violation without re-evaluating. Seeded runs are bit-identical sequentially, in parallel, and between
+`Step()`-by-`Step()` and batched `Run()`; steady-state serial steps including migration allocate nothing.
+`Best`, `BestFitness`, `BestViolation`, `BestIsFeasible`, `BestIslandIndex`, `StagnantGenerations`, `SnapshotBest()`,
+`Elapsed`, `BestImproved`, `MigrationCompleted` and `GenerationCompleted` mirror `GeneticAlgorithm<TGenome>`.
+
+At equal evaluation budgets (300,000 evaluations, 10 seeds), 4-island rings cut the median optimality gap on 60-city
+quadratic assignment from `3.47%` to `1.92%` with swap+CX (10/10 seeds better) and from `15.50%` to `9.40%` with
+heterogeneous inversion+CX (10/10), and on 50-city TSP from `3.51%` to `2.01%` with 4×100 islands (8/10).
+
 ### Checkpoints
 A run can be saved and continued later, also in another process:
 

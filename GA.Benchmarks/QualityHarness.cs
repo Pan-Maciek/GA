@@ -20,7 +20,11 @@ public static class QualityHarness
 {
     private static readonly long[] Budgets = [10_000, 30_000, 100_000, 300_000, 1_000_000, 3_000_000, 10_000_000];
 
-    private sealed record Config(string Name, Func<GaOptions, GaOptions> Change);
+    private sealed record Config(
+        string Name,
+        Func<GaOptions, GaOptions> Change,
+        IslandOptions? Islands = null,
+        Func<int, GaOptions, GaOptions>? PerIsland = null);
 
     private static Config[] Set(string name) => name switch
     {
@@ -46,7 +50,27 @@ public static class QualityHarness
             new("population 100, both", o => Stagnation(WithPopulation(o, 100)) with { MutateDuplicates = true })],
         "scale" => [new("defaults", o => o), .. new[] { 0.3f, 0.4f, 0.5f, 0.6f, 0.7f }.Select(f =>
             new Config($"mutation rate x{f}", o => Scale(o, f)))],
-        _ => throw new ArgumentException("Usage: quality [defaults|population|pressure|tournament|rates|scale|diversity] [--problem NAME] [--seeds N] [--evals N] [--threads N]"),
+        "islands" => [
+            new("defaults", o => o),
+            new("4x(P/4) ring, every 25", o => WithPopulation(o, Math.Max(8, o.PopulationSize / 4)),
+                new IslandOptions { Count = 4, MigrationInterval = 25, MigrantCount = 1, Topology = MigrationTopology.Ring }),
+            new("4x(P/4) ring, every 50", o => WithPopulation(o, Math.Max(8, o.PopulationSize / 4)),
+                new IslandOptions { Count = 4, MigrationInterval = 50, MigrantCount = 1, Topology = MigrationTopology.Ring }),
+            new("4x(P/4) bidir, every 25", o => WithPopulation(o, Math.Max(8, o.PopulationSize / 4)),
+                new IslandOptions { Count = 4, MigrationInterval = 25, MigrantCount = 1, Topology = MigrationTopology.BidirectionalRing }),
+            new("4x(P/4) random, every 25", o => WithPopulation(o, Math.Max(8, o.PopulationSize / 4)),
+                new IslandOptions { Count = 4, MigrationInterval = 25, MigrantCount = 1, Topology = MigrationTopology.Random }),
+            new("4x(P/4) all-to-all, every 25", o => WithPopulation(o, Math.Max(8, o.PopulationSize / 4)),
+                new IslandOptions { Count = 4, MigrationInterval = 25, MigrantCount = 1, Topology = MigrationTopology.AllToAll }),
+            new("8x(P/8) ring, every 25", o => WithPopulation(o, Math.Max(8, o.PopulationSize / 8)),
+                new IslandOptions { Count = 8, MigrationInterval = 25, MigrantCount = 1, Topology = MigrationTopology.Ring }),
+            new("4x(P/4) hetero ring, every 25", o => o,
+                new IslandOptions { Count = 4, MigrationInterval = 25, MigrantCount = 1, Topology = MigrationTopology.Ring },
+                HeterogeneousIsland),
+            new("4x(P/2) ring, every 25", o => WithPopulation(o, Math.Max(8, o.PopulationSize / 2)),
+                new IslandOptions { Count = 4, MigrationInterval = 25, MigrantCount = 1, Topology = MigrationTopology.Ring }),
+        ],
+        _ => throw new ArgumentException("Usage: quality [defaults|population|pressure|tournament|rates|scale|diversity|islands] [--problem NAME] [--seeds N] [--evals N] [--threads N]"),
     };
 
     /// <summary>Only the population changes; the elite stays 1% of it, as in the generated defaults. The tournament size stays.</summary>
@@ -60,6 +84,17 @@ public static class QualityHarness
     {
         float normal = o.MutationRate!.Get(new RateContext(0, o.MaxGenerations, 0, 1));
         return o with { MutationRate = Rate.Stagnation(normal, Math.Min(1, normal * 3), after: 50) };
+    }
+
+    private static GaOptions HeterogeneousIsland(int index, GaOptions o)
+    {
+        float[] scales = [0.5f, 1.0f, 1.5f, 2.5f];
+        int[] tournaments = [7, 5, 3, 2];
+        int slot = index % scales.Length;
+        return Scale(WithPopulation(o, Math.Max(8, o.PopulationSize / 4)), scales[slot]) with
+        {
+            Selection = Selection.Tournament(tournaments[slot]),
+        };
     }
 
     public static void Run(string[] args)
@@ -157,16 +192,35 @@ public static class QualityHarness
         Parallel.For(0, configs.Length * seeds, new ParallelOptions { MaxDegreeOfParallelism = threads }, k =>
         {
             int c = k / seeds, s = k % seeds;
-            GaOptions Configure(GaOptions o) => configs[c].Change(o) with { Seed = (ulong)s, Parallel = false };
-            var ga = new GeneticAlgorithm<TGenome>(problem(s), Configure);
-            int children = ga.PopulationSize - ga.Options.EliteCount;
-            long used = ga.PopulationSize;
-            for (int b = 0; b < budgets.Length; b++)
+            var cfg = configs[c];
+            if (cfg.Islands is IslandOptions islandOpts)
             {
-                // Stops before the budget is exceeded, so larger populations get no extra evaluations.
-                for (; used + children <= budgets[b]; used += children) ga.Step();
-                // An infeasible best is worth nothing, whatever its fitness.
-                gaps[c, s, b] = ga.BestIsFeasible ? gap(s, ga.BestFitness) : double.PositiveInfinity;
+                var model = new IslandModel<TGenome>(
+                    problem(s),
+                    islandOpts with { Seed = (ulong)s, Parallel = false },
+                    (i, o) => cfg.PerIsland is not null ? cfg.PerIsland(i, o) : cfg.Change(o));
+                int children = 0;
+                foreach (var isl in model.Islands) children += isl.PopulationSize - isl.Options.EliteCount;
+                long used = model.TotalPopulationSize;
+                for (int b = 0; b < budgets.Length; b++)
+                {
+                    for (; used + children <= budgets[b]; used += children) model.Step();
+                    gaps[c, s, b] = model.BestIsFeasible ? gap(s, model.BestFitness) : double.PositiveInfinity;
+                }
+            }
+            else
+            {
+                GaOptions Configure(GaOptions o) => cfg.Change(o) with { Seed = (ulong)s, Parallel = false };
+                var ga = new GeneticAlgorithm<TGenome>(problem(s), Configure);
+                int children = ga.PopulationSize - ga.Options.EliteCount;
+                long used = ga.PopulationSize;
+                for (int b = 0; b < budgets.Length; b++)
+                {
+                    // Stops before the budget is exceeded, so larger populations get no extra evaluations.
+                    for (; used + children <= budgets[b]; used += children) ga.Step();
+                    // An infeasible best is worth nothing, whatever its fitness.
+                    gaps[c, s, b] = ga.BestIsFeasible ? gap(s, ga.BestFitness) : double.PositiveInfinity;
+                }
             }
         });
 

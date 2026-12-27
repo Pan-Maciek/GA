@@ -249,6 +249,14 @@ public partial class GeneticAlgorithm<TGenome>
 
     /// <summary>Total constraint violations (0 = feasible) of the current population.</summary>
     public ReadOnlySpan<double> Violations => _constrained ? _violations : ZeroViolations.Get(_scores.Length);
+
+    internal double BestCanonicalScore => _bestScore;
+    internal int BestGeneration => _bestGeneration;
+    internal bool Minimize => _minimize;
+    internal bool Constrained => _constrained;
+
+    internal void CopyBestTo(PopulationStorage destination, int destinationIndex)
+        => _bestStore.CopyTo<TGenome>(0, destination, destinationIndex);
 }
 
 internal static class ZeroViolations
