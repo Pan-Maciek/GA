@@ -878,6 +878,51 @@ descending. Use `GetObjective(i, m)`, `GetObjectives(i, span)`, `GetRank(i)`, `G
 runs are bit-identical sequentially, in parallel, and between `Step()` and `Run()`; steady-state serial generations
 (including `Hypervolume2D`) allocate nothing.
 
+### Quality-Diversity (MAP-Elites)
+To illuminate a diverse repertoire of high-performing solutions rather than a single optimum, add one or more
+`[Descriptor(min, max, Bins = ...)]` members alongside `[Fitness]` in an `[Evaluate]` result struct. The source
+generator implements `IQualityDiversityProblem<TGenome>` (which inherits `IProblem<TGenome>`, so the exact same
+problem also runs in `GeneticAlgorithm`, `IslandModel` and `DifferentialEvolution`), with full support for
+`[Constraint]` (Deb's feasibility rules per cell), `[Workspace]`, `[Repair]`, `[Initialize]`, `[Options]` and
+runtime-sized `[Shape]` genomes.
+
+```csharp
+public readonly record struct ArmResult(
+    [Fitness(Goal.Minimize)] double AngleVariance,
+    [Descriptor(-1, 1, Bins = 15)] double TipX,
+    [Descriptor(-1, 1, Bins = 15)] double TipY);
+
+[Problem]
+public sealed partial class PlanarArmProblem
+{
+    [Evaluate]
+    public ArmResult Evaluate(PlanarArm arm) => new(variance, tipX, tipY);
+}
+
+var qd = new MapElites<PlanarArm>(new PlanarArmProblem(), new MapElitesOptions { BatchSize = 64, Seed = 1 });
+qd.Run(250);
+Console.WriteLine($"Filled {qd.FilledCells}/{qd.CellCount} ({qd.Coverage:P1}), QD-Score={qd.ComputeQdScore(10):F1}, Best={qd.BestFitness:F4}");
+```
+
+| `MapElitesOptions` | Default | Meaning |
+|---|---|---|
+| `BatchSize` | problem's default (at least 16) | Offspring bred and evaluated per `Step()` (`>= 1`) |
+| `InitialPopulationSize` | `2 * BatchSize` | Random initial individuals used to seed the archive (`>= 1`) |
+| `Bins` | each `[Descriptor]`'s `Bins` (default 10) | Optional runtime override of bin counts per descriptor axis |
+| `ClampDescriptors` | `true` | Clamp out-of-range descriptors to the boundary bin (`false` discards them; NaN is always discarded) |
+| `CrossoverRate` | `0.5` | Probability of crossing two distinct random archive elites instead of cloning one |
+| `MutationRate` | problem/genome default | `IRate` schedule (supports `Rate.Fixed`, `Rate.Decay`, `Rate.Stagnation`) |
+| `Seed` | random | Seed for reproducible sequential and parallel runs |
+| `Parallel` | `true` | Runs batch breeding, repair and evaluation in parallel; `MaxDegreeOfParallelism` caps threads |
+| `MaxGenerations` / `MaxDuration` | problem's / none | Default batch budget and wall-clock limit for `Run` |
+
+`MapElites<TGenome>` stores the entire grid in a flat `PopulationStorage` and tracks occupied cells densely in
+`FilledCellIndices`, giving `O(1)` elite sampling and `O(FilledCells)` metrics (`Coverage`, `QdScore`,
+`ComputeQdScore(offset)`). Inspect niches via `IsOccupied`, `GetCellIndex`, `GetCoordinates`, `LocateCell`,
+`GetElite`, `GetFitness`, `GetViolation`, `GetDescriptors`, `SnapshotCell`, `SnapshotBest`, `SnapshotArchive`, and
+`Inject`. Seeded runs are bit-identical sequentially, in parallel, and between `Step()` and `Run()`; steady-state
+serial steps (including `ComputeQdScore`, `LocateCell`, `GetCoordinates`, and `Inject`) allocate nothing.
+
 ### Checkpoints
 A run can be saved and continued later, also in another process:
 
@@ -936,7 +981,7 @@ interruption. Both methods also take a `Stream`, and genomes with their own `[Fi
 | GA048 | Invalid `bool` / `BitSet` gene: `[Binary]`, `[Domain]`, `ref` or `Span<bool>` shape, missing `Length`, or a `BitSet` with a setter |
 | GA049 | Invalid struct gene with its own fields: `[Domain]` on the gene, on a `bool` / enum field or on a nested struct, an enum without members, or a struct from another project |
 | GA051 (suggestion) | No code in the project writes through a `Span<T>` gene, so it can be a `ReadOnlySpan<T>`. Found by an analyzer that looks at the whole project, so some IDEs show it only with full solution analysis on |
-| GA052 | Invalid `[Evaluate]` method: wrong parameters, no struct returned, not one `[Fitness]` or at least two `[Objective]` members (or both combined), `[Objective]` outside an `[Evaluate]` struct, or a member that isn't a readable `float`, `double` or `int` |
+| GA052 | Invalid `[Evaluate]` method: wrong parameters, no struct returned, not one `[Fitness]` (with optional `[Descriptor]`) or at least two `[Objective]` members, combining `[Objective]` with `[Fitness]` or `[Descriptor]`, invalid `[Descriptor]` bounds/`Bins`, `[Objective]`/`[Descriptor]` outside an `[Evaluate]` struct, or a member that isn't a readable `float`, `double` or `int` |
 | GA053 | Invalid `[Workspace]`: a method with parameters or a value type as result, a duplicate name, or a parameter that matches no workspace, several, or the same one as another parameter |
 | GA059 | Invalid variable-length gene: `MaxLength` on a permutation, binary, `bool`, `BitSet`, nested genome or single-value gene; `Length` together with `MaxLength`; `MinLength` without `MaxLength`; `MaxLength` below 1 or `MinLength` outside [0, `MaxLength`]; `[LengthMutation]` without `MaxLength` or with a probability outside [0, 1] |
 | GA060 | A custom or permutation operator on a variable-length gene |
@@ -951,7 +996,6 @@ so the genome keeps implementing `IGenome<T>` and you see the GA diagnostic rath
 "partial member has no implementation" or CS0311 errors at every use site.
 
 ## Roadmap
-- Quality-diversity `[Descriptor]` members in the struct of `[Evaluate]` for niching / MAP-Elites
 - Per-item domains for `Span` genes (e.g. a different max count per item)
 - Problem-aware operators (e.g. `[Mutation] void TwoOpt(Tour g, ref Rng rng)` on the problem)
 - User-written `[BatchFitness]` for SIMD/GPU evaluation of a whole chunk

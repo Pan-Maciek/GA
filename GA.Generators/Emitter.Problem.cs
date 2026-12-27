@@ -35,6 +35,11 @@ internal static partial class Emitter
             else
             {
                 w.Line($"//   {genome,-24} with {f.MethodName}({f.ArgumentPrefix}{genome}){(f.FitnessMember is null ? "" : "." + f.FitnessMember)}, {(f.Minimize ? "minimized" : "maximized")}");
+                if (f.HasDescriptors)
+                {
+                    string descList = string.Join(", ", f.Descriptors.Select(d => $"{d.DisplayName} [{Number(d.Min)}, {Number(d.Max)}] ({d.Bins} bins)"));
+                    w.Line($"//   {"",-24}   descriptors: {descList}");
+                }
             }
             var (ownConstraints, repair, random, init) = For(f);
             var constraints = f.ConstraintMembers.Select(c => $"{f.MethodName}.{c}").Concat(ownConstraints.Select(c => c.MethodName)).ToList();
@@ -55,14 +60,14 @@ internal static partial class Emitter
             // -----------------------------------------------------------------------------
             """);
         w.Line(GeneratedCode);
-        string interfaces = string.Join(", ", model.Fitness.Select(f => ProblemInterface(f)));
+        string interfaces = string.Join(", ", model.Fitness.Select(f => DeclaredProblemInterface(f)));
         w.Line(model.Fitness.Length == 0 ? $"partial class {model.Name}" : $"partial class {model.Name} : {interfaces}");
         w.Open();
         for (int fi = 0; fi < model.Fitness.Length; fi++)
         {
             var f = model.Fitness[fi];
             if (fi > 0) w.Line();
-            string iface = ProblemInterface(f);
+            string iface = BaseProblemInterface(f);
             string signature = $"{f.MethodName}({ShortName(f.GenomeType!)})";
             var options = model.Options.FirstOrDefault(o => o.GenomeType == f.GenomeType)
                 ?? model.Options.FirstOrDefault(o => o.GenomeType is null);
@@ -72,12 +77,14 @@ internal static partial class Emitter
                 : shape.MethodName is { } method ? $"this.{method}().RecommendedOptions"
                 : $"(({iface})this).CreateShape()!.RecommendedOptions";
             var (expr, doc) = OptionsCall(options, f.GenomeType!, receiver: "this", shapeDefaults);
+            var (constraints, repair, randomize, initialize) = For(f);
             if (f.IsMultiObjective)
                 EmitMultiObjectiveMembers(w, f.GenomeType!, f, fi, signature, expr, doc, sized);
             else
                 EmitProblemMembers(w, f.GenomeType!, f, receiver: "this", signature, expr, doc, explicitInterface: true, sized);
+            if (f.HasDescriptors)
+                EmitQualityDiversityMembers(w, f.GenomeType!, f, fi, signature, constraints, sized);
             if (shape is not null) EmitCreateShape(w, iface, f.GenomeType!, shape.MethodName);
-            var (constraints, repair, randomize, initialize) = For(f);
             EmitConstraintMembers(w, iface, f.GenomeType!, f, constraints, sized);
             if (repair is not null)
                 EmitRepair(w, iface, f.GenomeType!, repair, sized);
@@ -102,8 +109,58 @@ internal static partial class Emitter
         return w.ToString();
     }
 
-    private static string ProblemInterface(FitnessModel f) =>
+    private static string DeclaredProblemInterface(FitnessModel f) =>
+        f.IsMultiObjective ? $"global::GA.IMultiObjectiveProblem<{f.GenomeType}>"
+        : f.HasDescriptors ? $"global::GA.IQualityDiversityProblem<{f.GenomeType}>"
+        : $"global::GA.IProblem<{f.GenomeType}>";
+
+    /// <summary>The interface that declares Goal, CreateOptions, CreateShape, HasConstraints, Repair, Initialize and Randomize.</summary>
+    private static string BaseProblemInterface(FitnessModel f) =>
         f.IsMultiObjective ? $"global::GA.IMultiObjectiveProblem<{f.GenomeType}>" : $"global::GA.IProblem<{f.GenomeType}>";
+
+    /// <summary>Emits DescriptorCount, Descriptors and the fused QD Evaluate loop of <c>IQualityDiversityProblem&lt;TGenome&gt;</c>.</summary>
+    private static void EmitQualityDiversityMembers(
+        CodeWriter w, string genomeType, FitnessModel f, int index, string signature,
+        List<ConstraintModel> constraints, bool sized)
+    {
+        string iface = $"global::GA.IQualityDiversityProblem<{genomeType}>";
+        string field = $"__Descriptors_{index}";
+        string axesInit = string.Join(", ", f.Descriptors.Select(d =>
+            $"new global::GA.DescriptorAxis(\"{EscapeString(d.DisplayName)}\", {Literal(d.Min, "double")}, {Literal(d.Max, "double")}, {d.Bins.ToString(CultureInfo.InvariantCulture)})"));
+        bool hasConstraints = constraints.Count > 0 || f.ConstraintMembers.Length > 0;
+        var workspaces = f.Extra.Workspaces.Concat(constraints.SelectMany(c => c.Extra.Workspaces)).ToList();
+
+        w.Block($$"""
+
+            private static readonly global::GA.DescriptorAxis[] {{field}} = [{{axesInit}}];
+
+            /// <summary>Number of <c>[Descriptor]</c> members returned by <c>{{Xml(signature)}}</c>.</summary>
+            int {{iface}}.DescriptorCount => {{f.Descriptors.Length}};
+
+            /// <summary>Grid axes of the <c>[Descriptor]</c> members returned by <c>{{Xml(signature)}}</c>.</summary>
+            global::System.ReadOnlySpan<global::GA.DescriptorAxis> {{iface}}.Descriptors => {{field}};
+
+            /// <summary>Scores, descriptors and violations of individuals [<paramref name="start"/>, <paramref name="end"/>) with one call of <c>{{Xml(signature)}}</c> each.</summary>
+            void {{iface}}.Evaluate(global::GA.PopulationStorage population, global::System.Span<double> scores, global::System.Span<double> descriptors, global::System.Span<double> violations, int start, int end)
+            """);
+        w.Open();
+        OpenLoop(w, genomeType, workspaces, sized);
+        EmitScore(w, f, "this");
+        w.Line($"int descRow = i * {f.Descriptors.Length};");
+        for (int d = 0; d < f.Descriptors.Length; d++)
+            w.Line($"descriptors[descRow + {d}] = (double)result.{f.Descriptors[d].MemberName};");
+        if (hasConstraints)
+        {
+            w.Line("double total = 0;");
+            foreach (string member in f.ConstraintMembers)
+                w.Line($"total += __Violation(result.{member});");
+            foreach (var c in constraints)
+                w.Line($"total += __Violation(this.{c.MethodName}({c.ArgumentPrefix}genome{c.Extra.Text}));");
+            w.Line("violations[i] = total;");
+        }
+        w.Close();
+        w.Close();
+    }
 
     /// <summary>Emits ObjectiveCount, Goals, ObjectiveNames, CreateOptions and the batched Evaluate loop of <c>IMultiObjectiveProblem&lt;TGenome&gt;</c>.</summary>
     private static void EmitMultiObjectiveMembers(

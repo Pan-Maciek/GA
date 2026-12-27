@@ -154,6 +154,11 @@ internal sealed record StubModel(string Name, AccessorsModel Accessors, string R
 /// <param name="DisplayName">Unescaped member name for <c>IMultiObjectiveProblem.ObjectiveNames</c>.</param>
 internal sealed record ObjectiveModel(string MemberName, string DisplayName, bool Minimize);
 
+/// <summary>One [Descriptor] member of a Quality-Diversity [Evaluate] result struct.</summary>
+/// <param name="MemberName">C#-escaped member identifier (e.g. <c>@class</c>).</param>
+/// <param name="DisplayName">Unescaped member name for <c>DescriptorAxis.Name</c>.</param>
+internal sealed record DescriptorModel(string MemberName, string DisplayName, double Min, double Max, int Bins);
+
 /// <summary>
 /// A [Fitness] or [Evaluate] method. On a genome (shortcut) <see cref="GenomeType"/> is null; on a problem it is the
 /// fully qualified genome type taken from the method's single parameter.
@@ -161,11 +166,14 @@ internal sealed record ObjectiveModel(string MemberName, string DisplayName, boo
 /// <param name="FitnessMember">For a single-objective [Evaluate] method: the [Fitness] member of the returned struct; null otherwise.</param>
 /// <param name="ConstraintMembers">For an [Evaluate] method: the [Constraint] members of the returned struct.</param>
 /// <param name="Objectives">For a multi-objective [Evaluate] method: the [Objective] members of the returned struct (at least 2); empty otherwise.</param>
+/// <param name="Descriptors">For a Quality-Diversity [Evaluate] method: the [Descriptor] members of the returned struct; empty otherwise.</param>
 internal sealed record FitnessModel(
     string MethodName, string? GenomeType, string ArgumentPrefix, bool Minimize, ExtraArguments Extra = default,
-    string? FitnessMember = null, EquatableArray<string> ConstraintMembers = default, EquatableArray<ObjectiveModel> Objectives = default)
+    string? FitnessMember = null, EquatableArray<string> ConstraintMembers = default, EquatableArray<ObjectiveModel> Objectives = default,
+    EquatableArray<DescriptorModel> Descriptors = default)
 {
     public bool IsMultiObjective => Objectives.Length > 0;
+    public bool HasDescriptors => Descriptors.Length > 0;
 }
 
 /// <summary>What a problem method takes after the genome.</summary>

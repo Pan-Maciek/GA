@@ -11,7 +11,9 @@ namespace GA;
 /// </summary>
 /// <remarks>
 /// The struct declares either a single <c>[Fitness]</c> member (for single-objective engines via
-/// <see cref="IProblem{TGenome}"/>) or two or more <c>[Objective]</c> members (for multi-objective engines such as
+/// <see cref="IProblem{TGenome}"/>, optionally accompanied by one or more <c>[Descriptor]</c> members for
+/// Quality-Diversity illumination via <see cref="IQualityDiversityProblem{TGenome}"/> and
+/// <see cref="MapElites{TGenome}"/>) or two or more <c>[Objective]</c> members (for multi-objective engines such as
 /// <see cref="Nsga2{TGenome}"/> via <see cref="IMultiObjectiveProblem{TGenome}"/>), plus any number of
 /// <c>[Constraint]</c> fields, properties or record parameters of type <c>float</c>, <c>double</c> or <c>int</c>.
 /// Each constraint follows the rules of <see cref="ConstraintAttribute"/> on its own: &lt;= 0 is satisfied. Other
