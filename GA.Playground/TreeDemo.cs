@@ -622,11 +622,11 @@ public sealed class TreePage : RunPage
 {
     private readonly TreeSpecimenCanvas _specimen = new();
     private readonly TreeAtlasCanvas _atlas = new();
-    private readonly QdMetricChart _covChart = new(coverageMode: true) { Height = 74 };
-    private readonly QdMetricChart _qdChart = new(coverageMode: false) { Height = 74 };
+    private readonly QdMetricChart _covChart = new(coverageMode: true) { Height = 80 };
+    private readonly QdMetricChart _qdChart = new(coverageMode: false) { Height = 80 };
 
-    private readonly TextBlock _batches = Value(), _coverage = Value(highlight: true), _feasible = Value(), _qdScore = Value();
-    private readonly TextBlock _bestVit = Value(), _evals = Value(), _batchTime = Value(), _elapsed = Value();
+    private readonly TextBlock _batches = Ui.KpiValue(), _coverage = Ui.KpiValue(highlight: true), _feasible = Ui.KpiValue(), _qdScore = Ui.KpiValue();
+    private readonly TextBlock _bestVit = Ui.KpiValue(), _evals = Ui.KpiValue(), _batchTime = Ui.KpiValue(), _elapsed = Ui.KpiValue();
 
     private readonly ComboBox _biome;
     private readonly NumericUpDown _sunAngle, _windLoad, _bins, _batchSize, _mutationRate;
@@ -636,6 +636,8 @@ public sealed class TreePage : RunPage
     private int _selectedCell = -1;
     private bool _pinned;
     private TreeArchiveFrame? _lastFrame;
+
+    protected override string EngineBadge => "MAP-Elites";
 
     public TreePage() : base(generationsPerSecond: 60)
     {
@@ -678,13 +680,14 @@ public sealed class TreePage : RunPage
 
         var stage = new Grid { ColumnDefinitions = new ColumnDefinitions("1.2*,12,1.15*") };
         var specCard = Group("Sunlit specimen (live wind sway)", _specimen);
-        var atlasCard = Group("MAP-Elites illustrated botanical field guide", _atlas);
+        var atlasCard = Group("Botanical field guide", _atlas,
+            headerRight: Ui.HintBadge("Hover or click species"));
         Grid.SetColumn(specCard, 0);
         Grid.SetColumn(atlasCard, 2);
         stage.Children.Add(specCard);
         stage.Children.Add(atlasCard);
 
-        var kpis = BuildKpiStrip(
+        var kpis = Ui.KpiStrip(
             ("Batches", _batches),
             ("Atlas coverage", _coverage),
             ("Feasible species", _feasible),
@@ -694,7 +697,7 @@ public sealed class TreePage : RunPage
             ("Time / batch", _batchTime),
             ("Elapsed", _elapsed));
 
-        var logToggle = BuildLogXToggle(logX => { _covChart.LogX = logX; _qdChart.LogX = logX; });
+        var logToggle = Ui.LogXToggle(logX => { _covChart.LogX = logX; _qdChart.LogX = logX; });
         var charts = new Grid { ColumnDefinitions = new ColumnDefinitions("*,10,*") };
         var c1 = Group("Species coverage (%)", _covChart);
         var c2 = Group("Quality-Diversity score", _qdChart, headerRight: logToggle);
@@ -844,38 +847,5 @@ public sealed class TreePage : RunPage
         _bestVit.Text = double.IsFinite(f.BestVitality) ? f.BestVitality.ToString("0.000", CultureInfo.InvariantCulture) : "–";
         if (f.BatchMs > 0) _batchTime.Text = f.BatchMs.ToString("0.00", CultureInfo.InvariantCulture) + " ms";
         _elapsed.Text = f.Elapsed.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture) + " s";
-    }
-
-    private static TextBlock Value(bool highlight = false)
-    {
-        var tb = new TextBlock { Text = "–", FontSize = 14, FontWeight = FontWeight.SemiBold, FontFamily = Ui.MonoFont };
-        if (highlight) tb[!TextBlock.ForegroundProperty] = Ui.Dynamic(Ui.Accent);
-        return tb;
-    }
-
-    private static Border BuildKpiStrip(params (string Label, TextBlock Value)[] items)
-    {
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,12,*,12,*,12,*"), RowDefinitions = new RowDefinitions("Auto,8,Auto") };
-        for (int i = 0; i < items.Length; i++)
-        {
-            var label = new TextBlock { Text = items[i].Label.ToUpperInvariant(), FontSize = 10, FontWeight = FontWeight.SemiBold, LetterSpacing = 0.5 };
-            label[!TextBlock.ForegroundProperty] = Ui.Dynamic(Ui.TextMuted);
-            var cell = new StackPanel { Spacing = 2, Children = { label, items[i].Value } };
-            Grid.SetRow(cell, i / 4 * 2);
-            Grid.SetColumn(cell, i % 4 * 2);
-            grid.Children.Add(cell);
-        }
-        return Ui.Card(grid, padding: new Thickness(14, 10));
-    }
-
-    private static Border BuildLogXToggle(Action<bool> onLogX)
-    {
-        bool logX = false;
-        var btn = new Button { Classes = { "seg" }, Content = "Log X" };
-        btn.Click += (_, _) => { logX = !logX; btn.Classes.Set("active", logX); onLogX(logX); };
-        var pill = new Border { CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1), Padding = new Thickness(2), Child = btn };
-        pill[!Border.BackgroundProperty] = Ui.Dynamic(Ui.BgWell);
-        pill[!Border.BorderBrushProperty] = Ui.Dynamic(Ui.BorderSubtle);
-        return pill;
     }
 }

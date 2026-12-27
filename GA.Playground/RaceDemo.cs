@@ -112,6 +112,7 @@ public sealed class RaceChart : Control
         double baseY = Top + height;
 
         ChartAxis.DrawYAxis(context, low, high, Left, width, Top, height, _logY, showMiddleLabel: true, gridPen, textBrush);
+        context.DrawLine(new Pen(Ui.Resolve(this, Ui.BorderStrong), 1), new Point(Left, baseY), new Point(Left + width, baseY));
         ChartAxis.DrawXAxis(context, _generation, Left, width, Top, baseY, Bounds.Height - Bottom + 3, _logX, gridPen, textBrush);
 
         for (int lane = 0; lane < _lines.Length; lane++)
@@ -131,8 +132,11 @@ public sealed class RaceChart : Control
                 path.EndFigure(isClosed: false);
             }
             var brush = Brush(this, lane);
-            context.DrawGeometry(null, new Pen(brush, 2.1, lineJoin: PenLineJoin.Round), line);
-            context.DrawEllipse(brush, null, new Point(Left + width, y), 3, 3);
+            context.DrawGeometry(null, new Pen(brush, 2.2, lineJoin: PenLineJoin.Round), line);
+            var tip = new Point(Left + width, y);
+            if (brush is ISolidColorBrush sb)
+                context.DrawEllipse(new SolidColorBrush(sb.Color, 0.25), null, tip, 5.5, 5.5);
+            context.DrawEllipse(brush, null, tip, 3, 3);
         }
         if (_pointer is { } pointer && pointer >= Left && pointer <= Left + width)
             DrawValues(context, ChartAxis.UnmapX(pointer, _generation, Left, width, _logX), X);
@@ -192,17 +196,20 @@ public sealed class RacePage : RunPage
         public readonly ComboBox Selection = new() { FontSize = 11.5, MinHeight = 26, Padding = new Thickness(8, 3), HorizontalAlignment = HorizontalAlignment.Stretch };
         public readonly ComboBox Rate = new() { FontSize = 11.5, MinHeight = 26, Padding = new Thickness(8, 3), HorizontalAlignment = HorizontalAlignment.Stretch };
         public readonly TextBlock Best = new() { VerticalAlignment = VerticalAlignment.Center, FontFamily = Ui.MonoFont, FontSize = 12.5 };
-        public readonly Border BestPill = new() { CornerRadius = new CornerRadius(5), Padding = new Thickness(7, 2) };
+        public readonly Border BestPill = new() { CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1), Padding = new Thickness(8, 2) };
         public readonly Ellipse Dot = new() { Width = 9, Height = 9, VerticalAlignment = VerticalAlignment.Center };
-        public readonly Border AccentBar = new() { Height = 3, CornerRadius = new CornerRadius(9, 9, 0, 0), Margin = new Thickness(-10, -10, -10, 8) };
+        public readonly Border AccentBar = new() { Height = 3, CornerRadius = new CornerRadius(11, 11, 0, 0), Margin = new Thickness(-10, -10, -10, 8) };
         public readonly LandscapeView Landscape = new() { IsHitTestVisible = false, ShowLegend = false };
         public readonly TspView Tour = new() { IsHitTestVisible = false, IsVisible = false, ShowBadge = false };
+        public Border? Card;
     }
 
     private readonly Lane[] _lanes = new Lane[Lanes];
     private readonly RaceChart _chart = new() { Height = 104 };
     private readonly ComboBox _problem;
     private readonly NumericUpDown _cities, _population, _rate;
+
+    protected override string EngineBadge => "4-Way Race";
 
     public RacePage() : base(generationsPerSecond: 60)
     {
@@ -252,7 +259,7 @@ public sealed class RacePage : RunPage
             DockPanel.SetDock(top, Dock.Top);
 
             var cardBody = new DockPanel { Children = { top, new Panel { Children = { lane.Landscape, lane.Tour } } } };
-            var card = Ui.Card(cardBody, padding: new Thickness(10));
+            var card = lane.Card = Ui.Card(cardBody, padding: new Thickness(10));
             Grid.SetColumn(card, i % 2 * 2);
             Grid.SetRow(card, i / 2 * 2);
             grid.Children.Add(card);
@@ -289,7 +296,9 @@ public sealed class RacePage : RunPage
             lane.Best.Text = "–";
             lane.Best.FontWeight = FontWeight.Normal;
             lane.BestPill[!Border.BackgroundProperty] = Ui.Dynamic(Ui.BgWell);
+            lane.BestPill[!Border.BorderBrushProperty] = Ui.Dynamic(Ui.BorderSubtle);
             lane.Best[!TextBlock.ForegroundProperty] = Ui.Dynamic(Ui.TextSecondary);
+            if (lane.Card != null) lane.Card[!Border.BorderBrushProperty] = Ui.Dynamic(Ui.BorderCard);
             if (_problem.SelectedItem is Landscape landscape) lane.Landscape.Landscape = landscape;
             lane.Landscape.IsVisible = isLandscape;
             lane.Tour.IsVisible = !isLandscape;
@@ -356,7 +365,9 @@ public sealed class RacePage : RunPage
                     _lanes[i].Best.Text = best[i].ToString("0.0000", CultureInfo.InvariantCulture);
                     _lanes[i].Best.FontWeight = isLeader ? FontWeight.Bold : FontWeight.Normal;
                     _lanes[i].BestPill[!Border.BackgroundProperty] = Ui.Dynamic(isLeader ? Ui.SuccessSoft : Ui.BgWell);
+                    _lanes[i].BestPill[!Border.BorderBrushProperty] = Ui.Dynamic(isLeader ? Ui.SuccessBorder : Ui.BorderSubtle);
                     _lanes[i].Best[!TextBlock.ForegroundProperty] = Ui.Dynamic(isLeader ? Ui.Success : Ui.TextPrimary);
+                    if (_lanes[i].Card != null) _lanes[i].Card![!Border.BorderBrushProperty] = Ui.Dynamic(isLeader ? Ui.SuccessBorder : Ui.BorderCard);
                     _chart.Add(i, lines[i], generation);
                 }
             });

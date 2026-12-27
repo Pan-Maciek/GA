@@ -522,12 +522,8 @@ public sealed class LanderCanvas : UnitCanvas
                 var sp = ToScreen(_course.StartPos.X, _course.StartPos.Y);
                 context.DrawEllipse(new SolidColorBrush(Color.Parse("#38BDF8"), 0.25), null, sp, 10, 10);
                 context.DrawEllipse(Brushes.White, null, sp, 3.5, 3.5);
-                var title = new FormattedText("Lunar canyon ready", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-                    new Typeface(Typeface.Default.FontFamily, FontStyle.Normal, FontWeight.SemiBold), 14, new SolidColorBrush(Color.Parse("#CBD5E1")));
-                var sub = new FormattedText("Press Start to launch the SHADE neural lander swarm · Drag the pad to relocate",
-                    CultureInfo.InvariantCulture, FlowDirection.LeftToRight, Typeface.Default, 12, new SolidColorBrush(Color.Parse("#64748B")));
-                context.DrawText(title, new Point(sq.X + (sq.Width - title.Width) / 2, sq.Y + sq.Height * 0.42));
-                context.DrawText(sub, new Point(sq.X + (sq.Width - sub.Width) / 2, sq.Y + sq.Height * 0.42 + 22));
+                Ui.DrawEmptyState(context, this, new Rect(sq.X, sq.Y, sq.Width, sq.Height * 0.78),
+                    "Lunar canyon ready", "Press Start to launch the SHADE neural lander swarm · Drag the pad to relocate", forceDark: true);
             }
         }
 
@@ -706,7 +702,7 @@ public sealed class LanderCanvas : UnitCanvas
         var s = best.Steps[idx];
         string status = s.State == 1 ? "TOUCHDOWN" : s.State == 2 ? "IMPACT" : "DESCENT";
         string hud = FormattableString.Invariant(
-            $"Gen {_frame.Generation:N0} · {status} · fuel {s.Fuel * 100:0}% · {_frame.LandedCount}/{_frame.PopulationSize} landed · F̄={_frame.MeanF:0.00} CR̄={_frame.MeanCr:0.00}");
+            $"Gen {_frame.Generation:N0} · {status} · fuel {s.Fuel * 100:0}% · {_frame.LandedCount}/{_frame.PopulationSize} landed");
         var dot = new SolidColorBrush(_frame.BestIsFeasible ? Color.Parse("#10B981") : Color.Parse("#F59E0B"));
         Ui.DrawHudPill(context, this, sq.TopLeft + new Point(10, 10), hud, dot: dot);
     }
@@ -726,16 +722,20 @@ public sealed class ShadeParamChart : Control
 {
     private const double LeftMargin = 42, RightMargin = 10, TopMargin = 6, BottomMargin = 19;
     private readonly List<DeTelemetrySample> _samples = [];
+    private double? _pointerX;
     private bool _logX;
 
     public bool LogX { get => _logX; set { _logX = value; InvalidateVisual(); } }
-    public void Clear() { _samples.Clear(); InvalidateVisual(); }
+    public void Clear() { _samples.Clear(); _pointerX = null; InvalidateVisual(); }
     public void Add(DeTelemetrySample s)
     {
         if (_samples.Count > 0 && _samples[^1].Generation == s.Generation) _samples[^1] = s;
         else _samples.Add(s);
         InvalidateVisual();
     }
+
+    protected override void OnPointerMoved(PointerEventArgs e) { _pointerX = e.GetPosition(this).X; InvalidateVisual(); }
+    protected override void OnPointerExited(PointerEventArgs e) { _pointerX = null; InvalidateVisual(); }
 
     public override void Render(DrawingContext context)
     {
@@ -756,6 +756,7 @@ public sealed class ShadeParamChart : Control
         var gridPen = new Pen(Ui.Resolve(this, Ui.BorderSubtle), 1, new DashStyle([3, 3], 0));
         var muted = Ui.Resolve(this, Ui.TextMuted);
         ChartAxis.DrawYAxis(context, 0, 1, LeftMargin, w, TopMargin, h, false, false, gridPen, muted);
+        context.DrawLine(new Pen(Ui.Resolve(this, Ui.BorderStrong), 1), new Point(LeftMargin, baseY), new Point(LeftMargin + w, baseY));
         ChartAxis.DrawXAxis(context, maxGen, LeftMargin, w, TopMargin, baseY, Bounds.Height - BottomMargin + 4, _logX, gridPen, muted);
 
         void DrawCurve(Func<DeTelemetrySample, double> sel, IBrush brush)
@@ -768,11 +769,30 @@ public sealed class ShadeParamChart : Control
                     g.LineTo(new Point(X(_samples[i].Generation), Y(sel(_samples[i]))));
                 g.EndFigure(isClosed: false);
             }
-            context.DrawGeometry(null, new Pen(brush, 1.9, lineJoin: PenLineJoin.Round), geo);
+            context.DrawGeometry(null, new Pen(brush, 2.0, lineJoin: PenLineJoin.Round), geo);
+            var tip = new Point(X(_samples[^1].Generation), Y(sel(_samples[^1])));
+            if (brush is ISolidColorBrush sb)
+                context.DrawEllipse(new SolidColorBrush(sb.Color, 0.25), null, tip, 5.2, 5.2);
+            context.DrawEllipse(brush, null, tip, 2.7, 2.7);
         }
 
-        DrawCurve(s => s.MeanF, Ui.Resolve(this, Ui.Accent));
+        DrawCurve(s => s.MeanF, Ui.Resolve(this, Ui.AccentBright));
         DrawCurve(s => s.MeanCr, Ui.Resolve(this, Ui.Warning));
+
+        if (_pointerX is { } px && px >= LeftMargin && px <= LeftMargin + w)
+        {
+            int gen = ChartAxis.UnmapX(px, maxGen, LeftMargin, w, _logX);
+            int lo = 0, hi = _samples.Count - 1;
+            while (lo < hi) { int mid = (lo + hi + 1) / 2; if (_samples[mid].Generation <= gen) lo = mid; else hi = mid - 1; }
+            var sample = _samples[lo];
+            double atX = X(sample.Generation);
+            context.DrawLine(new Pen(muted, 1), new Point(atX, TopMargin), new Point(atX, baseY));
+            string readout = FormattableString.Invariant($"gen {sample.Generation} · F̄={sample.MeanF:0.00} · CR̄={sample.MeanCr:0.00}");
+            var fmt = ChartAxis.Mono(readout, Ui.Resolve(this, Ui.TextPrimary));
+            double boxW = fmt.Width + 20;
+            double boxX = atX + 10 + boxW > Bounds.Width ? atX - 10 - boxW : atX + 10;
+            Ui.DrawHudPill(context, this, new Point(Math.Max(LeftMargin, boxX), TopMargin), readout);
+        }
     }
 }
 
@@ -783,17 +803,19 @@ public sealed class ShadeParamChart : Control
 public sealed class LanderPage : RunPage
 {
     private readonly LanderCanvas _canvas = new();
-    private readonly ProgressChart _progress = new() { Height = 74 };
-    private readonly ShadeParamChart _shadeChart = new() { Height = 74 };
+    private readonly ProgressChart _progress = new() { Height = 80 };
+    private readonly ShadeParamChart _shadeChart = new() { Height = 80 };
 
-    private readonly TextBlock _gen = Value(), _bestCost = Value(highlight: true), _landed = Value(), _meanF = Value();
-    private readonly TextBlock _meanCr = Value(), _archive = Value(), _genTime = Value(), _elapsed = Value();
+    private readonly TextBlock _gen = Ui.KpiValue(), _bestCost = Ui.KpiValue(highlight: true), _landed = Ui.KpiValue(), _meanF = Ui.KpiValue();
+    private readonly TextBlock _meanCr = Ui.KpiValue(), _archive = Ui.KpiValue(), _genTime = Ui.KpiValue(), _elapsed = Ui.KpiValue();
 
     private readonly ComboBox _course, _strategy;
     private readonly NumericUpDown _hidden, _population;
     private readonly CheckBox _showSwarm, _showTrails, _adaptiveShade;
     private Solution<LanderBrain>? _warmBest;
     private int _warmHidden;
+
+    protected override string EngineBadge => "SHADE DE";
 
     public LanderPage() : base(generationsPerSecond: 60)
     {
@@ -823,7 +845,7 @@ public sealed class LanderPage : RunPage
         _showTrails.IsCheckedChanged += (_, _) => { _canvas.ShowTrails = _showTrails.IsChecked == true; _canvas.InvalidateVisual(); };
         _canvas.CourseEdited += RestartIfActive;
 
-        var kpis = BuildKpiStrip(
+        var kpis = Ui.KpiStrip(
             ("Generation", _gen),
             ("Best fuel cost", _bestCost),
             ("Safe landings", _landed),
@@ -833,15 +855,16 @@ public sealed class LanderPage : RunPage
             ("Time / gen", _genTime),
             ("Elapsed", _elapsed));
 
-        var logToggle = BuildLogXToggle(logX => { _progress.LogX = logX; _shadeChart.LogX = logX; });
+        var logToggle = Ui.LogXToggle(logX => { _progress.LogX = logX; _shadeChart.LogX = logX; });
         var chartGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,10,*") };
         var fitCard = Group("Best landing cost (feasible)", _progress, headerRight: logToggle);
-        var shadeCard = Group("SHADE adaptive F̄ / CR̄", _shadeChart, headerRight: BuildShadeLegend());
+        var shadeCard = Group("SHADE adaptive F̄ / CR̄", _shadeChart,
+            headerRight: Ui.ChartLegend(("Mean F", Ui.AccentBright), ("Mean CR", Ui.Warning)));
         Grid.SetColumn(shadeCard, 2);
         chartGrid.Children.Add(fitCard);
         chartGrid.Children.Add(shadeCard);
 
-        Build("Lunar Lander Swarm", Group("Live neural descent simulation (SHADE DE)", _canvas),
+        Build("Lunar Lander Swarm", Group("Live neural descent simulation (SHADE DE)", _canvas, headerRight: Ui.HintBadge("Drag emerald pad to relocate")),
             "Differential Evolution (SHADE) evolves neural flight controllers whose coupled weights stabilize attitude, dodge canyon walls, and stick fuel-efficient touchdowns. Drag the emerald pad to relocate the landing zone.",
             kpis, chartGrid);
     }
@@ -959,51 +982,5 @@ public sealed class LanderPage : RunPage
         _archive.Text = f.ArchiveCount.ToString("N0", CultureInfo.InvariantCulture);
         if (f.GenMs > 0) _genTime.Text = f.GenMs.ToString("0.00", CultureInfo.InvariantCulture) + " ms";
         _elapsed.Text = f.Elapsed.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture) + " s";
-    }
-
-    private static TextBlock Value(bool highlight = false)
-    {
-        var tb = new TextBlock { Text = "–", FontSize = 14, FontWeight = FontWeight.SemiBold, FontFamily = Ui.MonoFont };
-        if (highlight) tb[!TextBlock.ForegroundProperty] = Ui.Dynamic(Ui.Accent);
-        return tb;
-    }
-
-    private static Border BuildKpiStrip(params (string Label, TextBlock Value)[] items)
-    {
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,12,*,12,*,12,*"), RowDefinitions = new RowDefinitions("Auto,8,Auto") };
-        for (int i = 0; i < items.Length; i++)
-        {
-            var label = new TextBlock { Text = items[i].Label.ToUpperInvariant(), FontSize = 10, FontWeight = FontWeight.SemiBold, LetterSpacing = 0.5 };
-            label[!TextBlock.ForegroundProperty] = Ui.Dynamic(Ui.TextMuted);
-            var cell = new StackPanel { Spacing = 2, Children = { label, items[i].Value } };
-            Grid.SetRow(cell, i / 4 * 2);
-            Grid.SetColumn(cell, i % 4 * 2);
-            grid.Children.Add(cell);
-        }
-        return Ui.Card(grid, padding: new Thickness(14, 10));
-    }
-
-    private static StackPanel BuildShadeLegend()
-    {
-        static StackPanel Item(string label, string colorKey)
-        {
-            var dot = new Ellipse { Width = 7, Height = 7, VerticalAlignment = VerticalAlignment.Center };
-            dot[!Shape.FillProperty] = Ui.Dynamic(colorKey);
-            var tb = new TextBlock { Text = label, FontSize = 10.5, VerticalAlignment = VerticalAlignment.Center };
-            tb[!TextBlock.ForegroundProperty] = Ui.Dynamic(Ui.TextMuted);
-            return new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { dot, tb } };
-        }
-        return new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center, Children = { Item("Mean F", Ui.Accent), Item("Mean CR", Ui.Warning) } };
-    }
-
-    private static Border BuildLogXToggle(Action<bool> onLogX)
-    {
-        bool logX = false;
-        var btn = new Button { Classes = { "seg" }, Content = "Log X" };
-        btn.Click += (_, _) => { logX = !logX; btn.Classes.Set("active", logX); onLogX(logX); };
-        var pill = new Border { CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1), Padding = new Thickness(2), Child = btn };
-        pill[!Border.BackgroundProperty] = Ui.Dynamic(Ui.BgWell);
-        pill[!Border.BorderBrushProperty] = Ui.Dynamic(Ui.BorderSubtle);
-        return pill;
     }
 }

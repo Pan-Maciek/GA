@@ -446,13 +446,6 @@ public sealed class EpicycleView : UnitCanvas
             {
                 Ui.DrawEmptyState(context, this, sq, "Epicycle clockwork ready", "Press Start, or drag here to sketch your own closed shape");
             }
-
-            if (_frame != null && sq.Width >= 320)
-            {
-                var hint = new FormattedText("Drag to sketch custom shape", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-                    Typeface.Default, 11, Ui.Resolve(this, Ui.TextMuted));
-                context.DrawText(hint, new Point(sq.Right - hint.Width - 12, sq.Top + 14));
-            }
         }
         context.DrawRectangle(null, new Pen(Ui.Resolve(this, Ui.BorderSubtle), 1), sq, 6, 6);
     }
@@ -506,7 +499,7 @@ public sealed class EpicyclePage : DemoPage<EpicycleChain, EpicycleFrame>
             RestartIfActive();
         };
 
-        Build("Fourier Epicycles", Group("Harmonic clockwork", _view),
+        Build("Fourier Epicycles", Group("Harmonic clockwork", _view, headerRight: Ui.HintBadge("Drag to sketch custom shape")),
             "Variable-length runtime-sized genome (cut-and-splice + [LengthMutation]). Evolves how many spinning wheels are needed to trace any shape — drag to draw your own.");
     }
 

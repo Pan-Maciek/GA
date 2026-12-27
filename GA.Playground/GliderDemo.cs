@@ -379,12 +379,8 @@ public sealed class AirfoilTunnelCanvas : UnitCanvas
 
             if (_frame == null || _ws == null || _frame.Candidates.Length == 0)
             {
-                var title = new FormattedText("Aerodynamic wind tunnel ready", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-                    new Typeface(Typeface.Default.FontFamily, FontStyle.Normal, FontWeight.SemiBold), 14, new SolidColorBrush(Color.Parse("#CBD5E1")));
-                var sub = new FormattedText("Press Start to evolve a 3D Pareto surface of wings (Glide × Lift × Payload)",
-                    CultureInfo.InvariantCulture, FlowDirection.LeftToRight, Typeface.Default, 12, new SolidColorBrush(Color.Parse("#64748B")));
-                context.DrawText(title, new Point(sq.X + (sq.Width - title.Width) / 2, sq.Y + sq.Height / 2 - 18));
-                context.DrawText(sub, new Point(sq.X + (sq.Width - sub.Width) / 2, sq.Y + sq.Height / 2 + 4));
+                Ui.DrawEmptyState(context, this, sq, "Aerodynamic wind tunnel ready",
+                    "Press Start to evolve a 3D Pareto surface of wings (Glide × Lift × Payload)", forceDark: true);
                 context.DrawRectangle(null, new Pen(Ui.Resolve(this, Ui.BorderSubtle), 1), sq, 6, 6);
                 return;
             }
@@ -745,7 +741,7 @@ public sealed class Pareto3DCanvas : Control
 /// <summary>3-Axis Parallel Coordinates ribbon plot showing every Rank-0 airfoil's 3-way trade-off across Glide, Lift, and Payload.</summary>
 public sealed class ParallelCoordinatesChart : Control
 {
-    private const double PadX = 40, PadTop = 18, PadBottom = 16;
+    private const double PadX = 64, PadTop = 24, PadBottom = 10;
     private GliderFrame? _frame;
     private int _selectedIndex;
 
@@ -801,18 +797,29 @@ public sealed class ParallelCoordinatesChart : Control
             context.DrawLine(ribbonPen, p1, p2);
         }
 
-        // Vertical axis bars & titles
+        // Vertical axis bars & titles (non-overlapping label placement on left/right edges)
         var axisPen = new Pen(Ui.Resolve(this, Ui.BorderStrong), 1.6);
         var muted = Ui.Resolve(this, Ui.TextMuted);
+        var accentColors = new[] { Color.Parse("#22D3EE"), Color.Parse("#10B981"), Color.Parse("#FACC15") };
         for (int a = 0; a < 3; a++)
         {
             context.DrawLine(axisPen, new Point(xs[a], PadTop), new Point(xs[a], PadTop + h));
-            var t = ChartAxis.Mono(titles[a], muted);
-            context.DrawText(t, new Point(xs[a] - t.Width / 2, 2));
+            var t = ChartAxis.Mono(titles[a], new SolidColorBrush(accentColors[a]));
+            double tx = Math.Clamp(xs[a] - t.Width / 2, 4, Math.Max(4, Bounds.Width - t.Width - 4));
+            context.DrawText(t, new Point(tx, 2));
             var hi = ChartAxis.Mono(maxs[a].ToString("0.0", CultureInfo.InvariantCulture), muted);
             var lo = ChartAxis.Mono(mins[a].ToString("0.0", CultureInfo.InvariantCulture), muted);
-            context.DrawText(hi, new Point(xs[a] + 4, PadTop - 2));
-            context.DrawText(lo, new Point(xs[a] + 4, PadTop + h - lo.Height + 2));
+            // Put outer axis numeric labels outside the ribbons; add a subtle pill behind the middle axis ticks
+            double hiX = a == 0 ? xs[a] - hi.Width - 8 : xs[a] + 8;
+            double loX = a == 0 ? xs[a] - lo.Width - 8 : xs[a] + 8;
+            if (a == 1)
+            {
+                var hudBg = Ui.Resolve(this, Ui.BgHud);
+                context.DrawRectangle(hudBg, null, new Rect(hiX - 3, PadTop - 4, hi.Width + 6, hi.Height + 2), 3, 3);
+                context.DrawRectangle(hudBg, null, new Rect(loX - 3, PadTop + h - lo.Height + 2, lo.Width + 6, lo.Height + 2), 3, 3);
+            }
+            context.DrawText(hi, new Point(hiX, PadTop - 3));
+            context.DrawText(lo, new Point(loX, PadTop + h - lo.Height + 3));
         }
 
         // Highlighted active airfoil ribbon on top
@@ -839,10 +846,10 @@ public sealed class GliderPage : RunPage
 {
     private readonly AirfoilTunnelCanvas _tunnel = new();
     private readonly Pareto3DCanvas _pareto3d = new();
-    private readonly ParallelCoordinatesChart _parallel = new() { Height = 82 };
+    private readonly ParallelCoordinatesChart _parallel = new() { Height = 94 };
 
-    private readonly TextBlock _gen = Value(), _paretoCount = Value(highlight: true), _bestGlide = Value(), _bestLift = Value();
-    private readonly TextBlock _bestPayload = Value(), _feasible = Value(), _genTime = Value(), _elapsed = Value();
+    private readonly TextBlock _gen = Ui.KpiValue(), _paretoCount = Ui.KpiValue(highlight: true), _bestGlide = Ui.KpiValue(), _bestLift = Ui.KpiValue();
+    private readonly TextBlock _bestPayload = Ui.KpiValue(), _feasible = Ui.KpiValue(), _genTime = Ui.KpiValue(), _elapsed = Ui.KpiValue();
 
     private readonly ComboBox _regime;
     private readonly NumericUpDown _knots, _population, _mutationRate;
@@ -852,6 +859,8 @@ public sealed class GliderPage : RunPage
     private GliderFrame? _lastFrame;
     private int _selectedIndex;
     private bool _pinned;
+
+    protected override string EngineBadge => "3D NSGA-II";
 
     public GliderPage() : base(generationsPerSecond: 60)
     {
@@ -884,13 +893,14 @@ public sealed class GliderPage : RunPage
 
         var stage = new Grid { ColumnDefinitions = new ColumnDefinitions("1.3*,12,1*") };
         var tunnelCard = Group("Live wind tunnel (Bernoulli flow)", _tunnel);
-        var cloudCard = Group("3D NSGA-II Pareto surface (drag to orbit)", _pareto3d);
+        var cloudCard = Group("3D Pareto surface", _pareto3d,
+            headerRight: Ui.HintBadge("Drag orbit · Hover inspect"));
         Grid.SetColumn(tunnelCard, 0);
         Grid.SetColumn(cloudCard, 2);
         stage.Children.Add(tunnelCard);
         stage.Children.Add(cloudCard);
 
-        var kpis = BuildKpiStrip(
+        var kpis = Ui.KpiStrip(
             ("Generation", _gen),
             ("3D Pareto front", _paretoCount),
             ("Best Glide (L/D)", _bestGlide),
@@ -1048,27 +1058,5 @@ public sealed class GliderPage : RunPage
         _feasible[!TextBlock.ForegroundProperty] = Ui.Dynamic(f.FeasibleCount > 0 ? Ui.Success : Ui.Warning);
         if (f.GenMs > 0) _genTime.Text = f.GenMs.ToString("0.00", CultureInfo.InvariantCulture) + " ms";
         _elapsed.Text = f.Elapsed.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture) + " s";
-    }
-
-    private static TextBlock Value(bool highlight = false)
-    {
-        var tb = new TextBlock { Text = "–", FontSize = 14, FontWeight = FontWeight.SemiBold, FontFamily = Ui.MonoFont };
-        if (highlight) tb[!TextBlock.ForegroundProperty] = Ui.Dynamic(Ui.Accent);
-        return tb;
-    }
-
-    private static Border BuildKpiStrip(params (string Label, TextBlock Value)[] items)
-    {
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,12,*,12,*,12,*"), RowDefinitions = new RowDefinitions("Auto,8,Auto") };
-        for (int i = 0; i < items.Length; i++)
-        {
-            var label = new TextBlock { Text = items[i].Label.ToUpperInvariant(), FontSize = 10, FontWeight = FontWeight.SemiBold, LetterSpacing = 0.5 };
-            label[!TextBlock.ForegroundProperty] = Ui.Dynamic(Ui.TextMuted);
-            var cell = new StackPanel { Spacing = 2, Children = { label, items[i].Value } };
-            Grid.SetRow(cell, i / 4 * 2);
-            Grid.SetColumn(cell, i % 4 * 2);
-            grid.Children.Add(cell);
-        }
-        return Ui.Card(grid, padding: new Thickness(14, 10));
     }
 }

@@ -43,8 +43,8 @@ public sealed partial class CityTourProblem(Point[] cities, bool twoOpt)
 
     private float Distance(int a, int b) => _distances[a * cities.Length + b];
 
-    /// <summary>Optional local search: reverse stretches of the tour while that makes it shorter (2-opt), for one sweep.</summary>
-    [Repair]
+    /// <summary>Optional problem-aware local search: reverse stretches of the tour while that makes it shorter (2-opt), for one sweep.</summary>
+    [Mutation]
     public void TwoOpt(CityTour g)
     {
         int n = cities.Length;
@@ -229,7 +229,7 @@ public sealed class TspPage : DemoPage<CityTour, TourFrame>
         _view.Edited += () => { _view.Tour = []; _view.InvalidateVisual(); RestartIfActive(); };
         var random = new Random(1);
         for (int i = 0; i < 60; i++) _view.Cities.Add(new Point(0.03 + 0.94 * random.NextDouble(), 0.03 + 0.94 * random.NextDouble()));
-        Build("Travelling Salesman", Group("Tour map", _view),
+        Build("Travelling Salesman", Group("Tour map", _view, headerRight: Ui.HintBadge("Click add · Right-click remove")),
             "Sized at run time with Gene.Runtime (up to 2,000 cities). Click to add a city or right-click to remove one — even mid-run.");
     }
 

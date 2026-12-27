@@ -516,14 +516,7 @@ public sealed class OrbitView : UnitCanvas
             }
             else
             {
-                Ui.DrawEmptyState(context, this, sq, "Orbital workbench ready", "Press Start, drag planets/target, or right-click to add/remove worlds");
-            }
-
-            if (_frame != null && sq.Width >= 340)
-            {
-                var hint = new FormattedText("Drag worlds · Right-click add/remove", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-                    Typeface.Default, 11, Ui.Resolve(this, Ui.TextMuted));
-                context.DrawText(hint, new Point(sq.Right - hint.Width - 12, sq.Top + 14));
+                Ui.DrawEmptyState(context, this, sq, "Orbital workbench ready", "Press Start, drag planets/target, or right-click to add/remove worlds", forceDark: dark);
             }
         }
         context.DrawRectangle(null, new Pen(Ui.Resolve(this, Ui.BorderSubtle), 1), sq, 6, 6);
@@ -574,7 +567,7 @@ public sealed class OrbitPage : DemoPage<MissionPlan, OrbitFrame>
         };
         _view.Edited += RestartIfActive;
 
-        Build("Orbital Slingshot", Group("Gravity-assist trajectory", _view),
+        Build("Orbital Slingshot", Group("Gravity-assist trajectory", _view, headerRight: Ui.HintBadge("Drag worlds · Right-click add/remove")),
             "SBX crossover, polynomial mutation, and stagnation-boosted mutation rate. Deb constraints first lock onto the target and beacons, then minimize fuel (Δv) to discover gravity slingshots.");
     }
 

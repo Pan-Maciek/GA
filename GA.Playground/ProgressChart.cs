@@ -209,16 +209,23 @@ public sealed class ProgressChart : Control
         double height = Math.Max(1, Bounds.Height - TopMargin - BottomMargin);
         double first = _points[0].Fitness, last = _points[^1].Fitness;
         double low = Math.Min(first, last), high = Math.Max(first, last);
+        if (high - low < 1e-9)
+        {
+            double pad = Math.Max(1e-3, Math.Abs(first) * 0.12);
+            low -= pad;
+            high += pad;
+        }
         double X(double generation) => ChartAxis.MapX(generation, _generation, LeftMargin, width, _logX);
         double Y(double fitness) => ChartAxis.MapY(fitness, low, high, TopMargin, height, _logY);
 
         var gridBrush = Ui.Resolve(this, Ui.BorderSubtle);
         var textBrush = Ui.Resolve(this, Ui.TextMuted);
-        var accentBrush = Ui.Resolve(this, Ui.Accent);
+        var accentBrush = Ui.Resolve(this, Ui.AccentBright);
         var gridPen = new Pen(gridBrush, 1, new DashStyle([3, 3], 0));
         double baseY = TopMargin + height;
 
         ChartAxis.DrawYAxis(context, low, high, LeftMargin, width, TopMargin, height, _logY, showMiddleLabel: false, gridPen, textBrush);
+        context.DrawLine(new Pen(Ui.Resolve(this, Ui.BorderStrong), 1), new Point(LeftMargin, baseY), new Point(LeftMargin + width, baseY));
         ChartAxis.DrawXAxis(context, _generation, LeftMargin, width, TopMargin, baseY, Bounds.Height - BottomMargin + 4, _logX, gridPen, textBrush);
 
         // Feasibility milestone line if the first feasible individual appeared after generation 0
@@ -266,8 +273,8 @@ public sealed class ProgressChart : Control
             EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
             GradientStops =
             [
-                new GradientStop(Color.FromArgb(64, accentColor.R, accentColor.G, accentColor.B), 0),
-                new GradientStop(Color.FromArgb(4, accentColor.R, accentColor.G, accentColor.B), 1),
+                new GradientStop(Color.FromArgb(80, accentColor.R, accentColor.G, accentColor.B), 0),
+                new GradientStop(Color.FromArgb(6, accentColor.R, accentColor.G, accentColor.B), 1),
             ],
         };
         context.DrawGeometry(areaBrush, null, fill);
@@ -396,6 +403,7 @@ public sealed class ConstraintChart : Control
         }
 
         ChartAxis.DrawXAxis(context, _generation, LeftMargin, width, TopMargin, baseY, Bounds.Height - BottomMargin + 4, _logX, gridPen, textBrush);
+        context.DrawLine(new Pen(Ui.Resolve(this, Ui.BorderStrong), 1), new Point(LeftMargin, baseY), new Point(LeftMargin + width, baseY));
 
         // Series 1: Feasible % of population (emerald area + line)
         if (_feasible.Count > 0)
@@ -404,6 +412,7 @@ public sealed class ConstraintChart : Control
             var fill = new StreamGeometry();
             double startX = X(_feasible[0].Generation);
             double y0 = YFrac(_feasible[0].FeasibleFraction);
+            double yCur = y0;
             using (var s = stroke.Open())
             using (var f = fill.Open())
             {
@@ -411,7 +420,6 @@ public sealed class ConstraintChart : Control
                 f.BeginFigure(new Point(startX, baseY), true);
                 f.LineTo(new Point(startX, y0));
                 double drawnX = startX;
-                double yCur = y0;
                 for (int i = 1; i < _feasible.Count; i++)
                 {
                     double x = X(_feasible[i].Generation);
@@ -435,12 +443,15 @@ public sealed class ConstraintChart : Control
                 EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
                 GradientStops =
                 [
-                    new GradientStop(Color.FromArgb(56, okColor.R, okColor.G, okColor.B), 0),
-                    new GradientStop(Color.FromArgb(4, okColor.R, okColor.G, okColor.B), 1),
+                    new GradientStop(Color.FromArgb(68, okColor.R, okColor.G, okColor.B), 0),
+                    new GradientStop(Color.FromArgb(6, okColor.R, okColor.G, okColor.B), 1),
                 ],
             };
             context.DrawGeometry(fillBrush, null, fill);
-            context.DrawGeometry(null, new Pen(okBrush, 1.8, lineJoin: PenLineJoin.Round), stroke);
+            context.DrawGeometry(null, new Pen(okBrush, 1.9, lineJoin: PenLineJoin.Round), stroke);
+            var tip = new Point(LeftMargin + width, yCur);
+            context.DrawEllipse(new SolidColorBrush(okColor, 0.25), null, tip, 5.5, 5.5);
+            context.DrawEllipse(okBrush, null, tip, 2.8, 2.8);
         }
 
         // Series 2: Best constraint violation (amber step line, normalized by log(1 + v) so huge & tiny violations both read cleanly)

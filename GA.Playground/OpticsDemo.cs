@@ -941,12 +941,8 @@ public sealed class OpticsBenchCanvas : UnitCanvas
     {
         if (_frame == null || _frame.Candidates.Length == 0)
         {
-            var title = new FormattedText("Optical bench ready", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-                new Typeface(Typeface.Default.FontFamily, FontStyle.Normal, FontWeight.SemiBold), 14, new SolidColorBrush(Color.Parse("#CBD5E1")));
-            var sub = new FormattedText("Press Start to evolve achromatic optics · Drag the focal crosshair to aim",
-                CultureInfo.InvariantCulture, FlowDirection.LeftToRight, Typeface.Default, 12, new SolidColorBrush(Color.Parse("#64748B")));
-            context.DrawText(title, new Point(sq.X + (sq.Width - title.Width) / 2, sq.Y + sq.Height / 2 - 18));
-            context.DrawText(sub, new Point(sq.X + (sq.Width - sub.Width) / 2, sq.Y + sq.Height / 2 + 4));
+            Ui.DrawEmptyState(context, this, sq, "Optical bench ready",
+                "Press Start to evolve achromatic optics · Drag the focal crosshair to aim", forceDark: true);
             return;
         }
 
@@ -959,14 +955,6 @@ public sealed class OpticsBenchCanvas : UnitCanvas
             : FormattableString.Invariant($"Infeasible (viol {cand.Violation:0.00}) · mass {cand.GlassMass:0.00}");
         var dot = new SolidColorBrush(feas ? Color.Parse("#10B981") : Color.Parse("#F59E0B"));
         Ui.DrawHudPill(context, this, sq.TopLeft + new Point(10, 10), hud, dot: dot);
-
-        if (sq.Width >= 340 && _previewMode != OpticsMode.Collimator)
-        {
-            var hint = new FormattedText("Drag focal crosshair · Scrub Pareto curve on right to morph lens",
-                CultureInfo.InvariantCulture, FlowDirection.LeftToRight, Typeface.Default, 10.5, new SolidColorBrush(Color.Parse("#64748B")));
-            if (hint.Width < sq.Width - 20)
-                context.DrawText(hint, new Point(sq.X + (sq.Width - hint.Width) / 2, sq.Bottom - hint.Height - 8));
-        }
     }
 }
 
@@ -976,7 +964,7 @@ public sealed class OpticsBenchCanvas : UnitCanvas
 /// </summary>
 public sealed class ParetoFrontCanvas : Control
 {
-    private const double PadLeft = 48, PadRight = 14, PadTop = 14, PadBottom = 30;
+    private const double PadLeft = 48, PadRight = 16, PadTop = 16, PadBottom = 40;
     private OpticsFrame? _frame;
     private int _selectedIndex;
     private bool _pinned;
@@ -1092,7 +1080,7 @@ public sealed class ParetoFrontCanvas : Control
         }
 
         var xTitle = ChartAxis.Mono("Glass Mass → (lighter left)", muted);
-        context.DrawText(xTitle, new Point(PadLeft + (w - xTitle.Width) / 2, Bounds.Height - xTitle.Height - 2));
+        context.DrawText(xTitle, new Point(PadLeft + (w - xTitle.Width) / 2, Bounds.Height - xTitle.Height - 3));
 
         // 1. Dominated individuals (Rank >= 1)
         var domBrush = new SolidColorBrush(Color.Parse("#64748B"), 0.28);
@@ -1143,15 +1131,24 @@ public sealed class ParetoFrontCanvas : Control
             }
         }
 
-        // Endpoint annotations
+        // Endpoint annotations inside crisp non-overlapping pills
         if (pc >= 2)
         {
-            var sharpLbl = ChartAxis.Mono("Sharpest", new SolidColorBrush(Color.Parse("#22D3EE")));
-            var lightLbl = ChartAxis.Mono("Lightest", new SolidColorBrush(Color.Parse("#FACC15")));
+            void DrawTag(Point pt, string label, Color color, bool placeLeft, bool placeAbove)
+            {
+                var ft = ChartAxis.Mono(label, new SolidColorBrush(color));
+                double pw = ft.Width + 10, ph = ft.Height + 4;
+                double rx = placeLeft ? pt.X - pw - 9 : pt.X + 9;
+                double ry = placeAbove ? pt.Y - ph - 6 : pt.Y + 6;
+                rx = Math.Clamp(rx, PadLeft + 2, PadLeft + w - pw - 2);
+                ry = Math.Clamp(ry, PadTop + 2, baseY - ph - 2);
+                context.DrawRectangle(Ui.Resolve(this, Ui.BgHud), new Pen(new SolidColorBrush(color, 0.45), 1), new Rect(rx, ry, pw, ph), 5, 5);
+                context.DrawText(ft, new Point(rx + 5, ry + 2));
+            }
             var pSharp = new Point(X(_frame.Candidates[0].GlassMass), Y(_frame.Candidates[0].Blur));
             var pLight = new Point(X(_frame.Candidates[pc - 1].GlassMass), Y(_frame.Candidates[pc - 1].Blur));
-            context.DrawText(sharpLbl, new Point(Math.Clamp(pSharp.X - sharpLbl.Width / 2, PadLeft, PadLeft + w - sharpLbl.Width), Math.Max(2, pSharp.Y - 18)));
-            context.DrawText(lightLbl, new Point(Math.Clamp(pLight.X - lightLbl.Width / 2, PadLeft, PadLeft + w - lightLbl.Width), Math.Min(baseY - lightLbl.Height - 2, pLight.Y + 8)));
+            DrawTag(pSharp, "Sharpest", Color.Parse("#22D3EE"), placeLeft: true, placeAbove: true);
+            DrawTag(pLight, "Lightest", Color.Parse("#FACC15"), placeLeft: false, placeAbove: false);
         }
     }
 
@@ -1174,6 +1171,7 @@ public sealed class OpticsMetricChart : Control
     private const double LeftMargin = 48, RightMargin = 10, TopMargin = 6, BottomMargin = 19;
     private readonly List<HvSample> _samples = [];
     private readonly bool _hypervolumeMode;
+    private double? _pointerX;
     private bool _logX;
 
     public OpticsMetricChart(bool hypervolumeMode) => _hypervolumeMode = hypervolumeMode;
@@ -1187,6 +1185,7 @@ public sealed class OpticsMetricChart : Control
     public void Clear()
     {
         _samples.Clear();
+        _pointerX = null;
         InvalidateVisual();
     }
 
@@ -1196,6 +1195,9 @@ public sealed class OpticsMetricChart : Control
         else _samples.Add(sample);
         InvalidateVisual();
     }
+
+    protected override void OnPointerMoved(PointerEventArgs e) { _pointerX = e.GetPosition(this).X; InvalidateVisual(); }
+    protected override void OnPointerExited(PointerEventArgs e) { _pointerX = null; InvalidateVisual(); }
 
     public override void Render(DrawingContext context)
     {
@@ -1223,9 +1225,10 @@ public sealed class OpticsMetricChart : Control
         var gridPen = new Pen(Ui.Resolve(this, Ui.BorderSubtle), 1, new DashStyle([3, 3], 0));
         var textBrush = Ui.Resolve(this, Ui.TextMuted);
         ChartAxis.DrawYAxis(context, low, high, LeftMargin, width, TopMargin, height, logY: false, showMiddleLabel: false, gridPen, textBrush);
+        context.DrawLine(new Pen(Ui.Resolve(this, Ui.BorderStrong), 1), new Point(LeftMargin, baseY), new Point(LeftMargin + width, baseY));
         ChartAxis.DrawXAxis(context, maxGen, LeftMargin, width, TopMargin, baseY, Bounds.Height - BottomMargin + 4, _logX, gridPen, textBrush);
 
-        var mainBrush = Ui.Resolve(this, _hypervolumeMode ? Ui.Accent : Ui.Success);
+        var mainBrush = Ui.Resolve(this, _hypervolumeMode ? Ui.AccentBright : Ui.Success);
         var mainColor = mainBrush is ISolidColorBrush sb ? sb.Color : Color.Parse("#3B82F6");
 
         var stroke = new StreamGeometry();
@@ -1260,6 +1263,28 @@ public sealed class OpticsMetricChart : Control
         };
         context.DrawGeometry(areaBrush, null, fill);
         context.DrawGeometry(null, new Pen(mainBrush, 2, lineJoin: PenLineJoin.Round), stroke);
+
+        var lastPt = new Point(X(_samples[^1].Generation), Y(Val(_samples[^1])));
+        context.DrawEllipse(new SolidColorBrush(mainColor, 0.25), null, lastPt, 5.5, 5.5);
+        context.DrawEllipse(mainBrush, null, lastPt, 2.8, 2.8);
+
+        if (_pointerX is { } px && px >= LeftMargin && px <= LeftMargin + width)
+        {
+            int gen = ChartAxis.UnmapX(px, maxGen, LeftMargin, width, _logX);
+            int lo = 0, hi = _samples.Count - 1;
+            while (lo < hi) { int mid = (lo + hi + 1) / 2; if (_samples[mid].Generation <= gen) lo = mid; else hi = mid - 1; }
+            var sample = _samples[lo];
+            double atX = X(sample.Generation), atY = Y(Val(sample));
+            context.DrawLine(new Pen(textBrush, 1), new Point(atX, TopMargin), new Point(atX, baseY));
+            context.DrawEllipse(mainBrush, new Pen(Ui.Resolve(this, Ui.BgCard), 1.5), new Point(atX, atY), 3.8, 3.8);
+            string readout = _hypervolumeMode
+                ? FormattableString.Invariant($"gen {sample.Generation} · HV {sample.Hypervolume:0.000}")
+                : FormattableString.Invariant($"gen {sample.Generation} · blur {Val(sample):0.00}");
+            var fmt = ChartAxis.Mono(readout, Ui.Resolve(this, Ui.TextPrimary));
+            double boxW = fmt.Width + 20;
+            double boxX = atX + 10 + boxW > Bounds.Width ? atX - 10 - boxW : atX + 10;
+            Ui.DrawHudPill(context, this, new Point(Math.Max(LeftMargin, boxX), TopMargin), readout);
+        }
     }
 }
 
@@ -1271,11 +1296,11 @@ public sealed class OpticsPage : RunPage
 {
     private readonly OpticsBenchCanvas _bench = new();
     private readonly ParetoFrontCanvas _pareto = new();
-    private readonly OpticsMetricChart _hvChart = new(hypervolumeMode: true) { Height = 74 };
-    private readonly OpticsMetricChart _blurChart = new(hypervolumeMode: false) { Height = 74 };
+    private readonly OpticsMetricChart _hvChart = new(hypervolumeMode: true) { Height = 80 };
+    private readonly OpticsMetricChart _blurChart = new(hypervolumeMode: false) { Height = 80 };
 
-    private readonly TextBlock _gen = Value(), _paretoCount = Value(), _hv = Value(highlight: true), _bestBlur = Value();
-    private readonly TextBlock _lightest = Value(), _feasible = Value(), _genTime = Value(), _elapsed = Value();
+    private readonly TextBlock _gen = Ui.KpiValue(), _paretoCount = Ui.KpiValue(), _hv = Ui.KpiValue(highlight: true), _bestBlur = Ui.KpiValue();
+    private readonly TextBlock _lightest = Ui.KpiValue(), _feasible = Ui.KpiValue(), _genTime = Ui.KpiValue(), _elapsed = Ui.KpiValue();
 
     private readonly ComboBox _preset;
     private readonly NumericUpDown _controlPoints, _beamDensity, _population, _mutationRate, _crossoverRate;
@@ -1290,6 +1315,8 @@ public sealed class OpticsPage : RunPage
     private ParetoSolution<LensDesign>[]? _warmSeed;
     private int _warmCtrlPoints;
     private bool _warmDoublet;
+
+    protected override string EngineBadge => "NSGA-II";
 
     public OpticsPage() : base(generationsPerSecond: 60)
     {
@@ -1331,14 +1358,16 @@ public sealed class OpticsPage : RunPage
         _sweepTimer.Tick += (_, _) => OnSweepTick();
 
         var stageGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("1.45*,12,1*") };
-        var benchCard = Group("Chromatic optical bench (Snell's law)", _bench);
-        var paretoCard = Group("NSGA-II Pareto frontier", _pareto);
+        var benchCard = Group("Chromatic optical bench (Snell's law)", _bench,
+            headerRight: Ui.HintBadge("Drag focal crosshair"));
+        var paretoCard = Group("NSGA-II Pareto frontier", _pareto,
+            headerRight: Ui.HintBadge("Scrub or click to morph"));
         Grid.SetColumn(benchCard, 0);
         Grid.SetColumn(paretoCard, 2);
         stageGrid.Children.Add(benchCard);
         stageGrid.Children.Add(paretoCard);
 
-        var kpis = BuildKpiStrip(
+        var kpis = Ui.KpiStrip(
             ("Generation", _gen),
             ("Hypervolume 2D", _hv),
             ("Best blur", _bestBlur),
@@ -1348,7 +1377,7 @@ public sealed class OpticsPage : RunPage
             ("Time / gen", _genTime),
             ("Elapsed", _elapsed));
 
-        var logToggle = BuildLogXToggle(logX => { _hvChart.LogX = logX; _blurChart.LogX = logX; });
+        var logToggle = Ui.LogXToggle(logX => { _hvChart.LogX = logX; _blurChart.LogX = logX; });
         var chartGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,10,*") };
         var hvCard = Group("2D Hypervolume", _hvChart, headerRight: logToggle);
         var blurCard = Group("Sharpest focal blur", _blurChart);
@@ -1551,60 +1580,5 @@ public sealed class OpticsPage : RunPage
         _feasible.Text = FormattableString.Invariant($"{100.0 * f.FeasibleCount / f.PopulationSize:0.0}%");
         if (f.GenMs > 0) _genTime.Text = f.GenMs.ToString("0.00", CultureInfo.InvariantCulture) + " ms";
         _elapsed.Text = f.Elapsed.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture) + " s";
-    }
-
-    private static TextBlock Value(bool highlight = false)
-    {
-        var tb = new TextBlock
-        {
-            Text = "–",
-            FontSize = 14,
-            FontWeight = FontWeight.SemiBold,
-            FontFamily = Ui.MonoFont,
-        };
-        if (highlight) tb[!TextBlock.ForegroundProperty] = Ui.Dynamic(Ui.Accent);
-        return tb;
-    }
-
-    private static Border BuildKpiStrip(params (string Label, TextBlock Value)[] items)
-    {
-        var grid = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("*,12,*,12,*,12,*"),
-            RowDefinitions = new RowDefinitions("Auto,8,Auto"),
-        };
-        for (int i = 0; i < items.Length; i++)
-        {
-            var label = new TextBlock
-            {
-                Text = items[i].Label.ToUpperInvariant(),
-                FontSize = 10,
-                FontWeight = FontWeight.SemiBold,
-                LetterSpacing = 0.5,
-            };
-            label[!TextBlock.ForegroundProperty] = Ui.Dynamic(Ui.TextMuted);
-            var cell = new StackPanel { Spacing = 2, Children = { label, items[i].Value } };
-            Grid.SetRow(cell, i / 4 * 2);
-            Grid.SetColumn(cell, i % 4 * 2);
-            grid.Children.Add(cell);
-        }
-        return Ui.Card(grid, padding: new Thickness(14, 10));
-    }
-
-    private static Border BuildLogXToggle(Action<bool> onLogX)
-    {
-        bool logX = false;
-        var btn = new Button { Classes = { "seg" }, Content = "Log X" };
-        btn.Click += (_, _) => { logX = !logX; btn.Classes.Set("active", logX); onLogX(logX); };
-        var pill = new Border
-        {
-            CornerRadius = new CornerRadius(6),
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(2),
-            Child = btn,
-        };
-        pill[!Border.BackgroundProperty] = Ui.Dynamic(Ui.BgWell);
-        pill[!Border.BorderBrushProperty] = Ui.Dynamic(Ui.BorderSubtle);
-        return pill;
     }
 }

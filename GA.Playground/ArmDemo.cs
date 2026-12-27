@@ -1181,14 +1181,6 @@ public sealed class ArmWorkshopCanvas : UnitCanvas
             dot = new SolidColorBrush(Color.Parse("#3B82F6"));
         }
         Ui.DrawHudPill(context, this, sq.TopLeft + new Point(10, 10), hud, dot: dot);
-
-        if (sq.Width >= 340)
-        {
-            var hint = new FormattedText("Hover to reach · Click to pin · Drag obstacles · Shift-drag wall · Right-click delete",
-                CultureInfo.InvariantCulture, FlowDirection.LeftToRight, Typeface.Default, 10.5, Ui.Resolve(this, Ui.TextMuted));
-            if (hint.Width < sq.Width - 20)
-                context.DrawText(hint, new Point(sq.X + (sq.Width - hint.Width) / 2, sq.Bottom - hint.Height - 8));
-        }
     }
 }
 
@@ -1418,9 +1410,10 @@ public sealed class QdMetricChart : Control
         var textBrush = Ui.Resolve(this, Ui.TextMuted);
 
         ChartAxis.DrawYAxis(context, low, high, LeftMargin, width, TopMargin, height, logY: false, showMiddleLabel: false, gridPen, textBrush);
+        context.DrawLine(new Pen(Ui.Resolve(this, Ui.BorderStrong), 1), new Point(LeftMargin, baseY), new Point(LeftMargin + width, baseY));
         ChartAxis.DrawXAxis(context, maxGen, LeftMargin, width, TopMargin, baseY, Bounds.Height - BottomMargin + 4, _logX, gridPen, textBrush);
 
-        var mainBrush = Ui.Resolve(this, _coverageMode ? Ui.Success : Ui.Accent);
+        var mainBrush = Ui.Resolve(this, _coverageMode ? Ui.Success : Ui.AccentBright);
         var mainColor = mainBrush is ISolidColorBrush sb ? sb.Color : Color.Parse("#10B981");
 
         // Optional dashed total-discovered curve behind feasible coverage
@@ -1474,6 +1467,10 @@ public sealed class QdMetricChart : Control
         context.DrawGeometry(areaBrush, null, fill);
         context.DrawGeometry(null, new Pen(mainBrush, 2, lineJoin: PenLineJoin.Round), stroke);
 
+        var lastPt = new Point(X(_samples[^1].Generation), Y(Val(_samples[^1])));
+        context.DrawEllipse(new SolidColorBrush(mainColor, 0.25), null, lastPt, 5.5, 5.5);
+        context.DrawEllipse(mainBrush, null, lastPt, 2.8, 2.8);
+
         // Hover tooltip
         if (_pointerX is { } px && px >= LeftMargin && px <= LeftMargin + width)
         {
@@ -1513,11 +1510,11 @@ public sealed class ArmPage : RunPage
 {
     private readonly ArmWorkshopCanvas _workshop = new();
     private readonly ArmArchiveCanvas _archive = new();
-    private readonly QdMetricChart _coverageChart = new(coverageMode: true) { Height = 74 };
-    private readonly QdMetricChart _qdChart = new(coverageMode: false) { Height = 74 };
+    private readonly QdMetricChart _coverageChart = new(coverageMode: true) { Height = 80 };
+    private readonly QdMetricChart _qdChart = new(coverageMode: false) { Height = 80 };
 
-    private readonly TextBlock _batches = Value(), _evals = Value(), _coverage = Value(highlight: true), _feasible = Value();
-    private readonly TextBlock _qdScore = Value(), _bestStrain = Value(), _batchTime = Value(), _elapsed = Value();
+    private readonly TextBlock _batches = Ui.KpiValue(), _evals = Ui.KpiValue(), _coverage = Ui.KpiValue(highlight: true), _feasible = Ui.KpiValue();
+    private readonly TextBlock _qdScore = Ui.KpiValue(), _bestStrain = Ui.KpiValue(), _batchTime = Ui.KpiValue(), _elapsed = Ui.KpiValue();
 
     private readonly ComboBox _course, _selectionMode;
     private readonly NumericUpDown _joints, _bins, _batchSize, _initialPop, _mutationRate, _crossoverRate;
@@ -1526,6 +1523,8 @@ public sealed class ArmPage : RunPage
 
     private EliteSolution<PlanarArm>[]? _warmSeed;
     private int _warmSeedJoints;
+
+    protected override string EngineBadge => "MAP-Elites";
 
     public ArmPage() : base(generationsPerSecond: 60)
     {
@@ -1577,7 +1576,8 @@ public sealed class ArmPage : RunPage
 
         // Main stage: Interactive Workshop (left) + MAP-Elites Archive Matrix (right)
         var stageGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("1.45*,12,1*") };
-        var workshopCard = Group("Interactive robotics workshop", _workshop);
+        var workshopCard = Group("Interactive robotics workshop", _workshop,
+            headerRight: Ui.HintBadge("Hover pose · Drag obstacles · Shift-drag wall"));
         var archiveCard = Group("MAP-Elites behavioral archive", _archive);
         Grid.SetColumn(workshopCard, 0);
         Grid.SetColumn(archiveCard, 2);
@@ -1585,7 +1585,7 @@ public sealed class ArmPage : RunPage
         stageGrid.Children.Add(archiveCard);
 
         // KPI strip
-        var kpis = BuildKpiStrip(
+        var kpis = Ui.KpiStrip(
             ("Batches", _batches),
             ("Coverage", _coverage),
             ("Feasible niches", _feasible),
@@ -1596,9 +1596,10 @@ public sealed class ArmPage : RunPage
             ("Elapsed", _elapsed));
 
         // Dual charts (Coverage % + QD-Score) with shared Log X toggle
-        var logToggle = BuildLogXToggle(logX => { _coverageChart.LogX = logX; _qdChart.LogX = logX; });
+        var logToggle = Ui.LogXToggle(logX => { _coverageChart.LogX = logX; _qdChart.LogX = logX; });
         var chartGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,10,*") };
-        var covCard = Group("Archive coverage (%)", _coverageChart, headerRight: BuildCoverageLegend());
+        var covCard = Group("Archive coverage (%)", _coverageChart,
+            headerRight: Ui.ChartLegend(("Feasible", Ui.Success), ("All cells", Ui.Warning)));
         var qdCard = Group("Quality-Diversity score", _qdChart, headerRight: logToggle);
         Grid.SetColumn(qdCard, 2);
         chartGrid.Children.Add(covCard);
@@ -1772,79 +1773,5 @@ public sealed class ArmPage : RunPage
             : "–";
         if (f.BatchMs > 0) _batchTime.Text = f.BatchMs.ToString("0.00", CultureInfo.InvariantCulture) + " ms";
         _elapsed.Text = f.Elapsed.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture) + " s";
-    }
-
-    private static TextBlock Value(bool highlight = false)
-    {
-        var tb = new TextBlock
-        {
-            Text = "–",
-            FontSize = 14,
-            FontWeight = FontWeight.SemiBold,
-            FontFamily = Ui.MonoFont,
-        };
-        if (highlight) tb[!TextBlock.ForegroundProperty] = Ui.Dynamic(Ui.Accent);
-        return tb;
-    }
-
-    private static Border BuildKpiStrip(params (string Label, TextBlock Value)[] items)
-    {
-        var grid = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("*,12,*,12,*,12,*"),
-            RowDefinitions = new RowDefinitions("Auto,8,Auto"),
-        };
-        for (int i = 0; i < items.Length; i++)
-        {
-            var label = new TextBlock
-            {
-                Text = items[i].Label.ToUpperInvariant(),
-                FontSize = 10,
-                FontWeight = FontWeight.SemiBold,
-                LetterSpacing = 0.5,
-            };
-            label[!TextBlock.ForegroundProperty] = Ui.Dynamic(Ui.TextMuted);
-            var cell = new StackPanel { Spacing = 2, Children = { label, items[i].Value } };
-            Grid.SetRow(cell, i / 4 * 2);
-            Grid.SetColumn(cell, i % 4 * 2);
-            grid.Children.Add(cell);
-        }
-        return Ui.Card(grid, padding: new Thickness(14, 10));
-    }
-
-    private static StackPanel BuildCoverageLegend()
-    {
-        static StackPanel Item(string label, string colorKey)
-        {
-            var dot = new Ellipse { Width = 7, Height = 7, VerticalAlignment = VerticalAlignment.Center };
-            dot[!Shape.FillProperty] = Ui.Dynamic(colorKey);
-            var tb = new TextBlock { Text = label, FontSize = 10.5, VerticalAlignment = VerticalAlignment.Center };
-            tb[!TextBlock.ForegroundProperty] = Ui.Dynamic(Ui.TextMuted);
-            return new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { dot, tb } };
-        }
-        return new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 10,
-            VerticalAlignment = VerticalAlignment.Center,
-            Children = { Item("Feasible", Ui.Success), Item("All cells", Ui.Warning) },
-        };
-    }
-
-    private static Border BuildLogXToggle(Action<bool> onLogX)
-    {
-        bool logX = false;
-        var btn = new Button { Classes = { "seg" }, Content = "Log X" };
-        btn.Click += (_, _) => { logX = !logX; btn.Classes.Set("active", logX); onLogX(logX); };
-        var pill = new Border
-        {
-            CornerRadius = new CornerRadius(6),
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(2),
-            Child = btn,
-        };
-        pill[!Border.BackgroundProperty] = Ui.Dynamic(Ui.BgWell);
-        pill[!Border.BorderBrushProperty] = Ui.Dynamic(Ui.BorderSubtle);
-        return pill;
     }
 }

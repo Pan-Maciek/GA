@@ -482,13 +482,6 @@ public sealed class LightView : UnitCanvas
             {
                 Ui.DrawEmptyState(context, this, sq, "Art gallery ready", "Press Start, drag to draw walls, or right-click a wall to remove it");
             }
-
-            if (_frame != null && sq.Width >= 340)
-            {
-                var hint = new FormattedText("Drag to draw wall · Right-click to erase", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-                    Typeface.Default, 11, Ui.Resolve(this, Ui.TextMuted));
-                context.DrawText(hint, new Point(sq.Right - hint.Width - 12, sq.Top + 14));
-            }
         }
         context.DrawRectangle(null, new Pen(Ui.Resolve(this, Ui.BorderSubtle), 1), sq, 6, 6);
     }
@@ -525,7 +518,7 @@ public sealed class LightPage : DemoPage<LightPlan, LightFrame>
         };
         _view.Edited += RestartIfActive;
 
-        Build("Art Gallery Lights", Group("Raycast visibility & shadows", _view),
+        Build("Art Gallery Lights", Group("Raycast visibility & shadows", _view, headerRight: Ui.HintBadge("Drag to draw wall · Right-click to erase")),
             "Variable-length runtime-sized genome under a coverage constraint. First adds lamps to eliminate shadows, then prunes redundant fixtures to light the whole gallery with as few lamps as possible.");
     }
 

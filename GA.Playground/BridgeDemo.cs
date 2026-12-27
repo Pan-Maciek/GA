@@ -442,7 +442,7 @@ public sealed class BridgePage : DemoPage<Bridge, BridgeFrame>
         _panels.ValueChanged += (_, _) => _view.SetPanels(EvenPanels());
         AddButton("Clear loads", () => { Array.Clear(_view.Loads); _view.InvalidateVisual(); RestartIfActive(); });
         _view.Edited += RestartIfActive;
-        Build("Steel Truss Bridge", Group("Structural analysis", Ui.Well(_view)),
+        Build("Steel Truss Bridge", Group("Structural analysis", Ui.Well(_view), headerRight: Ui.HintBadge("Click road columns to cycle loads")),
             "Span sized at run time via Gene.Runtime (16–64 m). Click any road column to cycle its load (0–30 t); fitness is steel mass in tonnes.");
     }
 

@@ -343,11 +343,12 @@ public sealed record StringArtSubject(string Name, float[] TargetDarkness)
 /// Uses precomputed chord pixel lists for L1-cache-resident evaluation (~15 us per 450-chord portrait).
 /// </summary>
 [Problem]
-public sealed partial class StringArtProblem(float[] targetDarkness, int chordCount, float inkWeight)
+public sealed partial class StringArtProblem(float[] targetDarkness, int chordCount, float inkWeight, bool guidedPolish = true)
 {
     public float[] TargetDarkness => targetDarkness;
     public int ChordCount { get; } = Math.Clamp(chordCount, 60, 900);
     public float InkWeight { get; } = Math.Clamp(inkWeight, 0.04f, 0.35f);
+    public bool GuidedPolish => guidedPolish;
 
     [Shape]
     public ThreadLoom.Shape Shape() => new(pinsLength: ChordCount + 1);
@@ -385,6 +386,104 @@ public sealed partial class StringArtProblem(float[] targetDarkness, int chordCo
             pins[i] = (byte)bestPin;
             cur = bestPin;
         }
+    }
+
+    /// <summary>
+    /// Problem-aware memetic mutation: uses the target darkness map and per-thread workspace to test alternative rim pins
+    /// for a few random vertices and keep whichever placement best matches the uncovered portrait residual.
+    /// </summary>
+    [Mutation]
+    public void PolishPins(ThreadLoom g, ref Rng rng, StringArtWorkspace ws)
+    {
+        if (!guidedPolish) return;
+        var pins = g.Pins;
+        int n = pins.Length;
+        if (n < 4) return;
+
+        var canvas = ws.Canvas;
+        Array.Clear(canvas);
+        float ink = InkWeight;
+        for (int i = 0; i < n - 1; i++)
+        {
+            int a = pins[i], b = pins[i + 1];
+            int diff = Math.Abs(a - b);
+            if (Math.Min(diff, ThreadLoom.PinCount - diff) < 5) continue;
+            var px = LoomChordTable.ChordPixels(a, b);
+            for (int k = 0; k < px.Length; k++) canvas[px[k]] += ink;
+        }
+
+        // Refine 3 random interior vertices by checking 6 candidate pins along the rim
+        for (int step = 0; step < 3; step++)
+        {
+            int pos = 1 + rng.NextInt(n - 2);
+            int prev = pins[pos - 1], cur = pins[pos], next = pins[pos + 1];
+
+            // Subtract current two incident chords
+            AddChord(canvas, prev, cur, -ink);
+            AddChord(canvas, cur, next, -ink);
+
+            int bestPin = cur;
+            float bestGain = ScorePairGain(canvas, targetDarkness, prev, cur, next, ink);
+
+            for (int c = 0; c < 6; c++)
+            {
+                int cand = c < 3
+                    ? (cur + rng.NextInt(19) - 9 + ThreadLoom.PinCount) % ThreadLoom.PinCount
+                    : rng.NextInt(ThreadLoom.PinCount);
+                if (cand == cur) continue;
+                int d1 = Math.Abs(cand - prev);
+                int d2 = Math.Abs(cand - next);
+                if (Math.Min(d1, ThreadLoom.PinCount - d1) < 5 || Math.Min(d2, ThreadLoom.PinCount - d2) < 5) continue;
+
+                float gain = ScorePairGain(canvas, targetDarkness, prev, cand, next, ink);
+                if (gain > bestGain)
+                {
+                    bestGain = gain;
+                    bestPin = cand;
+                }
+            }
+
+            pins[pos] = (byte)bestPin;
+            AddChord(canvas, prev, bestPin, ink);
+            AddChord(canvas, bestPin, next, ink);
+        }
+    }
+
+    private static void AddChord(float[] canvas, int a, int b, float delta)
+    {
+        int diff = Math.Abs(a - b);
+        if (Math.Min(diff, ThreadLoom.PinCount - diff) < 5) return;
+        var px = LoomChordTable.ChordPixels(a, b);
+        for (int k = 0; k < px.Length; k++) canvas[px[k]] += delta;
+    }
+
+    /// <summary>Squared-error reduction achieved by laying down chords (prev -> mid) and (mid -> next).</summary>
+    private static float ScorePairGain(float[] canvas, float[] target, int prev, int mid, int next, float ink)
+    {
+        float gain = 0f;
+        var p1 = LoomChordTable.ChordPixels(prev, mid);
+        for (int k = 0; k < p1.Length; k++)
+        {
+            int idx = p1[k];
+            float c0 = canvas[idx] > 1f ? 1f : canvas[idx];
+            float c1 = canvas[idx] + ink;
+            if (c1 > 1f) c1 = 1f;
+            float d0 = c0 - target[idx];
+            float d1 = c1 - target[idx];
+            gain += d0 * d0 - d1 * d1;
+        }
+        var p2 = LoomChordTable.ChordPixels(mid, next);
+        for (int k = 0; k < p2.Length; k++)
+        {
+            int idx = p2[k];
+            float c0 = canvas[idx] > 1f ? 1f : canvas[idx];
+            float c1 = canvas[idx] + ink;
+            if (c1 > 1f) c1 = 1f;
+            float d0 = c0 - target[idx];
+            float d1 = c1 - target[idx];
+            gain += d0 * d0 - d1 * d1;
+        }
+        return gain;
     }
 
     [Fitness(Goal.Minimize)]
@@ -684,10 +783,15 @@ public sealed class ArchipelagoCanvas : Control
                     new Point(c.X + (pb.X - 0.5) * nodeR * 1.9, c.Y + (pb.Y - 0.5) * nodeR * 1.9));
             }
 
-            // Island label & RMSE badge below node
+            // Island label & RMSE pill badge cleanly clamped inside bounds
             string caption = FormattableString.Invariant($"#{i + 1} · {isl.BestFitness:0.000} ({isl.MutationScale:0.0}×)");
-            var txt = ChartAxis.Mono(caption, Ui.Resolve(this, isBest ? Ui.Accent : Ui.TextSecondary));
-            context.DrawText(txt, new Point(c.X - txt.Width / 2, c.Y + nodeR + 4));
+            var txt = ChartAxis.Mono(caption, Ui.Resolve(this, isBest ? Ui.AccentBright : Ui.TextSecondary));
+            double pillW = txt.Width + 12, pillH = txt.Height + 4;
+            double px = Math.Clamp(c.X - pillW / 2, 4, Math.Max(4, Bounds.Width - pillW - 4));
+            double py = Math.Clamp(c.Y + nodeR + 5, 4, Math.Max(4, Bounds.Height - pillH - 4));
+            var pillBorder = isBest ? new SolidColorBrush(Color.Parse("#FACC15"), 0.55) : Ui.Resolve(this, Ui.BorderSubtle);
+            context.DrawRectangle(Ui.Resolve(this, Ui.BgHud), new Pen(pillBorder, 1), new Rect(px, py, pillW, pillH), 5, 5);
+            context.DrawText(txt, new Point(px + 6, py + 2));
         }
     }
 
@@ -732,16 +836,18 @@ public sealed class StringArtPage : RunPage
 
     private readonly StringArtLoomCanvas _loom = new();
     private readonly ArchipelagoCanvas _archipelago = new();
-    private readonly ProgressChart _progress = new() { Height = 74 };
+    private readonly ProgressChart _progress = new() { Height = 80 };
 
-    private readonly TextBlock _gen = Value(), _bestErr = Value(highlight: true), _migrations = Value(), _bestIsland = Value();
-    private readonly TextBlock _totalPop = Value(), _chordsVal = Value(), _genTime = Value(), _elapsed = Value();
+    private readonly TextBlock _gen = Ui.KpiValue(), _bestErr = Ui.KpiValue(highlight: true), _migrations = Ui.KpiValue(), _bestIsland = Ui.KpiValue();
+    private readonly TextBlock _totalPop = Ui.KpiValue(), _chordsVal = Ui.KpiValue(), _genTime = Ui.KpiValue(), _elapsed = Ui.KpiValue();
 
     private readonly ComboBox _subjectBox, _topologyBox;
     private readonly NumericUpDown _chords, _islandCount, _islandPop, _migrationInterval, _mutationRate;
-    private readonly CheckBox _showRef;
+    private readonly CheckBox _showRef, _guidedPolish;
     private readonly List<StringArtSubject> _subjects = [];
     private StringArtSubject _currentSubject;
+
+    protected override string EngineBadge => "IslandModel";
 
     public StringArtPage() : base(generationsPerSecond: 0)
     {
@@ -756,7 +862,8 @@ public sealed class StringArtPage : RunPage
         AddParameter("Portrait target", _subjectBox);
         _chords = AddNumber("Thread chords", 100, 750, 380, 40);
         _showRef = new CheckBox { Content = "Overlay reference target", IsChecked = false };
-        AddParameter("Display", _showRef);
+        _guidedPolish = new CheckBox { Content = "Problem-aware pin polish", IsChecked = true };
+        AddParameter("Display & search", new StackPanel { Spacing = 4, Children = { _showRef, _guidedPolish } });
 
         _topologyBox = new ComboBox { ItemsSource = Enum.GetValues<MigrationTopology>(), SelectedItem = MigrationTopology.Ring };
         AddParameter("Migration topology", _topologyBox);
@@ -784,7 +891,7 @@ public sealed class StringArtPage : RunPage
         stage.Children.Add(loomCard);
         stage.Children.Add(archCard);
 
-        var kpis = BuildKpiStrip(
+        var kpis = Ui.KpiStrip(
             ("Generation", _gen),
             ("Best RMSE", _bestErr),
             ("Leading island", _bestIsland),
@@ -824,7 +931,7 @@ public sealed class StringArtPage : RunPage
     {
         int chords = ReadInt(_chords);
         float ink = Math.Clamp(48f / chords, 0.08f, 0.24f);
-        var problem = new StringArtProblem(_currentSubject.TargetDarkness, chords, ink);
+        var problem = new StringArtProblem(_currentSubject.TargetDarkness, chords, ink, _guidedPolish.IsChecked == true);
 
         int count = ReadInt(_islandCount);
         int perIslandPop = ReadInt(_islandPop);
@@ -929,27 +1036,5 @@ public sealed class StringArtPage : RunPage
         _chordsVal.Text = chords.ToString("N0", CultureInfo.InvariantCulture);
         if (f.GenMs > 0) _genTime.Text = f.GenMs.ToString("0.00", CultureInfo.InvariantCulture) + " ms";
         _elapsed.Text = f.Elapsed.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture) + " s";
-    }
-
-    private static TextBlock Value(bool highlight = false)
-    {
-        var tb = new TextBlock { Text = "–", FontSize = 14, FontWeight = FontWeight.SemiBold, FontFamily = Ui.MonoFont };
-        if (highlight) tb[!TextBlock.ForegroundProperty] = Ui.Dynamic(Ui.Accent);
-        return tb;
-    }
-
-    private static Border BuildKpiStrip(params (string Label, TextBlock Value)[] items)
-    {
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,12,*,12,*,12,*"), RowDefinitions = new RowDefinitions("Auto,8,Auto") };
-        for (int i = 0; i < items.Length; i++)
-        {
-            var label = new TextBlock { Text = items[i].Label.ToUpperInvariant(), FontSize = 10, FontWeight = FontWeight.SemiBold, LetterSpacing = 0.5 };
-            label[!TextBlock.ForegroundProperty] = Ui.Dynamic(Ui.TextMuted);
-            var cell = new StackPanel { Spacing = 2, Children = { label, items[i].Value } };
-            Grid.SetRow(cell, i / 4 * 2);
-            Grid.SetColumn(cell, i % 4 * 2);
-            grid.Children.Add(cell);
-        }
-        return Ui.Card(grid, padding: new Thickness(14, 10));
     }
 }

@@ -13,7 +13,7 @@ namespace GA.Playground;
 
 /// <summary>
 /// Palette, vector icons, and reusable surface styles shared across the playground.
-/// All colors resolve dynamically against Light and Dark Fluent themes via <see cref="Application.Resources"/>.
+/// All colors and shadows resolve dynamically against Light and Dark Fluent themes via <see cref="Application.Resources"/>.
 /// </summary>
 public static class Ui
 {
@@ -21,22 +21,34 @@ public static class Ui
     public const string BgCanvas = "PgBgCanvas";
     public const string BgCard = "PgBgCard";
     public const string BgWell = "PgBgWell";
+    public const string BgElevated = "PgBgElevated";
     public const string BgHover = "PgBgHover";
     public const string BgSelected = "PgBgSelected";
     public const string BgHud = "PgBgHud";
     public const string BorderSubtle = "PgBorderSubtle";
     public const string BorderStrong = "PgBorderStrong";
+    public const string BorderCard = "PgBorderCard";
     public const string TextPrimary = "PgTextPrimary";
     public const string TextSecondary = "PgTextSecondary";
     public const string TextMuted = "PgTextMuted";
     public const string Accent = "PgAccent";
+    public const string AccentBright = "PgAccentBright";
     public const string AccentSoft = "PgAccentSoft";
+    public const string AccentBorder = "PgAccentBorder";
+    public const string AccentGradient = "PgAccentGradient";
+    public const string AccentGradientHover = "PgAccentGradientHover";
     public const string Success = "PgSuccess";
     public const string SuccessSoft = "PgSuccessSoft";
+    public const string SuccessBorder = "PgSuccessBorder";
     public const string Warning = "PgWarning";
     public const string WarningSoft = "PgWarningSoft";
+    public const string WarningBorder = "PgWarningBorder";
     public const string Danger = "PgDanger";
     public const string DangerSoft = "PgDangerSoft";
+    public const string DangerHover = "PgDangerHover";
+    public const string DangerBorder = "PgDangerBorder";
+    public const string CardShadow = "PgCardShadow";
+    public const string WellShadow = "PgWellShadow";
 
     public static readonly FontFamily MonoFont = new("JetBrains Mono, Cascadia Mono, Fira Code, SF Mono, Consolas, Liberation Mono, monospace");
 
@@ -47,50 +59,79 @@ public static class Ui
     {
         var light = new ResourceDictionary
         {
-            [BgRail] = Brush("#EEF2F7"),
-            [BgCanvas] = Brush("#F6F8FB"),
+            [BgRail] = Brush("#ECEFF5"),
+            [BgCanvas] = Brush("#F4F6FA"),
             [BgCard] = Brush("#FFFFFF"),
             [BgWell] = Brush("#F1F4F9"),
-            [BgHover] = Brush("#E6ECF4"),
-            [BgSelected] = Brush("#DCE8FC"),
-            [BgHud] = Brush("#FFFFFF", 0.90),
-            [BorderSubtle] = Brush("#DFE5EE"),
+            [BgElevated] = Brush("#FFFFFF"),
+            [BgHover] = Brush("#E4EAF3"),
+            [BgSelected] = Brush("#E0ECFF"),
+            [BgHud] = Brush("#FFFFFF", 0.92),
+            [BorderSubtle] = Brush("#E1E7F0"),
             [BorderStrong] = Brush("#CBD5E1"),
+            [BorderCard] = Brush("#DDE4EE"),
             [TextPrimary] = Brush("#0F172A"),
             [TextSecondary] = Brush("#475569"),
             [TextMuted] = Brush("#64748B"),
             [Accent] = Brush("#2563EB"),
-            [AccentSoft] = Brush("#2563EB", 0.12),
+            [AccentBright] = Brush("#3B82F6"),
+            [AccentSoft] = Brush("#2563EB", 0.10),
+            [AccentBorder] = Brush("#2563EB", 0.28),
+            [AccentGradient] = Linear("#3B82F6", "#2563EB"),
+            [AccentGradientHover] = Linear("#2563EB", "#1D4ED8"),
             [Success] = Brush("#059669"),
-            [SuccessSoft] = Brush("#059669", 0.14),
+            [SuccessSoft] = Brush("#059669", 0.12),
+            [SuccessBorder] = Brush("#059669", 0.30),
             [Warning] = Brush("#D97706"),
-            [WarningSoft] = Brush("#D97706", 0.14),
+            [WarningSoft] = Brush("#D97706", 0.12),
+            [WarningBorder] = Brush("#D97706", 0.30),
             [Danger] = Brush("#DC2626"),
-            [DangerSoft] = Brush("#DC2626", 0.12),
+            [DangerSoft] = Brush("#DC2626", 0.10),
+            [DangerHover] = Brush("#DC2626", 0.18),
+            [DangerBorder] = Brush("#DC2626", 0.26),
+            [CardShadow] = new BoxShadows(
+                new BoxShadow { OffsetY = 1, Blur = 3, Color = Color.Parse("#0D0F172A") },
+                [new BoxShadow { OffsetY = 4, Blur = 14, Spread = -2, Color = Color.Parse("#0A0F172A") }]),
+            [WellShadow] = new BoxShadows(
+                new BoxShadow { IsInset = true, OffsetY = 1, Blur = 3, Color = Color.Parse("#0A0F172A") }),
         };
 
         var dark = new ResourceDictionary
         {
-            [BgRail] = Brush("#12151C"),
-            [BgCanvas] = Brush("#181C24"),
-            [BgCard] = Brush("#202530"),
-            [BgWell] = Brush("#151921"),
-            [BgHover] = Brush("#29303E"),
-            [BgSelected] = Brush("#1D3354"),
-            [BgHud] = Brush("#181C24", 0.90),
-            [BorderSubtle] = Brush("#2B3242"),
-            [BorderStrong] = Brush("#3B455B"),
+            [BgRail] = Brush("#0B0E14"),
+            [BgCanvas] = Brush("#10141D"),
+            [BgCard] = Brush("#161B27"),
+            [BgWell] = Brush("#0D111A"),
+            [BgElevated] = Brush("#1C2232"),
+            [BgHover] = Brush("#21283B"),
+            [BgSelected] = Brush("#172A47"),
+            [BgHud] = Brush("#0E131E", 0.90),
+            [BorderSubtle] = Brush("#222A3B"),
+            [BorderStrong] = Brush("#33405A"),
+            [BorderCard] = Brush("#242D40"),
             [TextPrimary] = Brush("#F1F5F9"),
-            [TextSecondary] = Brush("#A3B1C6"),
-            [TextMuted] = Brush("#74839A"),
+            [TextSecondary] = Brush("#A3B3CA"),
+            [TextMuted] = Brush("#6E809B"),
             [Accent] = Brush("#3B82F6"),
-            [AccentSoft] = Brush("#3B82F6", 0.18),
+            [AccentBright] = Brush("#60A5FA"),
+            [AccentSoft] = Brush("#3B82F6", 0.15),
+            [AccentBorder] = Brush("#3B82F6", 0.36),
+            [AccentGradient] = Linear("#4F8DF8", "#2563EB"),
+            [AccentGradientHover] = Linear("#60A5FA", "#3B82F6"),
             [Success] = Brush("#10B981"),
-            [SuccessSoft] = Brush("#10B981", 0.18),
+            [SuccessSoft] = Brush("#10B981", 0.15),
+            [SuccessBorder] = Brush("#10B981", 0.34),
             [Warning] = Brush("#F59E0B"),
-            [WarningSoft] = Brush("#F59E0B", 0.18),
-            [Danger] = Brush("#EF4444"),
-            [DangerSoft] = Brush("#EF4444", 0.16),
+            [WarningSoft] = Brush("#F59E0B", 0.15),
+            [WarningBorder] = Brush("#F59E0B", 0.34),
+            [Danger] = Brush("#F87171"),
+            [DangerSoft] = Brush("#EF4444", 0.14),
+            [DangerHover] = Brush("#EF4444", 0.24),
+            [DangerBorder] = Brush("#EF4444", 0.32),
+            [CardShadow] = new BoxShadows(
+                new BoxShadow { OffsetY = 2, Blur = 10, Spread = -1, Color = Color.Parse("#36000000") }),
+            [WellShadow] = new BoxShadows(
+                new BoxShadow { IsInset = true, OffsetY = 1, Blur = 4, Color = Color.Parse("#2E000000") }),
         };
 
         resources.ThemeDictionaries[ThemeVariant.Light] = light;
@@ -111,7 +152,7 @@ public static class Ui
         {
             Setters =
             {
-                new Setter(TemplatedControl.CornerRadiusProperty, new CornerRadius(7)),
+                new Setter(TemplatedControl.CornerRadiusProperty, new CornerRadius(8)),
                 new Setter(TemplatedControl.PaddingProperty, new Thickness(12, 7)),
                 new Setter(TemplatedControl.FontWeightProperty, FontWeight.Medium),
                 new Setter(TemplatedControl.FontSizeProperty, 12.5),
@@ -123,17 +164,19 @@ public static class Ui
         {
             Setters =
             {
-                new Setter(TemplatedControl.BackgroundProperty, Dynamic(Accent)),
+                new Setter(TemplatedControl.BackgroundProperty, Dynamic(AccentGradient)),
                 new Setter(TemplatedControl.ForegroundProperty, Brushes.White),
-                new Setter(TemplatedControl.BorderThicknessProperty, new Thickness(0)),
+                new Setter(TemplatedControl.BorderThicknessProperty, new Thickness(1)),
+                new Setter(TemplatedControl.BorderBrushProperty, Dynamic(AccentBorder)),
                 new Setter(TemplatedControl.FontWeightProperty, FontWeight.SemiBold),
+                new Setter(TemplatedControl.PaddingProperty, new Thickness(12, 8)),
             },
         });
         styles.Add(new Style(x => x.OfType<Button>().Class("primary").Class(":pointerover").Template().OfType<ContentPresenter>())
         {
             Setters =
             {
-                new Setter(ContentPresenter.BackgroundProperty, Brush("#3B82F6")),
+                new Setter(ContentPresenter.BackgroundProperty, Dynamic(AccentGradientHover)),
                 new Setter(ContentPresenter.ForegroundProperty, Brushes.White),
             },
         });
@@ -148,7 +191,8 @@ public static class Ui
         {
             Setters =
             {
-                new Setter(ContentPresenter.BackgroundProperty, Dynamic(AccentSoft)),
+                new Setter(ContentPresenter.BackgroundProperty, Dynamic(BgWell)),
+                new Setter(ContentPresenter.BorderBrushProperty, Dynamic(BorderSubtle)),
                 new Setter(ContentPresenter.ForegroundProperty, Dynamic(TextMuted)),
             },
         });
@@ -161,7 +205,17 @@ public static class Ui
                 new Setter(TemplatedControl.BackgroundProperty, Dynamic(DangerSoft)),
                 new Setter(TemplatedControl.ForegroundProperty, Dynamic(Danger)),
                 new Setter(TemplatedControl.BorderThicknessProperty, new Thickness(1)),
-                new Setter(TemplatedControl.BorderBrushProperty, Dynamic(DangerSoft)),
+                new Setter(TemplatedControl.BorderBrushProperty, Dynamic(DangerBorder)),
+                new Setter(TemplatedControl.FontWeightProperty, FontWeight.SemiBold),
+            },
+        });
+        styles.Add(new Style(x => x.OfType<Button>().Class("danger").Class(":pointerover").Template().OfType<ContentPresenter>())
+        {
+            Setters =
+            {
+                new Setter(ContentPresenter.BackgroundProperty, Dynamic(DangerHover)),
+                new Setter(ContentPresenter.ForegroundProperty, Dynamic(Danger)),
+                new Setter(ContentPresenter.BorderBrushProperty, Dynamic(Danger)),
             },
         });
         styles.Add(new Style(x => x.OfType<Button>().Class("danger").Class(":disabled"))
@@ -176,6 +230,7 @@ public static class Ui
             Setters =
             {
                 new Setter(ContentPresenter.BackgroundProperty, Dynamic(BgWell)),
+                new Setter(ContentPresenter.BorderBrushProperty, Dynamic(BorderSubtle)),
                 new Setter(ContentPresenter.ForegroundProperty, Dynamic(TextMuted)),
             },
         });
@@ -185,7 +240,7 @@ public static class Ui
         {
             Setters =
             {
-                new Setter(TemplatedControl.BackgroundProperty, Dynamic(BgWell)),
+                new Setter(TemplatedControl.BackgroundProperty, Dynamic(BgElevated)),
                 new Setter(TemplatedControl.ForegroundProperty, Dynamic(TextPrimary)),
                 new Setter(TemplatedControl.BorderThicknessProperty, new Thickness(1)),
                 new Setter(TemplatedControl.BorderBrushProperty, Dynamic(BorderSubtle)),
@@ -200,6 +255,22 @@ public static class Ui
                 new Setter(ContentPresenter.BorderBrushProperty, Dynamic(BorderStrong)),
             },
         });
+        styles.Add(new Style(x => x.OfType<Button>().Class("tool").Class(":disabled"))
+        {
+            Setters =
+            {
+                new Setter(TemplatedControl.ForegroundProperty, Dynamic(TextMuted)),
+            },
+        });
+        styles.Add(new Style(x => x.OfType<Button>().Class("tool").Class(":disabled").Template().OfType<ContentPresenter>())
+        {
+            Setters =
+            {
+                new Setter(ContentPresenter.BackgroundProperty, Dynamic(BgWell)),
+                new Setter(ContentPresenter.BorderBrushProperty, Dynamic(BorderSubtle)),
+                new Setter(ContentPresenter.ForegroundProperty, Dynamic(TextMuted)),
+            },
+        });
 
         // Navigation rail buttons
         styles.Add(new Style(x => x.OfType<Button>().Class("nav"))
@@ -208,13 +279,14 @@ public static class Ui
             {
                 new Setter(TemplatedControl.BackgroundProperty, Brushes.Transparent),
                 new Setter(TemplatedControl.ForegroundProperty, Dynamic(TextSecondary)),
-                new Setter(TemplatedControl.BorderThicknessProperty, new Thickness(0)),
+                new Setter(TemplatedControl.BorderThicknessProperty, new Thickness(1)),
+                new Setter(TemplatedControl.BorderBrushProperty, Brushes.Transparent),
                 new Setter(TemplatedControl.CornerRadiusProperty, new CornerRadius(8)),
-                new Setter(TemplatedControl.PaddingProperty, new Thickness(10, 9)),
+                new Setter(TemplatedControl.PaddingProperty, new Thickness(8, 6)),
                 new Setter(Control.HorizontalAlignmentProperty, HorizontalAlignment.Stretch),
-                new Setter(ContentControl.HorizontalContentAlignmentProperty, HorizontalAlignment.Left),
+                new Setter(ContentControl.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch),
                 new Setter(TemplatedControl.FontWeightProperty, FontWeight.Medium),
-                new Setter(TemplatedControl.FontSizeProperty, 13.0),
+                new Setter(TemplatedControl.FontSizeProperty, 12.5),
             },
         });
         styles.Add(new Style(x => x.OfType<Button>().Class("nav").Class(":pointerover").Template().OfType<ContentPresenter>())
@@ -230,7 +302,8 @@ public static class Ui
             Setters =
             {
                 new Setter(TemplatedControl.BackgroundProperty, Dynamic(BgSelected)),
-                new Setter(TemplatedControl.ForegroundProperty, Dynamic(Accent)),
+                new Setter(TemplatedControl.BorderBrushProperty, Dynamic(AccentBorder)),
+                new Setter(TemplatedControl.ForegroundProperty, Dynamic(AccentBright)),
                 new Setter(TemplatedControl.FontWeightProperty, FontWeight.SemiBold),
             },
         });
@@ -239,11 +312,12 @@ public static class Ui
             Setters =
             {
                 new Setter(ContentPresenter.BackgroundProperty, Dynamic(BgSelected)),
-                new Setter(ContentPresenter.ForegroundProperty, Dynamic(Accent)),
+                new Setter(ContentPresenter.BorderBrushProperty, Dynamic(AccentBorder)),
+                new Setter(ContentPresenter.ForegroundProperty, Dynamic(AccentBright)),
             },
         });
 
-        // Compact segmented toggle pills (e.g. Lin / Log X on chart headers)
+        // Compact segmented toggle pills (e.g. Lin/Log, Speed bar, Dark/Light)
         styles.Add(new Style(x => x.OfType<Button>().Class("seg"))
         {
             Setters =
@@ -251,11 +325,12 @@ public static class Ui
                 new Setter(TemplatedControl.BackgroundProperty, Brushes.Transparent),
                 new Setter(TemplatedControl.ForegroundProperty, Dynamic(TextMuted)),
                 new Setter(TemplatedControl.BorderThicknessProperty, new Thickness(0)),
-                new Setter(TemplatedControl.CornerRadiusProperty, new CornerRadius(4)),
-                new Setter(TemplatedControl.PaddingProperty, new Thickness(7, 2)),
-                new Setter(TemplatedControl.FontSizeProperty, 10.5),
+                new Setter(TemplatedControl.CornerRadiusProperty, new CornerRadius(5)),
+                new Setter(TemplatedControl.PaddingProperty, new Thickness(7, 3)),
+                new Setter(TemplatedControl.FontSizeProperty, 11.0),
                 new Setter(TemplatedControl.FontWeightProperty, FontWeight.SemiBold),
                 new Setter(Layoutable.MinHeightProperty, 0.0),
+                new Setter(ContentControl.HorizontalContentAlignmentProperty, HorizontalAlignment.Center),
             },
         });
         styles.Add(new Style(x => x.OfType<Button>().Class("seg").Class(":pointerover").Template().OfType<ContentPresenter>())
@@ -271,7 +346,7 @@ public static class Ui
             Setters =
             {
                 new Setter(TemplatedControl.BackgroundProperty, Dynamic(BgSelected)),
-                new Setter(TemplatedControl.ForegroundProperty, Dynamic(Accent)),
+                new Setter(TemplatedControl.ForegroundProperty, Dynamic(AccentBright)),
             },
         });
         styles.Add(new Style(x => x.OfType<Button>().Class("seg").Class("active").Class(":pointerover").Template().OfType<ContentPresenter>())
@@ -279,20 +354,45 @@ public static class Ui
             Setters =
             {
                 new Setter(ContentPresenter.BackgroundProperty, Dynamic(BgSelected)),
-                new Setter(ContentPresenter.ForegroundProperty, Dynamic(Accent)),
+                new Setter(ContentPresenter.ForegroundProperty, Dynamic(AccentBright)),
             },
         });
 
+        // Crisp monospace NumericUpDown with slimmer spinner buttons
         styles.Add(new Style(x => x.OfType<NumericUpDown>())
         {
             Setters =
             {
-                new Setter(TemplatedControl.CornerRadiusProperty, new CornerRadius(6)),
-                new Setter(TemplatedControl.FontSizeProperty, 12.5),
-                new Setter(Layoutable.MinHeightProperty, 30.0),
-                new Setter(TemplatedControl.PaddingProperty, new Thickness(6, 4)),
+                new Setter(TemplatedControl.CornerRadiusProperty, new CornerRadius(7)),
+                new Setter(TemplatedControl.FontSizeProperty, 12.0),
+                new Setter(TemplatedControl.FontFamilyProperty, MonoFont),
+                new Setter(Layoutable.MinHeightProperty, 29.0),
+                new Setter(TemplatedControl.PaddingProperty, new Thickness(0)),
                 new Setter(TemplatedControl.BackgroundProperty, Dynamic(BgWell)),
                 new Setter(TemplatedControl.BorderBrushProperty, Dynamic(BorderSubtle)),
+                new Setter(TemplatedControl.ForegroundProperty, Dynamic(TextPrimary)),
+            },
+        });
+        styles.Add(new Style(x => x.OfType<NumericUpDown>().Template().OfType<TextBox>())
+        {
+            Setters =
+            {
+                new Setter(TemplatedControl.PaddingProperty, new Thickness(7, 2, 4, 2)),
+                new Setter(TextBox.VerticalContentAlignmentProperty, VerticalAlignment.Center),
+                new Setter(Layoutable.MinWidthProperty, 0.0),
+                new Setter(Layoutable.MinHeightProperty, 27.0),
+            },
+        });
+        styles.Add(new Style(x => x.OfType<NumericUpDown>().Template().OfType<ButtonSpinner>().Template().OfType<RepeatButton>())
+        {
+            Setters =
+            {
+                new Setter(Layoutable.MinWidthProperty, 22.0),
+                new Setter(Layoutable.WidthProperty, 22.0),
+                new Setter(TemplatedControl.PaddingProperty, new Thickness(0)),
+                new Setter(TemplatedControl.BackgroundProperty, Brushes.Transparent),
+                new Setter(TemplatedControl.BorderBrushProperty, Dynamic(BorderSubtle)),
+                new Setter(TemplatedControl.ForegroundProperty, Dynamic(TextMuted)),
             },
         });
 
@@ -300,11 +400,13 @@ public static class Ui
         {
             Setters =
             {
-                new Setter(TemplatedControl.CornerRadiusProperty, new CornerRadius(6)),
-                new Setter(TemplatedControl.FontSizeProperty, 12.5),
+                new Setter(TemplatedControl.CornerRadiusProperty, new CornerRadius(7)),
+                new Setter(TemplatedControl.FontSizeProperty, 12.0),
                 new Setter(Layoutable.MinHeightProperty, 30.0),
+                new Setter(TemplatedControl.PaddingProperty, new Thickness(9, 4)),
                 new Setter(TemplatedControl.BackgroundProperty, Dynamic(BgWell)),
                 new Setter(TemplatedControl.BorderBrushProperty, Dynamic(BorderSubtle)),
+                new Setter(TemplatedControl.ForegroundProperty, Dynamic(TextPrimary)),
             },
         });
 
@@ -312,12 +414,24 @@ public static class Ui
         {
             Setters =
             {
-                new Setter(TemplatedControl.FontSizeProperty, 12.5),
+                new Setter(TemplatedControl.FontSizeProperty, 12.0),
+                new Setter(TemplatedControl.ForegroundProperty, Dynamic(TextSecondary)),
             },
         });
     }
 
     public static SolidColorBrush Brush(string hex, double opacity = 1) => new(Color.Parse(hex), opacity);
+
+    public static LinearGradientBrush Linear(string fromHex, string toHex, bool horizontal = false) => new()
+    {
+        StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+        EndPoint = horizontal ? new RelativePoint(1, 0, RelativeUnit.Relative) : new RelativePoint(0, 1, RelativeUnit.Relative),
+        GradientStops =
+        [
+            new GradientStop(Color.Parse(fromHex), 0),
+            new GradientStop(Color.Parse(toHex), 1),
+        ],
+    };
 
     public static Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension Dynamic(string key) => new(key);
 
@@ -327,7 +441,7 @@ public static class Ui
     public static IBrush Resolve(Control control, string key) =>
         control.TryFindResource(key, control.ActualThemeVariant, out var value) && value is IBrush brush ? brush : Brushes.Gray;
 
-    /// <summary>Creates a subtle elevated card container with optional header bar.</summary>
+    /// <summary>Creates an elevated card container with crisp border, soft shadow, and optional header bar.</summary>
     public static Border Card(Control content, string? title = null, Control? headerRight = null, Thickness? padding = null, bool well = false)
     {
         Control body = content;
@@ -344,10 +458,12 @@ public static class Ui
                 var label = new TextBlock
                 {
                     Text = title.ToUpperInvariant(),
-                    FontSize = 11,
+                    FontSize = 10.5,
                     FontWeight = FontWeight.SemiBold,
-                    LetterSpacing = 0.6,
+                    LetterSpacing = 0.75,
                     VerticalAlignment = VerticalAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    Margin = new Thickness(0, 0, headerRight != null ? 8 : 0, 0),
                 };
                 label[!TextBlock.ForegroundProperty] = Dynamic(TextMuted);
                 header.Children.Add(label);
@@ -358,29 +474,77 @@ public static class Ui
 
         var border = new Border
         {
-            CornerRadius = new CornerRadius(10),
+            CornerRadius = new CornerRadius(12),
             BorderThickness = new Thickness(1),
             Padding = padding ?? new Thickness(12),
-            ClipToBounds = true,
+            ClipToBounds = false,
             Child = body,
         };
         border[!Border.BackgroundProperty] = Dynamic(well ? BgWell : BgCard);
-        border[!Border.BorderBrushProperty] = Dynamic(BorderSubtle);
+        border[!Border.BorderBrushProperty] = Dynamic(well ? BorderSubtle : BorderCard);
+        border[!Border.BoxShadowProperty] = Dynamic(well ? WellShadow : CardShadow);
         return border;
+    }
+
+    /// <summary>Creates a compact pill badge (e.g. algorithm engine tag in page headers).</summary>
+    public static Border TagPill(string text, string bgKey = AccentSoft, string fgKey = AccentBright, string borderKey = AccentBorder)
+    {
+        var tb = new TextBlock
+        {
+            Text = text,
+            FontSize = 10.5,
+            FontWeight = FontWeight.SemiBold,
+            LetterSpacing = 0.3,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        tb[!TextBlock.ForegroundProperty] = Dynamic(fgKey);
+
+        var pill = new Border
+        {
+            CornerRadius = new CornerRadius(6),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(8, 2.5),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = tb,
+        };
+        pill[!Border.BackgroundProperty] = Dynamic(bgKey);
+        pill[!Border.BorderBrushProperty] = Dynamic(borderKey);
+        return pill;
+    }
+
+    /// <summary>Creates a subtle muted hint chip for card headers (e.g. interaction instructions).</summary>
+    public static Border HintBadge(string text)
+    {
+        var tb = new TextBlock
+        {
+            Text = text,
+            FontSize = 10.5,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        tb[!TextBlock.ForegroundProperty] = Dynamic(TextMuted);
+        var pill = new Border
+        {
+            CornerRadius = new CornerRadius(5),
+            Padding = new Thickness(7, 2),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = tb,
+        };
+        pill[!Border.BackgroundProperty] = Dynamic(BgWell);
+        return pill;
     }
 
     /// <summary>Creates a compact pill with independent Log X and Log Y toggle chips.</summary>
     public static Border AxisToggles(Action<bool> onLogX, Action<bool> onLogY)
     {
         bool logX = false, logY = false;
-        var bx = new Button { Classes = { "seg" }, Content = "Log X" };
-        var by = new Button { Classes = { "seg" }, Content = "Log Y" };
+        var bx = new Button { Classes = { "seg" }, Content = "Log X", Padding = new Thickness(7, 2) };
+        var by = new Button { Classes = { "seg" }, Content = "Log Y", Padding = new Thickness(7, 2) };
         bx.Click += (_, _) => { logX = !logX; bx.Classes.Set("active", logX); onLogX(logX); };
         by.Click += (_, _) => { logY = !logY; by.Classes.Set("active", logY); onLogY(logY); };
 
         var pill = new Border
         {
-            CornerRadius = new CornerRadius(6),
+            CornerRadius = new CornerRadius(7),
             BorderThickness = new Thickness(1),
             Padding = new Thickness(2),
             Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, Children = { bx, by } },
@@ -390,12 +554,105 @@ public static class Ui
         return pill;
     }
 
+    /// <summary>Creates a single Log X toggle chip matching <see cref="AxisToggles"/>.</summary>
+    public static Border LogXToggle(Action<bool> onLogX)
+    {
+        bool logX = false;
+        var btn = new Button { Classes = { "seg" }, Content = "Log X", Padding = new Thickness(7, 2) };
+        btn.Click += (_, _) => { logX = !logX; btn.Classes.Set("active", logX); onLogX(logX); };
+        var pill = new Border
+        {
+            CornerRadius = new CornerRadius(7),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(2),
+            Child = btn,
+        };
+        pill[!Border.BackgroundProperty] = Dynamic(BgWell);
+        pill[!Border.BorderBrushProperty] = Dynamic(BorderSubtle);
+        return pill;
+    }
+
+    /// <summary>Creates a horizontal dot-legend strip for multi-series chart headers.</summary>
+    public static StackPanel ChartLegend(params (string Label, string ColorKey)[] items)
+    {
+        var panel = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 12,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        foreach (var (label, colorKey) in items)
+        {
+            var dot = new Ellipse { Width = 7, Height = 7, VerticalAlignment = VerticalAlignment.Center };
+            dot[!Shape.FillProperty] = Dynamic(colorKey);
+            var tb = new TextBlock { Text = label, FontSize = 10.5, VerticalAlignment = VerticalAlignment.Center };
+            tb[!TextBlock.ForegroundProperty] = Dynamic(TextMuted);
+            panel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, Children = { dot, tb } });
+        }
+        return panel;
+    }
+
+    /// <summary>Creates a tabular monospace KPI value text block. Pass <paramref name="highlight"/> for the hero metric.</summary>
+    public static TextBlock KpiValue(bool highlight = false)
+    {
+        var tb = new TextBlock
+        {
+            Text = "–",
+            FontSize = 14.5,
+            FontWeight = FontWeight.Bold,
+            FontFamily = MonoFont,
+        };
+        if (highlight)
+        {
+            tb.Classes.Add("kpi-primary");
+            tb[!TextBlock.ForegroundProperty] = Dynamic(AccentBright);
+        }
+        return tb;
+    }
+
+    /// <summary>Creates a polished 4×2 grid of recessed telemetry metric tiles.</summary>
+    public static Border KpiStrip(params (string Label, TextBlock Value)[] items)
+    {
+        var grid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,8,*,8,*,8,*"),
+            RowDefinitions = new RowDefinitions("Auto,8,Auto"),
+        };
+        for (int i = 0; i < items.Length; i++)
+        {
+            bool primary = items[i].Value.Classes.Contains("kpi-primary");
+            var label = new TextBlock
+            {
+                Text = items[i].Label.ToUpperInvariant(),
+                FontSize = 9.5,
+                FontWeight = FontWeight.SemiBold,
+                LetterSpacing = 0.6,
+            };
+            label[!TextBlock.ForegroundProperty] = Dynamic(primary ? AccentBright : TextMuted);
+
+            var tile = new Border
+            {
+                CornerRadius = new CornerRadius(8),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(10, 6),
+                Child = new StackPanel { Spacing = 2, Children = { label, items[i].Value } },
+            };
+            tile[!Border.BackgroundProperty] = Dynamic(primary ? AccentSoft : BgWell);
+            tile[!Border.BorderBrushProperty] = Dynamic(primary ? AccentBorder : BorderSubtle);
+
+            Grid.SetRow(tile, i / 4 * 2);
+            Grid.SetColumn(tile, i % 4 * 2);
+            grid.Children.Add(tile);
+        }
+        return Card(grid, padding: new Thickness(8));
+    }
+
     /// <summary>Creates an inset canvas well with rounded corners and clipped content.</summary>
     public static Border Well(Control content, Thickness? padding = null)
     {
         var border = new Border
         {
-            CornerRadius = new CornerRadius(8),
+            CornerRadius = new CornerRadius(9),
             BorderThickness = new Thickness(1),
             Padding = padding ?? new Thickness(0),
             ClipToBounds = true,
@@ -411,36 +668,82 @@ public static class Ui
     {
         var formatted = new FormattedText(
             text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-            new Typeface(Typeface.Default.FontFamily, FontStyle.Normal, FontWeight.Medium),
-            11.5, Resolve(owner, TextPrimary));
-        double padX = 10, padY = 5, dotSpace = dot != null ? 14 : 0;
+            new Typeface(MonoFont, FontStyle.Normal, FontWeight.Medium),
+            11.0, Resolve(owner, TextPrimary));
+        double padX = 10, padY = 5, dotSpace = dot != null ? 15 : 0;
         var rect = new Rect(at.X, at.Y, formatted.Width + padX * 2 + dotSpace, formatted.Height + padY * 2);
-        var borderPen = new Pen(Resolve(owner, BorderSubtle), 1);
-        context.DrawRectangle(Resolve(owner, BgHud), borderPen, rect, 7, 7);
+        var borderPen = new Pen(Resolve(owner, BorderStrong), 1);
+        context.DrawRectangle(Resolve(owner, BgHud), borderPen, rect, 8, 8);
         if (dot != null)
-            context.DrawEllipse(dot, null, new Point(rect.X + padX + 4, rect.Y + rect.Height / 2), 3.5, 3.5);
+        {
+            var dotCenter = new Point(rect.X + padX + 4, rect.Y + rect.Height / 2);
+            if (dot is ISolidColorBrush sb)
+                context.DrawEllipse(new SolidColorBrush(sb.Color, 0.28), null, dotCenter, 6, 6);
+            context.DrawEllipse(dot, null, dotCenter, 3.2, 3.2);
+        }
         context.DrawText(formatted, new Point(rect.X + padX + dotSpace, rect.Y + padY));
     }
 
-    /// <summary>Draws a centered muted empty-state hint inside a custom canvas.</summary>
-    public static void DrawEmptyState(DrawingContext context, Control owner, Rect area, string headline, string? detail = null)
+    /// <summary>Draws a crisp right-aligned translucent hint pill so corner hints stay legible over bright canvas regions.</summary>
+    public static void DrawHintPill(DrawingContext context, Control owner, Point topRight, string text, bool forceDark = false)
     {
+        var fg = forceDark ? new SolidColorBrush(Color.Parse("#CBD5E1"), 0.88) : Resolve(owner, TextSecondary);
+        var bg = forceDark ? new SolidColorBrush(Color.Parse("#0B101B"), 0.76) : Resolve(owner, BgHud);
+        var border = forceDark ? new SolidColorBrush(Color.Parse("#334155"), 0.7) : Resolve(owner, BorderSubtle);
+        var formatted = new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+            Typeface.Default, 10.5, fg);
+        double padX = 8, padY = 4;
+        double w = formatted.Width + padX * 2, h = formatted.Height + padY * 2;
+        var rect = new Rect(topRight.X - w, topRight.Y, w, h);
+        context.DrawRectangle(bg, new Pen(border, 1), rect, 6, 6);
+        context.DrawText(formatted, new Point(rect.X + padX, rect.Y + padY));
+    }
+
+    /// <summary>Draws a centered muted empty-state hint with a subtle emblem inside a custom canvas.</summary>
+    public static void DrawEmptyState(DrawingContext context, Control owner, Rect area, string headline, string? detail = null, bool forceDark = false)
+    {
+        var fgTitle = forceDark ? new SolidColorBrush(Color.Parse("#E2E8F0")) : Resolve(owner, TextSecondary);
+        var fgSub = forceDark ? new SolidColorBrush(Color.Parse("#94A3B8")) : Resolve(owner, TextMuted);
+        var ringStroke = forceDark ? new SolidColorBrush(Color.Parse("#3B82F6"), 0.35) : Resolve(owner, AccentBorder);
+        var ringFill = forceDark ? new SolidColorBrush(Color.Parse("#3B82F6"), 0.14) : Resolve(owner, AccentSoft);
+        var dotFill = forceDark ? new SolidColorBrush(Color.Parse("#60A5FA")) : Resolve(owner, AccentBright);
+
         var title = new FormattedText(
             headline, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
             new Typeface(Typeface.Default.FontFamily, FontStyle.Normal, FontWeight.SemiBold),
-            14, Resolve(owner, TextSecondary));
+            14, fgTitle);
         FormattedText? sub = detail == null ? null : new FormattedText(
             detail, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-            Typeface.Default, 12, Resolve(owner, TextMuted));
+            Typeface.Default, 12, fgSub);
 
-        double totalHeight = title.Height + (sub != null ? 4 + sub.Height : 0);
+        bool showEmblem = area.Height >= 150;
+        double emblemH = showEmblem ? 36 : 0;
+        double totalHeight = emblemH + title.Height + (sub != null ? 5 + sub.Height : 0);
         double top = area.Y + (area.Height - totalHeight) / 2;
+
+        if (showEmblem)
+        {
+            var center = new Point(area.X + area.Width / 2, top + 13);
+            context.DrawEllipse(ringFill, new Pen(ringStroke, 1.2), center, 13, 13);
+            // Crisp play triangle glyph inside the emblem
+            var tri = new StreamGeometry();
+            using (var g = tri.Open())
+            {
+                g.BeginFigure(center + new Point(-3.5, -5), isFilled: true);
+                g.LineTo(center + new Point(5.5, 0));
+                g.LineTo(center + new Point(-3.5, 5));
+                g.EndFigure(isClosed: true);
+            }
+            context.DrawGeometry(dotFill, null, tri);
+            top += emblemH;
+        }
+
         context.DrawText(title, new Point(area.X + (area.Width - title.Width) / 2, top));
         if (sub != null)
-            context.DrawText(sub, new Point(area.X + (area.Width - sub.Width) / 2, top + title.Height + 4));
+            context.DrawText(sub, new Point(area.X + (area.Width - sub.Width) / 2, top + title.Height + 5));
     }
 
-    /// <summary>Creates a crisp 16x16 stroke-based vector icon from SVG path data.</summary>
+    /// <summary>Creates a crisp stroke-based vector icon from SVG path data.</summary>
     public static Viewbox Icon(string pathData, double size = 16, IBrush? stroke = null, double strokeWidth = 1.75)
     {
         var path = new Path
@@ -457,7 +760,7 @@ public static class Ui
         return new Viewbox { Width = size, Height = size, Child = path };
     }
 
-    /// <summary>Creates a filled 16x16 vector icon from SVG path data.</summary>
+    /// <summary>Creates a filled vector icon from SVG path data.</summary>
     public static Viewbox FilledIcon(string pathData, double size = 14)
     {
         var path = new Path

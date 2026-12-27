@@ -324,7 +324,7 @@ public sealed class RocketPage : DemoPage<FlightPlan, FlightFrame>
         _view.Walls.Add(new Rect(0.38, 0.32, 0.62, 0.04));
         AddButton("Clear walls", () => { _view.Walls.Clear(); _view.InvalidateVisual(); RestartIfActive(); });
         _view.Edited += RestartIfActive;
-        Build("Smart Rockets", Group("Flight arena", _view),
+        Build("Smart Rockets", Group("Flight arena", _view, headerRight: Ui.HintBadge("Click target · Drag wall · Right-click remove")),
             "Flight plan length sized at run time via Gene.Runtime. Click to move the target, drag to add a wall, right-click a wall to remove it.");
     }
 

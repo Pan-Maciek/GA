@@ -125,8 +125,8 @@ public sealed class Arena<TBody> : Control where TBody : IArenaBody
             StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
             EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
             GradientStops = dark
-                ? [new GradientStop(Color.Parse("#131823"), 0), new GradientStop(Color.Parse("#1B2230"), 1)]
-                : [new GradientStop(Color.Parse("#EDF3FB"), 0), new GradientStop(Color.Parse("#F8FAFD"), 1)],
+                ? [new GradientStop(Color.Parse("#0B101B"), 0), new GradientStop(Color.Parse("#151D2D"), 1)]
+                : [new GradientStop(Color.Parse("#E9F1FC"), 0), new GradientStop(Color.Parse("#F8FAFD"), 1)],
         };
         context.FillRectangle(sky, area);
 
@@ -218,10 +218,9 @@ public sealed class Arena<TBody> : Control where TBody : IArenaBody
         double dist = Math.Abs(best.Distance) < 0.05 ? 0 : best.Distance;
         Ui.DrawHudPill(context, this, new Point(10, 10),
             FormattableString.Invariant($"Gen {_shown.Generation}  ·  Best {dist:0.0} m  ·  {best.Time:0.0} s"),
-            dot: Ui.Resolve(this, Ui.Accent));
-        var hint = new FormattedText("Click to jump to newest generation", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-            Typeface.Default, 11, markBrush);
-        context.DrawText(hint, new Point(Bounds.Width - hint.Width - 12, 14));
+            dot: Ui.Resolve(this, Ui.AccentBright));
+        if (Bounds.Width >= 460)
+            Ui.DrawHintPill(context, this, new Point(Bounds.Width - 10, 10), "Click to jump to newest generation");
     }
 
     private static FormattedText Text(string text, IBrush brush) =>

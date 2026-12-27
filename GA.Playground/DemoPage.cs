@@ -1,9 +1,5 @@
 using System.Globalization;
-using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Controls.Shapes;
-using Avalonia.Layout;
-using Avalonia.Media;
 
 namespace GA.Playground;
 
@@ -19,12 +15,12 @@ public abstract class DemoPage<TGenome, TFrame> : RunPage
     where TGenome : IGenome<TGenome>, allows ref struct
     where TFrame : class
 {
-    private readonly TextBlock _generation = Value(), _fitness = Value(), _time = Value(), _mean = Value();
-    private readonly TextBlock _bestGeneration = Value(), _bestFitness = Value(highlight: true), _elapsed = Value(), _stagnant = Value();
+    private readonly TextBlock _generation = Ui.KpiValue(), _fitness = Ui.KpiValue(), _time = Ui.KpiValue(), _mean = Ui.KpiValue();
+    private readonly TextBlock _bestGeneration = Ui.KpiValue(), _bestFitness = Ui.KpiValue(highlight: true), _elapsed = Ui.KpiValue(), _stagnant = Ui.KpiValue();
     private readonly NumericUpDown _population, _tournament, _mutationRate, _crossoverRate;
 
-    private readonly ProgressChart _progress = new() { Height = 74 };
-    private readonly ConstraintChart _constraints = new() { Height = 74 };
+    private readonly ProgressChart _progress = new() { Height = 80 };
+    private readonly ConstraintChart _constraints = new() { Height = 80 };
     private Solution<TGenome>? _best; // of the last frame; a run that the user edits goes on from it
 
     private sealed record Stats(
@@ -59,7 +55,7 @@ public abstract class DemoPage<TGenome, TFrame> : RunPage
     /// <summary>Puts the page together; called once at the end of the constructor of each page.</summary>
     protected void Build(string title, Control pictures, string hint)
     {
-        var kpis = BuildKpiStrip(
+        var kpis = Ui.KpiStrip(
             ("Generation", _generation),
             ("Best fitness", _bestFitness),
             ("Current best", _fitness),
@@ -78,7 +74,7 @@ public abstract class DemoPage<TGenome, TFrame> : RunPage
         {
             var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,10,*") };
             var fitCard = Group("Best fitness", _progress, headerRight: axisToggles);
-            var legend = BuildConstraintLegend();
+            var legend = Ui.ChartLegend(("Feasible %", Ui.Success), ("Best viol", Ui.Warning));
             var conCard = Group("Constraints", _constraints, headerRight: legend);
             Grid.SetColumn(conCard, 2);
             grid.Children.Add(fitCard);
@@ -91,25 +87,6 @@ public abstract class DemoPage<TGenome, TFrame> : RunPage
         }
 
         Build(title, pictures, hint, kpis, charts);
-    }
-
-    private static StackPanel BuildConstraintLegend()
-    {
-        static StackPanel Item(string label, string colorKey)
-        {
-            var dot = new Ellipse { Width = 7, Height = 7, VerticalAlignment = VerticalAlignment.Center };
-            dot[!Shape.FillProperty] = Ui.Dynamic(colorKey);
-            var tb = new TextBlock { Text = label, FontSize = 10.5, VerticalAlignment = VerticalAlignment.Center };
-            tb[!TextBlock.ForegroundProperty] = Ui.Dynamic(Ui.TextMuted);
-            return new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { dot, tb } };
-        }
-        return new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 10,
-            VerticalAlignment = VerticalAlignment.Center,
-            Children = { Item("Feasible %", Ui.Success), Item("Best viol", Ui.Warning) },
-        };
     }
 
     protected sealed override Action<RunContext> Prepare(bool warm)
@@ -211,48 +188,10 @@ public abstract class DemoPage<TGenome, TFrame> : RunPage
         _bestFitness.Text = s.BestIsFeasible
             ? Format(s.BestFitness)
             : FormattableString.Invariant($"viol {(s.BestViolation >= 100 ? s.BestViolation.ToString("0.0", CultureInfo.InvariantCulture) : s.BestViolation.ToString("0.000", CultureInfo.InvariantCulture))}");
-        _bestFitness[!TextBlock.ForegroundProperty] = Ui.Dynamic(s.BestIsFeasible ? Ui.Accent : Ui.Warning);
+        _bestFitness[!TextBlock.ForegroundProperty] = Ui.Dynamic(s.BestIsFeasible ? Ui.AccentBright : Ui.Warning);
         _elapsed.Text = s.Elapsed.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture) + " s";
         _stagnant.Text = s.Stagnant.ToString("N0", CultureInfo.InvariantCulture);
     }
 
     private static string Format(double value) => value.ToString("0.0000", CultureInfo.InvariantCulture);
-
-    private static TextBlock Value(bool highlight = false)
-    {
-        var tb = new TextBlock
-        {
-            Text = "–",
-            FontSize = 14,
-            FontWeight = FontWeight.SemiBold,
-            FontFamily = Ui.MonoFont,
-        };
-        if (highlight) tb[!TextBlock.ForegroundProperty] = Ui.Dynamic(Ui.Accent);
-        return tb;
-    }
-
-    private static Border BuildKpiStrip(params (string Label, TextBlock Value)[] items)
-    {
-        var grid = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("*,12,*,12,*,12,*"),
-            RowDefinitions = new RowDefinitions("Auto,8,Auto"),
-        };
-        for (int i = 0; i < items.Length; i++)
-        {
-            var label = new TextBlock
-            {
-                Text = items[i].Label.ToUpperInvariant(),
-                FontSize = 10,
-                FontWeight = FontWeight.SemiBold,
-                LetterSpacing = 0.5,
-            };
-            label[!TextBlock.ForegroundProperty] = Ui.Dynamic(Ui.TextMuted);
-            var cell = new StackPanel { Spacing = 2, Children = { label, items[i].Value } };
-            Grid.SetRow(cell, i / 4 * 2);
-            Grid.SetColumn(cell, i % 4 * 2);
-            grid.Children.Add(cell);
-        }
-        return Ui.Card(grid, padding: new Thickness(14, 10));
-    }
 }
