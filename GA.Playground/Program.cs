@@ -78,6 +78,7 @@ public sealed class MainView : UserControl
             new("Lunar lander", "SHADE DE swarm", Ui.Icons.Lander, new LanderPage()),
             new("Botanical forest", "MAP-Elites atlas", Ui.Icons.Tree, new TreePage()),
             new("String art", "IslandModel loom", Ui.Icons.StringArt, new StringArtPage()),
+            new("Airfoil studio", "3D NSGA-II wing", Ui.Icons.Wing, new GliderPage()),
             new("Selection race", "4-way compare", Ui.Icons.Race, new RacePage()),
         ];
 

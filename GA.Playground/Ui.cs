@@ -490,6 +490,7 @@ public static class Ui
         public const string Lander = "M12 4 L17 9 L15.5 14 H8.5 L7 9 Z M9 14 L6 19 M15 14 L18 19 M4 20 H20 M10.5 14 L12 18 L13.5 14";
         public const string Tree = "M12 21 V12 M12 12 L7 8 M12 12 L17 8 M12 15 L8 12 M12 15 L16 12 M12 3 C8 3, 5 6, 5.5 9.5 C5.8 12, 8.5 13, 12 13 C15.5 13, 18.2 12, 18.5 9.5 C19 6, 16 3, 12 3 Z";
         public const string StringArt = "M12 3 A9 9 0 1 0 12 21 A9 9 0 1 0 12 3 Z M6 6 L18 18 M18 6 L6 18 M12 3 L19 15 M12 3 L5 15 M5 9 L19 9";
+        public const string Wing = "M3 14 C6 8, 13 7, 21 13 C15 14.5, 8 16, 3 14 Z M3 7 H16 M3 18 H18";
         public const string Race = "M5 4 V20 M5 5 H18 L16 9 L18 13 H5";
         public const string Play = "M7 5 L19 12 L7 19 Z";
         public const string Pause = "M7 5 H10 V19 H7 Z M14 5 H17 V19 H14 Z";
