@@ -5,6 +5,7 @@ using System.Collections.Immutable;
 using System.Globalization;
 using System.Linq;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;
 
 namespace GA.Generators;
@@ -334,6 +335,9 @@ internal static class Text
         int dot = name.LastIndexOf('.');
         return dot < 0 ? name : name.Substring(dot + 1);
     }
+
+    /// <summary>A symbol's name as it must be written in code: <c>@event</c> for a member declared as <c>@event</c>, whose Name is <c>event</c>.</summary>
+    public static string Escaped(string name) => SyntaxFacts.GetKeywordKind(name) != SyntaxKind.None ? "@" + name : name;
 
     /// <summary>All digits of a whole number.</summary>
     public static string Integer(decimal value) => value.ToString("F0", CultureInfo.InvariantCulture);

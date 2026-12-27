@@ -155,7 +155,7 @@ internal static partial class Parser
         string hintName = HintName(symbol, "");
 
         if (!CheckDeclaration(symbol, syntax, genomeLocation, diagnostics, out var containing, ct))
-            return new GenomeModel(ns, containing, symbol.Name, hintName, Fatal: true, ImplementsInterface: false,
+            return new GenomeModel(ns, containing, Text.Escaped(symbol.Name), hintName, Fatal: true, ImplementsInterface: false,
                 SelfEvaluating: false, HasToString: false, Array.Empty<GeneModel>(), Array.Empty<StubModel>(), null, null, diagnostics);
 
         var parsed = ParseGenes(symbol, genomeLocation, context, diagnostics, ct);
@@ -182,7 +182,7 @@ internal static partial class Parser
                 if (randomMethod is not null) Invalid($"is the second one of genome '{symbol.Name}'; only one is allowed");
                 else if (m.IsStatic || m.IsGenericMethod || !m.ReturnsVoid || m.Parameters.Length != 1 || !IsRng(m.Parameters[0]))
                     Invalid("of a genome must be an instance method 'void Name(ref Rng rng)'");
-                else randomMethod = m.Name;
+                else randomMethod = Text.Escaped(m.Name);
             }
             foreach (var (attribute, label) in NotOnGenomeAttributes)
                 if (HasAttribute(m, attribute))
@@ -213,7 +213,7 @@ internal static partial class Parser
         // An invalid [Fitness] becomes a throwing DefaultProblem, so the genome keeps implementing IGenome<T> and use sites
         // don't drown in cascading CS0311 errors. Only a user member clashing with a generated one (GA018) makes the
         // generated members, and so the interface, unusable.
-        return new GenomeModel(ns, containing, symbol.Name, hintName, Fatal: false, ImplementsInterface: !parsed.ReservedClash,
+        return new GenomeModel(ns, containing, Text.Escaped(symbol.Name), hintName, Fatal: false, ImplementsInterface: !parsed.ReservedClash,
             SelfEvaluating: fitnessMethods.Count > 0, hasToString, parsed.Genes, stubs, fitness, options, diagnostics, parsed.Nested, randomMethod,
             IsSized: parsed.IsSized);
     }
@@ -336,7 +336,7 @@ internal static partial class Parser
     private static string HintName(INamedTypeSymbol symbol, string suffix)
     {
         string name = symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
-            .Replace("global::", "").Replace('<', '[').Replace('>', ']');
+            .Replace("global::", "").Replace("@", "").Replace('<', '[').Replace('>', ']'); // AddSource rejects '@' and angle brackets
         // File-local types of the same name in different files would otherwise collide.
         if (symbol.IsFileLocal)
             name += "." + StableHash(symbol.DeclaringSyntaxReferences.FirstOrDefault()?.SyntaxTree.FilePath ?? "").ToString("x8", CultureInfo.InvariantCulture);
@@ -363,7 +363,7 @@ internal static partial class Parser
                 fatal = true;
                 continue;
             }
-            containing.Insert(0, new ContainingTypeModel(TypeKeyword(t, decl), t.Name + decl.TypeParameterList));
+            containing.Insert(0, new ContainingTypeModel(TypeKeyword(t, decl), Text.Escaped(t.Name) + decl.TypeParameterList));
         }
         return containing;
     }

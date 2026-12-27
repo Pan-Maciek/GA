@@ -101,8 +101,8 @@ internal static partial class Emitter
         foreach (var p in runtime)
         {
             string what = p.IsVariable
-                ? $"The most items <see cref=\"{name}.{p.Gene.Name}\"/> can hold (its MaxLength), at least {System.Math.Max(1, p.Gene.Variable!.Min)}."
-                : $"The number of items of <see cref=\"{name}.{p.Gene.Name}\"/>, at least 1.";
+                ? $"The most items <see cref=\"{name}.{Escaped(p.Gene.Name)}\"/> can hold (its MaxLength), at least {System.Math.Max(1, p.Gene.Variable!.Min)}."
+                : $"The number of items of <see cref=\"{name}.{Escaped(p.Gene.Name)}\"/>, at least 1.";
             w.Line($"/// <param name=\"{Parameter(p.ShapeLength)}\">{what}</param>");
         }
         w.Line("/// <exception cref=\"global::System.ArgumentOutOfRangeException\">A length is out of range, or the record would be larger than 1 GiB.</exception>");
@@ -112,7 +112,7 @@ internal static partial class Emitter
         {
             int min = p.IsVariable ? System.Math.Max(1, p.Gene.Variable!.Min) : 1;
             string parameter = Parameter(p.ShapeLength);
-            w.Line($"{p.ShapeLength} = CheckLength({parameter}, {min}, nameof({parameter}));");
+            w.Line($"this.{p.ShapeLength} = CheckLength({parameter}, {min}, nameof({parameter}));");
         }
         EmitLayoutChecks(w, StructGenes(placed), nested);
 
@@ -121,7 +121,7 @@ internal static partial class Emitter
         foreach (var p in tail)
         {
             if (p.TailOffset is null) w.Line($"{p.ShapeOffset} = (int)offset;");
-            w.Line($"offset += (long){p.ShapeLength} * {p.PerItem * p.Gene.Storage.Size()}; // {p.Gene.Name}: {p.PerItem * p.Gene.Storage.Size()} bytes per item");
+            w.Line($"offset += (long)this.{p.ShapeLength} * {p.PerItem * p.Gene.Storage.Size()}; // {p.Gene.Name}: {p.PerItem * p.Gene.Storage.Size()} bytes per item");
         }
 
         // The counts are linear in the lengths: a constant part (the heuristic leaves out the items of runtime genes) plus so
@@ -130,7 +130,7 @@ internal static partial class Emitter
         var perItem = runtime.Select(p =>
         {
             var (variables, units, blend) = OptionsHeuristic.PerItem(p.Gene);
-            return (p.ShapeLength, Variables: variables, Units: units, Blend: blend);
+            return (ShapeLength: "this." + p.ShapeLength, Variables: variables, Units: units, Blend: blend);
         }).ToList();
         string Sum(int c, IEnumerable<(string Length, int K)> terms) =>
             string.Join(" + ", new[] { c.ToString(CultureInfo.InvariantCulture) + "L" }
@@ -141,7 +141,7 @@ internal static partial class Emitter
         w.Line($"long blend = {Sum(constant.BlendScalars, perItem.Select(t => (t.ShapeLength, t.Blend)))};");
         bool whole = heuristic.PermutationGenes + heuristic.SequenceGenes > 0;
         w.Line($"ulong hash = global::GA.GenomeLayout.Of<{name}>();");
-        foreach (var p in runtime) w.Line($"hash = global::GA.GenomeLayout.Combine(hash, (ulong){p.ShapeLength});");
+        foreach (var p in runtime) w.Line($"hash = global::GA.GenomeLayout.Combine(hash, (ulong)this.{p.ShapeLength});");
         w.Line($"Initialize(offset, units, hash, Recommend(variables, units, blend, wholeGenes: {Bool(whole)}));");
         w.Close();
 
@@ -150,8 +150,8 @@ internal static partial class Emitter
         {
             w.Line();
             w.Line(p.IsVariable
-                ? $"/// <summary>The most items <see cref=\"{name}.{p.Gene.Name}\"/> can hold.</summary>"
-                : $"/// <summary>The number of items of <see cref=\"{name}.{p.Gene.Name}\"/>.</summary>");
+                ? $"/// <summary>The most items <see cref=\"{name}.{Escaped(p.Gene.Name)}\"/> can hold.</summary>"
+                : $"/// <summary>The number of items of <see cref=\"{name}.{Escaped(p.Gene.Name)}\"/>.</summary>");
             w.Line($"public int {p.ShapeLength} {{ get; }}");
         }
         foreach (var p in tail.Where(p => p.TailOffset is null))

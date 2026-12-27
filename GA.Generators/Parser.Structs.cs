@@ -71,7 +71,7 @@ internal static partial class Parser
             else if (!compilation.IsSymbolAccessibleWithin(method, genome))
                 Invalid($"is not accessible from genome '{genome.Name}'");
             else
-                result = type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + "." + method.Name;
+                result = type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + "." + Text.Escaped(method.Name);
         }
         return result;
     }

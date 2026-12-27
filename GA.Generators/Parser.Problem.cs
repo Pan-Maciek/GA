@@ -32,7 +32,7 @@ internal static partial class Parser
         }
         var containing = ContainingTypes(symbol, location, diagnostics, ref fatal, ct);
         if (fatal)
-            return new ProblemModel(ns, containing, symbol.Name, hintName, Array.Empty<FitnessModel>(), Array.Empty<OptionsModel>(),
+            return new ProblemModel(ns, containing, Text.Escaped(symbol.Name), hintName, Array.Empty<FitnessModel>(), Array.Empty<OptionsModel>(),
                 Array.Empty<ConstraintModel>(), Array.Empty<RepairModel>(), Array.Empty<InitializeModel>(), Array.Empty<RepairModel>(), Array.Empty<WorkspaceModel>(), diagnostics);
 
         if (!symbol.IsSealed)
@@ -150,7 +150,7 @@ internal static partial class Parser
             }
             if (isConstraint)
             {
-                constraints.Add(new ConstraintModel(method.Name, genome, prefix, extra));
+                constraints.Add(new ConstraintModel(Text.Escaped(method.Name), genome, prefix, extra));
             }
             else if (isRepair ? repairs.Any(r => r.GenomeType == genome)
                 : isMutation ? mutations.Any(m => m.GenomeType == genome)
@@ -160,22 +160,22 @@ internal static partial class Parser
             }
             else if (isRepair)
             {
-                repairs.Add(new RepairModel(method.Name, genome, prefix, extra));
+                repairs.Add(new RepairModel(Text.Escaped(method.Name), genome, prefix, extra));
             }
             else if (isMutation)
             {
                 bool replace = false;
                 foreach (var arg in GetAttribute(method, ProblemMutationAttribute)!.NamedArguments)
                     if (arg.Key == "Replace" && TryGet(arg.Value, out bool rep)) replace = rep;
-                mutations.Add(new ProblemMutationModel(method.Name, genome, prefix, replace, extra));
+                mutations.Add(new ProblemMutationModel(Text.Escaped(method.Name), genome, prefix, replace, extra));
             }
             else if (label == "Random")
             {
-                randomizers.Add(new RepairModel(method.Name, genome, prefix, extra));
+                randomizers.Add(new RepairModel(Text.Escaped(method.Name), genome, prefix, extra));
             }
             else
             {
-                initializers.Add(new InitializeModel(method.Name, genome, prefix, takesIndex, takesRng));
+                initializers.Add(new InitializeModel(Text.Escaped(method.Name), genome, prefix, takesIndex, takesRng));
             }
         }
 
@@ -186,7 +186,7 @@ internal static partial class Parser
             .Concat(crossovers.SelectMany(c => c.Extra.Workspaces)));
         var workspaceModels = workspaces.Where(x => used.Contains(x.Method.Name))
             .Select(x => new WorkspaceModel(x.Method.Name, x.Method.ReturnType.ToDisplayString(NullableFormat))).ToList();
-        return new ProblemModel(ns, containing, symbol.Name, hintName, fitness, options, constraints, repairs, initializers, randomizers, workspaceModels, diagnostics, shapes, mutations, crossovers);
+        return new ProblemModel(ns, containing, Text.Escaped(symbol.Name), hintName, fitness, options, constraints, repairs, initializers, randomizers, workspaceModels, diagnostics, shapes, mutations, crossovers);
     }
 
     // ---- shapes -------------------------------------------------------------------------------
@@ -231,7 +231,7 @@ internal static partial class Parser
                 Invalid($"problem '{problem.Name}' has no [Fitness] or [Evaluate] method for genome '{owner.Name}'");
             else if (methods.ContainsKey(genome))
                 Invalid($"is the second one for genome '{owner.Name}'; only one is allowed");
-            if (CountErrors(diagnostics) == errorsBefore) methods[genome] = method.Name;
+            if (CountErrors(diagnostics) == errorsBefore) methods[genome] = Text.Escaped(method.Name);
         }
 
         var shapes = new List<ShapeModel>();
@@ -459,16 +459,16 @@ internal static partial class Parser
         if (CountErrors(diagnostics) > errorsBefore) return null;
         if (objectives.Count >= 2)
         {
-            return new FitnessModel(method.Name, genomeType, prefix, Minimize: false, extra,
+            return new FitnessModel(Text.Escaped(method.Name), genomeType, prefix, Minimize: false, extra,
                 FitnessMember: null,
-                constraints.Select(c => Escaped(c.Member.Name)).ToList(),
-                objectives.Select(o => new ObjectiveModel(Escaped(o.Member.Name), o.Member.Name, IsMinimize(o.Attribute))).ToList());
+                constraints.Select(c => Text.Escaped(c.Member.Name)).ToList(),
+                objectives.Select(o => new ObjectiveModel(Text.Escaped(o.Member.Name), o.Member.Name, IsMinimize(o.Attribute))).ToList());
         }
-        return new FitnessModel(method.Name, genomeType, prefix, IsMinimize(fitness[0].Attribute), extra,
-            Escaped(fitness[0].Member.Name),
-            constraints.Select(c => Escaped(c.Member.Name)).ToList(),
+        return new FitnessModel(Text.Escaped(method.Name), genomeType, prefix, IsMinimize(fitness[0].Attribute), extra,
+            Text.Escaped(fitness[0].Member.Name),
+            constraints.Select(c => Text.Escaped(c.Member.Name)).ToList(),
             default,
-            descriptors.Select(d => new DescriptorModel(Escaped(d.Member.Name), d.Member.Name, d.Min, d.Max, d.Bins)).ToList());
+            descriptors.Select(d => new DescriptorModel(Text.Escaped(d.Member.Name), d.Member.Name, d.Min, d.Max, d.Bins)).ToList());
     }
 
     private static bool TryParseDescriptor(AttributeData attribute, out double min, out double max, out int bins, out string? error)
@@ -503,8 +503,6 @@ internal static partial class Parser
         }
         return true;
     }
-
-    private static string Escaped(string name) => SyntaxFacts.GetKeywordKind(name) != SyntaxKind.None ? "@" + name : name;
 
     private static bool IsMinimize(AttributeData fitness) =>
         fitness.ConstructorArguments.Length == 1 && TryGet(fitness.ConstructorArguments[0], out int goal) && goal == 1;
@@ -596,7 +594,7 @@ internal static partial class Parser
         ParseGenomeParameter(owner, parameters[2], Invalid, (_, _) => { }, out string prefixChild);
 
         if (CountErrors(diagnostics) > errorsBefore) return null;
-        return new ProblemCrossoverModel(method.Name, genomeType, prefixA, prefixB, prefixChild, extra);
+        return new ProblemCrossoverModel(Text.Escaped(method.Name), genomeType, prefixA, prefixB, prefixChild, extra);
     }
 
     /// <summary>
@@ -663,7 +661,7 @@ internal static partial class Parser
         if (!onProblem && !method.IsReadOnly && !owner.IsReadOnly)
             Report(diagnostics, Diagnostics.FitnessNotReadOnly, location, method.Name);
 
-        return new FitnessModel(method.Name, genomeType, prefix, IsMinimize(GetAttribute(method, FitnessAttribute)!), extra);
+        return new FitnessModel(Text.Escaped(method.Name), genomeType, prefix, IsMinimize(GetAttribute(method, FitnessAttribute)!), extra);
     }
 
     private static OptionsModel? ParseOptions(IMethodSymbol method, bool onProblem, List<DiagnosticInfo> diagnostics)
@@ -696,7 +694,7 @@ internal static partial class Parser
         }
 
         if (CountErrors(diagnostics) > errorsBefore) return null;
-        return new OptionsModel(method.Name, genomeType, takesDefaults);
+        return new OptionsModel(Text.Escaped(method.Name), genomeType, takesDefaults);
     }
 
     // ---- accessibility ----------------------------------------------------------------------

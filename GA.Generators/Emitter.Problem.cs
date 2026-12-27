@@ -346,7 +346,7 @@ internal static partial class Emitter
             [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
             private {{type}} {{init}}()
             {
-                var created = new {{type}}({{workspace.MethodName}});
+                var created = new {{type}}({{Escaped(workspace.MethodName)}});
                 var existing = global::System.Threading.Interlocked.CompareExchange(ref {{field}}, created, null);
                 if (existing is null) return created;
                 created.Dispose();

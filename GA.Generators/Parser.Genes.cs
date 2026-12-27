@@ -486,7 +486,7 @@ internal static partial class Parser
             if (contiguousFromZero && !EqualsIndex(field.ConstantValue, expected))
                 contiguousFromZero = false;
             expected++;
-            members.Add(enumType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + "." + Escaped(field.Name));
+            members.Add(enumType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + "." + Text.Escaped(field.Name));
         }
         return members;
     }
@@ -752,7 +752,7 @@ internal static partial class Parser
         !property.IsStatic && property.IsPartialDefinition && property.PartialImplementationPart is null && IsGene(property);
 
     private static StubModel Stub(IPropertySymbol property, CancellationToken ct) => new(
-        property.Name,
+        Text.Escaped(property.Name),
         Accessors(property, ct),
         property.ReturnsByRefReadonly ? "ref readonly " : property.ReturnsByRef ? "ref " : "",
         property.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));

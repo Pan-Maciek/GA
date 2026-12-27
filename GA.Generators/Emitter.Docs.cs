@@ -238,7 +238,7 @@ internal static partial class Emitter
             };
             if (item.Shape == GeneShape.Value) set = $"{reference} = value";
         }
-        w.Line($"{a.Modifiers} {type} {g.Name}");
+        w.Line($"{a.Modifiers} {type} {Escaped(g.Name)}");
         w.Open();
         if (a.GetModifiers is not null) w.Line(Accessor(a.GetModifiers, "get", get));
         if (a.HasSetter && set is not null) w.Line(Accessor(a.SetModifiers, a.SetKeyword!, set));

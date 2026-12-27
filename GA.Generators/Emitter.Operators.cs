@@ -65,7 +65,7 @@ internal static partial class Emitter
             if (p.Gene.Variable is { } v)
             {
                 w.Line($"// {p.Gene.Name}: length at byte {p.LengthOffset}, uniform in [{v.Min}, {p.LengthText}]; the items past it stay zero.");
-                w.Line(RandomLength(v, p.CapacityOf("genome"), p.LengthOf("genome"), p.RuntimeMaxOf("genome")));
+                w.Statements(RandomLength(v, p.CapacityOf("genome"), p.LengthOf("genome"), p.RuntimeMaxOf("genome")));
             }
             w.Line(p.Gene.RandomMethod is not null ? $"// {p.Gene.Name}: {p.Where}, every item from {ShortCall(p.Gene.RandomMethod)}."
                 : p.Gene.Kind == GeneKind.Permutation
@@ -78,17 +78,17 @@ internal static partial class Emitter
             if (n.Nested.Variable is { } v)
             {
                 w.Line($"// {n.Nested.Name}: length at byte {n.Offset}, uniform in [{v.Min}, {v.Max}]; the items past it stay zero.");
-                w.Line(RandomLength(v, NestedCapacity(n, "genome"), n.LengthOf("genome")));
+                w.Statements(RandomLength(v, NestedCapacity(n, "genome"), n.LengthOf("genome")));
             }
             if (n.Nested.Struct is { RandomMethod: { } random } item)
             {
                 w.Line($"// {n.Nested.Name}: {NestedWhere(n)}, {n.Nested.Label()}: every item from {ShortCall(random)}.");
-                w.Line($"{{ var __rng = rng; foreach (ref {item.Type} item in {ItemsOf(n, item)}) item = {random}(ref __rng); rng = __rng; }}");
+                w.Statements($"{{ var __rng = rng; foreach (ref {item.Type} item in {ItemsOf(n, item)}) item = {random}(ref __rng); rng = __rng; }}");
                 continue;
             }
             w.Line($"// {n.Nested.Name}: {NestedWhere(n)}, {n.Nested.Label()}: its own Randomize.");
             if (n.Nested.IsSpan)
-                w.Line($"{{ var __rng = rng; {NestedCall(n, i => $"{n.Nested.ChildType}.Randomize({n.View("genome", i)}, ref __rng);")} rng = __rng; }}");
+                w.Statements($"{{ var __rng = rng; {NestedCall(n, i => $"{n.Nested.ChildType}.Randomize({n.View("genome", i)}, ref __rng);")} rng = __rng; }}");
             else
                 EmitNestedCall(w, n, i => $"{n.Nested.ChildType}.Randomize({n.View("genome", i)}, ref rng);");
         }
@@ -124,7 +124,9 @@ internal static partial class Emitter
         if (isItemView) w.Line(AggressiveInlining);
         w.Line($"public static void Crossover({name} a, {name} b, {name} child, ref global::GA.Rng rng)");
         w.Open();
-        GroupBitRuns(placed, static p => p.Gene.Kind is GeneKind.Binary or GeneKind.Bool && p.Gene.Crossover.Kind == OpKind.Uniform, static (_, _) => true, out var crossRuns, out var crossCovered);
+        var bitWords = UniformBitWords(placed);
+        var inBitWord = new HashSet<Placed>(bitWords.Values.SelectMany(genes => genes), PlacedByReference.Instance);
+        GroupBitRuns(placed, p => p.Gene.Kind is GeneKind.Binary or GeneKind.Bool && p.Gene.Crossover.Kind == OpKind.Uniform && !inBitWord.Contains(p), static (_, _) => true, out var crossRuns, out var crossCovered);
         GroupByteRuns(
             placed,
             static p => UniformElementSize(p) > 0,
@@ -143,6 +145,11 @@ internal static partial class Emitter
         foreach (var p in placed)
         {
             if (crossCovered.Contains(p) || uniformCovered.Contains(p) || realCrossCovered.Contains(p)) continue;
+            if (inBitWord.Contains(p))
+            {
+                if (bitWords.TryGetValue(p, out var genes)) EmitUniformBitWord(w, placed, genes);
+                continue;
+            }
             if (crossRuns.TryGetValue(p, out var run) && run.Count > 1)
             {
                 int offset = run[0].Offset, count = run.Sum(x => x.Gene.Count);
@@ -173,7 +180,7 @@ internal static partial class Emitter
                 continue;
             }
             w.Line($"// {p.Gene.Name}: {p.Where}, {CrossoverText(p, brief: true)}.");
-            w.Line(CrossoverCall(p));
+            w.Statements(CrossoverCall(p));
         }
         foreach (var n in nested)
         {
@@ -185,10 +192,55 @@ internal static partial class Emitter
             }
             w.Line($"// {n.Nested.Name}: {NestedWhere(n)}, {n.Nested.Label()}: its own Crossover.");
             if (n.Nested.IsSpan)
-                w.Line($"{{ var __rng = rng; {NestedCall(n, i => $"{n.Nested.ChildType}.Crossover({n.View("a", i)}, {n.View("b", i)}, {n.View("child", i)}, ref __rng);")} rng = __rng; }}");
+                w.Statements($"{{ var __rng = rng; {NestedCall(n, i => $"{n.Nested.ChildType}.Crossover({n.View("a", i)}, {n.View("b", i)}, {n.View("child", i)}, ref __rng);")} rng = __rng; }}");
             else
                 EmitNestedCall(w, n, i => $"{n.Nested.ChildType}.Crossover({n.View("a", i)}, {n.View("b", i)}, {n.View("child", i)}, ref rng);");
         }
+        w.Close();
+    }
+
+    /// <summary>
+    /// The bit genes with uniform crossover that lie within one word of the bit block, when an enum gene is among them (binary
+    /// genes and flags alone are a run for BitOperators.Uniform). Keyed by the first gene of each group.
+    /// </summary>
+    private static Dictionary<Placed, List<Placed>> UniformBitWords(List<Placed> placed)
+    {
+        var words = new Dictionary<Placed, List<Placed>>(PlacedByReference.Instance);
+        foreach (var word in placed
+            .Where(p => p.InBits && p.Gene.Shape != GeneShape.BitSet && p.Gene.Crossover.Kind == OpKind.Uniform && p.Offset >> 6 == (p.Offset + p.Gene.Count - 1) >> 6)
+            .GroupBy(p => p.Offset >> 6))
+        {
+            var genes = word.ToList();
+            if (genes.Count > 1 && genes.Any(p => p.Gene.Kind == GeneKind.Enum)) words[genes[0]] = genes;
+        }
+        return words;
+    }
+
+    /// <summary>
+    /// Uniform crossover of all genes of a <see cref="UniformBitWords"/> group with one random word: a binary gene uses the
+    /// random bits at its own place, an enum gene spreads the first of them over its width so that it moves as a whole.
+    /// </summary>
+    private static void EmitUniformBitWord(CodeWriter w, List<Placed> placed, List<Placed> genes)
+    {
+        static ulong Mask(Placed p) => (p.Gene.Count == 64 ? ~0UL : (1UL << p.Gene.Count) - 1) << (p.Offset & 63);
+        static string Hex(ulong mask) => $"0x{mask:X}UL";
+        int word = genes[0].Offset >> 6;
+        ulong all = genes.Aggregate(0UL, (mask, p) => mask | Mask(p));
+        ulong single = genes.Where(p => p.Gene.Kind != GeneKind.Enum || p.Gene.Count == 1).Aggregate(0UL, (mask, p) => mask | Mask(p));
+        var terms = new List<string>();
+        if (single != 0) terms.Add($"(pick & {Hex(single)})");
+        foreach (var p in genes.Where(p => p.Gene.Kind == GeneKind.Enum && p.Gene.Count > 1))
+            terms.Add($"((0UL - ((pick >> {p.Offset & 63}) & 1UL)) & {Hex(Mask(p))})");
+        // Without other genes in the word its unused bits are 0 in both parents, so the whole word can be written.
+        bool whole = placed.Where(p => p.InBits).All(p => genes.Contains(p, PlacedByReference.Instance) || p.Offset >> 6 > word || (p.Offset + p.Gene.Count - 1) >> 6 < word);
+
+        w.Line($"// {string.Join(", ", genes.Select(p => p.Gene.Name))}: uniform with one random word, in which every enum gene uses a single bit.");
+        w.Open();
+        w.Line("ulong pick = rng.NextUInt64();");
+        w.Line($"ulong fromA = {string.Join(" | ", terms)};");
+        w.Line(whole
+            ? $"child.__bits[{word}] = (a.__bits[{word}] & fromA) | (b.__bits[{word}] & ~fromA);"
+            : $"child.__bits[{word}] = (child.__bits[{word}] & ~{Hex(all)}) | (a.__bits[{word}] & fromA) | (b.__bits[{word}] & {Hex(all)} & ~fromA);");
         w.Close();
     }
 
@@ -280,8 +332,28 @@ internal static partial class Emitter
         w.Line($"{(isItemView ? "public" : "internal")} static void DifferentialRecombine({name} target, {name} baseDonor, {name} diffA, {name} diffB, {name} trial, float scaleFactor, float crossoverRate, ulong __cr, bool currentToBase, int __forced, ref global::GA.Rng rng)");
         w.Open();
 
+        // Neighbours with the same operator and domain are one call. The order of the genes doesn't matter to the forced unit,
+        // as long as every unit is counted once.
+        GroupByteRuns(
+            placed,
+            static p => p.Gene.Kind is GeneKind.Real or GeneKind.Integer,
+            static (first, p) => first.Gene.Kind == p.Gene.Kind && first.Scalar == p.Scalar && Bounds(first.Gene) == Bounds(p.Gene),
+            out var scalarRuns,
+            out var scalarCovered);
+        GroupBitRuns(placed, static p => p.Gene.Kind is GeneKind.Binary or GeneKind.Bool, static (_, _) => true, out var bitRuns, out var bitCovered);
+        // Measured: a merged call only pays off once its vector path has enough scalars; below that the calls per gene are faster.
+        foreach (var tooShort in scalarRuns.Where(r => r.Value.Sum(p => p.Gene.Count) < (r.Key.Gene.Storage == Storage.Single ? 8 : 16)).ToList())
+        {
+            scalarCovered.ExceptWith(tooShort.Value);
+            scalarRuns.Remove(tooShort.Key);
+        }
+        placed = placed.Where(p => !scalarCovered.Contains(p) && !bitCovered.Contains(p)).ToList();
+        List<Placed> RunOf(Placed p) =>
+            scalarRuns.TryGetValue(p, out var scalars) ? scalars : bitRuns.TryGetValue(p, out var bits) ? bits : [p];
+
         int totalSteps = placed.Count + nested.Count;
-        if (totalSteps > 1 && dynamicUnits)
+        // Children of a GenomeSpan advance the cursor one by one, so they need it even when they are all there is.
+        if (dynamicUnits && (totalSteps > 1 || nested.Any(n => n.Nested.IsSpan && n.Nested.Struct is null)))
             w.Line("int __cursor = 0;");
 
         int fixedCursor = 0;
@@ -297,14 +369,16 @@ internal static partial class Emitter
                 ? (stepIdx == 0 ? "__forced == 0" : "__forced == __cursor")
                 : $"__forced == {fixedCursor}";
 
-            EmitDifferentialGene(w, p, forcedOffset, forcedEq);
+            var run = RunOf(p);
+            if (run.Count > 1) EmitDifferentialRun(w, run, forcedOffset);
+            else EmitDifferentialGene(w, p, forcedOffset, forcedEq);
 
             if (!isLast)
             {
                 if (dynamicUnits)
-                    w.Line($"__cursor += {DifferentialUnitsExpr(p)};");
+                    w.Line($"__cursor += {(run.Count > 1 ? run.Sum(DifferentialFixedUnits).ToString(CultureInfo.InvariantCulture) : DifferentialUnitsExpr(p))};");
                 else
-                    fixedCursor += DifferentialFixedUnits(p);
+                    fixedCursor += run.Sum(DifferentialFixedUnits);
             }
         }
 
@@ -409,6 +483,24 @@ internal static partial class Emitter
         if (p.IsRuntime)
             return p.PerItem == 1 ? p.FullLengthOf("target") : $"({p.FullLengthOf("target")} * {p.PerItem})";
         return g.Count.ToString(CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>One call for neighbouring scalar genes with the same type and domain, or for neighbouring bit genes.</summary>
+    private static void EmitDifferentialRun(CodeWriter w, List<Placed> run, string forcedOffset)
+    {
+        var g = run[0].Gene;
+        int offset = run[0].Offset, count = run.Sum(p => p.Gene.Count);
+        string names = string.Join(", ", run.Select(p => p.Gene.Name));
+        if (run[0].InBits)
+        {
+            w.Line($"// {names}: bits [{offset}, {offset + count}).");
+            w.Line($"global::GA.BitOperators.Binomial(target.__bits, baseDonor.__bits, trial.__bits, {offset}, {count}, crossoverRate, {forcedOffset}, ref rng);");
+            return;
+        }
+        string t = run[0].Scalar;
+        string Span(string instance) => $"{instance}.__Span<{t}>({offset}, {count})";
+        w.Line($"// {names}: bytes [{offset}, {offset + (long)count * g.Storage.Size()}).");
+        w.Line($"global::GA.{Family(g)}.DifferentialTrial<{t}>({Span("target")}, {Span("baseDonor")}, {Span("diffA")}, {Span("diffB")}, {Span("trial")}, {Bounds(g)}, scaleFactor, crossoverRate, currentToBase, {forcedOffset}, ref rng);");
     }
 
     private static void EmitDifferentialGene(CodeWriter w, Placed p, string forcedOffset, string forcedEq)
@@ -648,7 +740,7 @@ internal static partial class Emitter
         }
         var dispatch = new StringBuilder();
         AppendUnitDispatch(dispatch, fields, "__rng");
-        w.Line(dispatch.ToString());
+        w.Statements(dispatch.ToString());
         w.Line("idx += 1 + skip.Next(ref __rng);");
         w.Close();
         w.Line("while (idx < total);");
@@ -671,7 +763,7 @@ internal static partial class Emitter
         if (g.Kind is GeneKind.Binary or GeneKind.Bool)
             return g.Count == 1
                 ? $"genome.__bits[{f.Offset >> 6}] ^= 1UL << {f.Offset & 63};"
-                : $"{{ int bit = {f.Offset} + {idx}; genome.__bits[bit >> 6] ^= 1UL << (bit & 63); }}";
+                : $"{{ int bit = {BitIndex(f.Offset - unitStart)}; genome.__bits[bit >> 6] ^= 1UL << (bit & 63); }}";
         if (g.Kind == GeneKind.EnumSpan)
         {
             string itemRef = units == 1
@@ -684,6 +776,9 @@ internal static partial class Emitter
             : $"ref {Unsafe}.Add(ref genome.__Ref<{f.Scalar}>({f.Offset}), {idx})";
         return SingleMutationCall(g, f.Scalar, scalarRef, rngVar);
     }
+
+    /// <summary>The bit of unit <c>u</c>, whose gene's bits start <paramref name="shift"/> further than its units.</summary>
+    private static string BitIndex(int shift) => shift == 0 ? "u" : shift > 0 ? $"u + {shift}" : $"u - {-shift}";
 
     /// <summary>The single-element body of a Gaussian, polynomial, creep or (otherwise) random-reset mutation.</summary>
     private static string SingleMutationCall(GeneModel g, string t, string gene, string rngVar = "rng") => g.Mutation.Kind switch
@@ -773,7 +868,7 @@ internal static partial class Emitter
             _ => (g.ElementType, ItemExpression(p), $"{ItemExpression(p)} = value"),
         };
 
-        w.Line($"{a.Modifiers} {type} {g.Name}");
+        w.Line($"{a.Modifiers} {type} {Escaped(g.Name)}");
         w.Open();
         if (a.GetModifiers is not null) w.Line(Accessor(a.GetModifiers, "get", get));
         if (a.HasSetter && set is not null) w.Line(Accessor(a.SetModifiers, a.SetKeyword!, set));
@@ -874,7 +969,7 @@ internal static partial class Emitter
         foreach (var step in steps)
         {
             w.Line(step.Comment);
-            if (step.Call is not null) w.Line(step.Call);
+            if (step.Call is not null) w.Statements(step.Call);
         }
     }
 
