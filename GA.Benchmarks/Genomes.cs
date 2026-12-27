@@ -110,3 +110,16 @@ public readonly ref partial struct IntArith
     [Fitness(Goal.Maximize)]
     public double F() => X[0];
 }
+
+public record struct BenchLayer([Domain(1, 64)] int Units, [Domain(0, 0.5)] float Dropout, [Domain(-1, 1)] double Weight, bool Bias);
+
+/// <summary>64 mixed-type struct items.</summary>
+[Genome]
+public readonly ref partial struct LongList
+{
+    [Gene(Length = 64)]
+    public partial Span<BenchLayer> Layers { get; }
+
+    [Fitness(Goal.Maximize)]
+    public double F() => Layers[0].Units;
+}
