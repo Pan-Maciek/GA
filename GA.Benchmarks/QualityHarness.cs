@@ -183,8 +183,19 @@ public static class QualityHarness
             Compare<TReal>(name + operators, "value, optimum 0", configs, budgets, seeds, threads,
                 s => (IProblem<TReal>)(object)new RealFunction(landscape, dimensions, s), (_, best) => best);
         }
+        void Float<TReal>(Landscape landscape, int dimensions) where TReal : IGenome<TReal>, allows ref struct
+        {
+            string name = $"float{landscape}{dimensions}".ToLowerInvariant();
+            if (!name.Contains(filter)) return;
+            Compare<TReal>(name, "value, optimum 0", configs, budgets, seeds, threads,
+                s => (IProblem<TReal>)(object)new RealFunction(landscape, dimensions, s), (_, best) => best);
+        }
         foreach (var landscape in Enum.GetValues<Landscape>())
         {
+            Float<Float4>(landscape, 4);
+            Float<Float5>(landscape, 5);
+            Float<Float6>(landscape, 6);
+            Float<Float7>(landscape, 7);
             Real<Real10>(landscape, 10);
             Real<Real20>(landscape, 20);
             Real<Real50>(landscape, 50);

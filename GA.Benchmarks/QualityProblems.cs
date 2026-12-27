@@ -255,6 +255,12 @@ public sealed partial class Knapsack
 [Genome] public readonly ref partial struct Real50Sbx { [Gene(Length = 50), Domain(-5, 5), SbxCrossover] public partial Span<double> X { get; } }
 [Genome] public readonly ref partial struct Real50SbxPolynomial { [Gene(Length = 50), Domain(-5, 5), PolynomialMutation, SbxCrossover] public partial Span<double> X { get; } }
 
+// Short float genes: 4 to 7 of them take their own vector path in BLX-alpha.
+[Genome] public readonly ref partial struct Float4 { [Gene(Length = 4), Domain(-5, 5)] public partial Span<float> X { get; } }
+[Genome] public readonly ref partial struct Float5 { [Gene(Length = 5), Domain(-5, 5)] public partial Span<float> X { get; } }
+[Genome] public readonly ref partial struct Float6 { [Gene(Length = 6), Domain(-5, 5)] public partial Span<float> X { get; } }
+[Genome] public readonly ref partial struct Float7 { [Gene(Length = 7), Domain(-5, 5)] public partial Span<float> X { get; } }
+
 public enum Landscape { Rastrigin, Rosenbrock, Ackley, Griewank, Sphere, Ellipsoid, Levy, Schwefel222 }
 
 /// <summary>
@@ -280,6 +286,18 @@ public sealed partial class RealFunction
     [Fitness(Goal.Minimize)] public double Value50Polynomial(Real50Polynomial genome) => Value(genome.X);
     [Fitness(Goal.Minimize)] public double Value50Sbx(Real50Sbx genome) => Value(genome.X);
     [Fitness(Goal.Minimize)] public double Value50SbxPolynomial(Real50SbxPolynomial genome) => Value(genome.X);
+
+    [Fitness(Goal.Minimize)] public double ValueFloat4(Float4 genome) => Value(genome.X);
+    [Fitness(Goal.Minimize)] public double ValueFloat5(Float5 genome) => Value(genome.X);
+    [Fitness(Goal.Minimize)] public double ValueFloat6(Float6 genome) => Value(genome.X);
+    [Fitness(Goal.Minimize)] public double ValueFloat7(Float7 genome) => Value(genome.X);
+
+    private double Value(ReadOnlySpan<float> x)
+    {
+        Span<double> wide = stackalloc double[x.Length];
+        for (int i = 0; i < x.Length; i++) wide[i] = x[i];
+        return Value(wide);
+    }
 
     private double Value(ReadOnlySpan<double> x)
     {
