@@ -18,7 +18,7 @@ public partial class GeneticAlgorithm<TGenome>
     {
         ArgumentOutOfRangeException.ThrowIfNegative(index);
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, PopulationSize);
-        ReplaceAll([index], genome);
+        ReplaceAll([index], genome, reportIndex: index);
     }
 
     /// <summary>
@@ -34,17 +34,21 @@ public partial class GeneticAlgorithm<TGenome>
         ArgumentOutOfRangeException.ThrowIfGreaterThan(count, PopulationSize);
         Span<int> worst = count <= 64 ? stackalloc int[count] : new int[count];
         SelectionMath.SelectWorst(_scores, _violations, _constrained, worst);
-        ReplaceAll(worst, genome);
+        ReplaceAll(worst, genome, reportIndex: -1);
     }
 
-    private void ReplaceAll(ReadOnlySpan<int> indices, TGenome genome)
+    private void ReplaceAll(ReadOnlySpan<int> indices, TGenome genome, int reportIndex)
     {
         long start = Stopwatch.GetTimestamp();
         // Between steps nothing in _next is needed, so the copy is prepared there: the genome may be a view of any individual.
         int scratch = indices[0];
         TGenome.Copy(genome, _next.View<TGenome>(scratch));
-        _problem.Repair(_next, scratch, scratch + 1, _seed, RngStreams.Inject(Generation));
-        EvaluateNext(scratch, scratch + 1);
+        try { _problem.Repair(_next, scratch, scratch + 1, _seed, RngStreams.Inject(Generation)); }
+        catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+        { EvaluationErrors.ThrowSingle<TGenome>(EngineNames.GeneticAlgorithm, "Repair", Generation, reportIndex, _seed, _next, scratch, ex); }
+        try { _problem.Evaluate(_next, _nextScores, _nextViolations, scratch, scratch + 1); }
+        catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+        { EvaluationErrors.ThrowSingle<TGenome>(EngineNames.GeneticAlgorithm, "Evaluate", Generation, reportIndex, _seed, _next, scratch, ex); }
         foreach (int index in indices)
         {
             _next.CopyTo<TGenome>(scratch, _current, index);

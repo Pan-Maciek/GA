@@ -126,7 +126,7 @@ One implementing agent at a time: every item touches the parser, layout and emit
   record, so the other genes keep constant offsets. Ids GA061-GA063. Still to discuss: runtime domains (`[RuntimeDomain]`),
   `BitSet`, `GenomeSpan<T>` and struct-with-own-fields genes, runtime `MinLength`, nesting a sized genome.
 - [x] **14. Observability:** `PopulationStats` (`GetStats()`), `GenerationCompleted`, `BestImproved`, and `MapElites.ArchiveChanged` / `LastUpdatedCells`.
-- [ ] **15. Fitness errors** that name the individual, generation and seed.
+- [x] **15. Fitness errors** that name the individual, generation and seed (`EvaluationException` across all five engines, with zero happy-path overhead).
 - [ ] **18. Multi-parent crossover.**
 
 ## Not discussed yet

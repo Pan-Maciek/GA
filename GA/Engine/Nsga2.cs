@@ -349,9 +349,16 @@ public sealed class Nsga2<TGenome> : IEvolutionEngine, IEngineLoop
 
         // Stage in _offspring[0] first so Inject is aliasing-safe and exception-safe.
         TGenome.Copy(genome, _offspring.ViewUnchecked<TGenome>(0));
-        _problem.Repair(_offspring, 0, 1, _seed, RngStreams.Inject(Generation));
-        _problem.Evaluate(_offspring, _combinedScores.AsSpan(n * m, m),
-            _constrained ? _combinedViolations.AsSpan(n, 1) : default, 0, 1);
+        try { _problem.Repair(_offspring, 0, 1, _seed, RngStreams.Inject(Generation)); }
+        catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+        { EvaluationErrors.ThrowSingle<TGenome>(EngineNames.Nsga2, "Repair", Generation, -1, _seed, _offspring, 0, ex); }
+        try
+        {
+            _problem.Evaluate(_offspring, _combinedScores.AsSpan(n * m, m),
+                _constrained ? _combinedViolations.AsSpan(n, 1) : default, 0, 1);
+        }
+        catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+        { EvaluationErrors.ThrowSingle<TGenome>(EngineNames.Nsga2, "Evaluate", Generation, -1, _seed, _offspring, 0, ex); }
 
         Span<int> worst = count <= 64 ? stackalloc int[count] : new int[count];
         SelectWorst(worst);
@@ -382,9 +389,16 @@ public sealed class Nsga2<TGenome> : IEvolutionEngine, IEngineLoop
 
         // Stage in _offspring[0] first so Replace is aliasing-safe and exception-safe.
         TGenome.Copy(genome, _offspring.ViewUnchecked<TGenome>(0));
-        _problem.Repair(_offspring, 0, 1, _seed, RngStreams.Inject(Generation));
-        _problem.Evaluate(_offspring, _combinedScores.AsSpan(n * m, m),
-            _constrained ? _combinedViolations.AsSpan(n, 1) : default, 0, 1);
+        try { _problem.Repair(_offspring, 0, 1, _seed, RngStreams.Inject(Generation)); }
+        catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+        { EvaluationErrors.ThrowSingle<TGenome>(EngineNames.Nsga2, "Repair", Generation, index, _seed, _offspring, 0, ex); }
+        try
+        {
+            _problem.Evaluate(_offspring, _combinedScores.AsSpan(n * m, m),
+                _constrained ? _combinedViolations.AsSpan(n, 1) : default, 0, 1);
+        }
+        catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+        { EvaluationErrors.ThrowSingle<TGenome>(EngineNames.Nsga2, "Evaluate", Generation, index, _seed, _offspring, 0, ex); }
 
         _offspring.CopyToUnchecked<TGenome>(0, _current, index);
         _combinedScores.AsSpan(n * m, m).CopyTo(_combinedScores.AsSpan(index * m, m));
@@ -438,11 +452,23 @@ public sealed class Nsga2<TGenome> : IEvolutionEngine, IEngineLoop
 
     private void InitRange(int start, int end)
     {
-        _problem.Randomize(_current, start, end, _seed, RngStreams.Randomize);
-        _problem.Initialize(_current, start, end, _seed, RngStreams.Initialize);
-        _problem.Repair(_current, start, end, _seed, RngStreams.Repair(0));
-        _problem.Evaluate(_current, _combinedScores.AsSpan(0, PopulationSize * _objectiveCount),
-            _constrained ? _combinedViolations.AsSpan(0, PopulationSize) : default, start, end);
+        try { _problem.Randomize(_current, start, end, _seed, RngStreams.Randomize); }
+        catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+        { EvaluationErrors.ThrowRandomize(_problem, _current, start, end, _seed, RngStreams.Randomize, EngineNames.Nsga2, 0, ex); }
+
+        try { _problem.Initialize(_current, start, end, _seed, RngStreams.Initialize); }
+        catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+        { EvaluationErrors.ThrowInitialize(_problem, _current, start, end, _seed, RngStreams.Initialize, EngineNames.Nsga2, 0, ex); }
+
+        try { _problem.Repair(_current, start, end, _seed, RngStreams.Repair(0)); }
+        catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+        { EvaluationErrors.ThrowRepair(_problem, _current, start, end, _seed, RngStreams.Repair(0), EngineNames.Nsga2, 0, ex); }
+
+        Span<double> scores = _combinedScores.AsSpan(0, PopulationSize * _objectiveCount);
+        Span<double> violations = _constrained ? _combinedViolations.AsSpan(0, PopulationSize) : default;
+        try { _problem.Evaluate(_current, scores, violations, start, end); }
+        catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+        { EvaluationErrors.ThrowEvaluate(_problem, _current, scores, violations, start, end, EngineNames.Nsga2, 0, _seed, ex); }
     }
 
     private void BreedRange(int start, int end)
@@ -450,6 +476,7 @@ public sealed class Nsga2<TGenome> : IEvolutionEngine, IEngineLoop
         if (start >= end) return;
         int n = PopulationSize;
         int m = _objectiveCount;
+        int nextGeneration = Generation + 1;
         float crossoverRate = Options.CrossoverRate;
         PopulationStorage current = _current, offspring = _offspring;
         GeometricSkip mutationSkip = _mutationSkip;
@@ -460,38 +487,62 @@ public sealed class Nsga2<TGenome> : IEvolutionEngine, IEngineLoop
 
         var nextRng = Rng.FromStreamKey(streamKey, (ulong)start);
         var (nextA, nextB) = SelectParents(n, ref nextRng);
-        for (int i = start; i < end; i++)
+        int crossoverIndex = -1;
+        try
         {
-            var rng = nextRng;
-            int pa = nextA, pb = nextB;
-            if (i + 1 < end)
+            for (int i = start; i < end; i++)
             {
-                nextRng = Rng.FromStreamKey(streamKey, (ulong)(i + 1));
-                (nextA, nextB) = SelectParents(n, ref nextRng);
-                current.Prefetch<TGenome>(nextA);
-                current.Prefetch<TGenome>(nextB);
-            }
+                var rng = nextRng;
+                int pa = nextA, pb = nextB;
+                if (i + 1 < end)
+                {
+                    nextRng = Rng.FromStreamKey(streamKey, (ulong)(i + 1));
+                    (nextA, nextB) = SelectParents(n, ref nextRng);
+                    current.Prefetch<TGenome>(nextA);
+                    current.Prefetch<TGenome>(nextB);
+                }
 
-            TGenome child = offspring.ViewUnchecked<TGenome>(i);
-            if (rng.NextFloat() < crossoverRate)
-            {
-                if (problemCrossover)
-                    _problem.Crossover(current, pa, pb, offspring, i, ref rng);
+                TGenome child = offspring.ViewUnchecked<TGenome>(i);
+                if (rng.NextFloat() < crossoverRate)
+                {
+                    if (problemCrossover)
+                    {
+                        crossoverIndex = i;
+                        _problem.Crossover(current, pa, pb, offspring, i, ref rng);
+                        crossoverIndex = -1;
+                    }
+                    else
+                        TGenome.Crossover(current.ViewUnchecked<TGenome>(pa), current.ViewUnchecked<TGenome>(pb), child, ref rng);
+                }
                 else
-                    TGenome.Crossover(current.ViewUnchecked<TGenome>(pa), current.ViewUnchecked<TGenome>(pb), child, ref rng);
-            }
-            else
-                current.CopyToUnchecked<TGenome>(pa, offspring, i);
+                    current.CopyToUnchecked<TGenome>(pa, offspring, i);
 
-            if (!replaceMutation)
-                TGenome.Mutate(child, mutationSkip, ref rng);
+                if (!replaceMutation)
+                    TGenome.Mutate(child, mutationSkip, ref rng);
+            }
+        }
+        catch (Exception ex) when (crossoverIndex >= 0 && ex is not EvaluationException and not OperationCanceledException)
+        {
+            EvaluationErrors.ThrowSingle<TGenome>(EngineNames.Nsga2, "Crossover", nextGeneration, crossoverIndex, _seed, offspring, crossoverIndex, ex);
         }
 
         if (_problem.HasProblemMutation)
-            _problem.Mutate(offspring, start, end, _mutationRate, _seed, RngStreams.ProblemMutate(Generation + 1));
-        _problem.Repair(offspring, start, end, _seed, RngStreams.Repair(Generation + 1));
-        _problem.Evaluate(offspring, _combinedScores.AsSpan(n * m, n * m),
-            _constrained ? _combinedViolations.AsSpan(n, n) : default, start, end);
+        {
+            ulong mutStream = RngStreams.ProblemMutate(nextGeneration);
+            try { _problem.Mutate(offspring, start, end, _mutationRate, _seed, mutStream); }
+            catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+            { EvaluationErrors.ThrowMutate(_problem, offspring, start, end, _mutationRate, _seed, mutStream, EngineNames.Nsga2, nextGeneration, ex); }
+        }
+        ulong repairStream = RngStreams.Repair(nextGeneration);
+        try { _problem.Repair(offspring, start, end, _seed, repairStream); }
+        catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+        { EvaluationErrors.ThrowRepair(_problem, offspring, start, end, _seed, repairStream, EngineNames.Nsga2, nextGeneration, ex); }
+
+        Span<double> scores = _combinedScores.AsSpan(n * m, n * m);
+        Span<double> violations = _constrained ? _combinedViolations.AsSpan(n, n) : default;
+        try { _problem.Evaluate(offspring, scores, violations, start, end); }
+        catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+        { EvaluationErrors.ThrowEvaluate(_problem, offspring, scores, violations, start, end, EngineNames.Nsga2, nextGeneration, _seed, ex); }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

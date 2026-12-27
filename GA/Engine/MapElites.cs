@@ -432,8 +432,13 @@ public sealed class MapElites<TGenome> : IEvolutionEngine, IEngineLoop
     {
         long start = Stopwatch.GetTimestamp();
         TGenome.Copy(genome, _injectStore.ViewUnchecked<TGenome>(0));
-        _problem.Repair(_injectStore, 0, 1, _seed, RngStreams.Inject(Generation, _injectCount++));
-        _problem.Evaluate(_injectStore, _injectScore, _injectDescriptor, _injectViolation, 0, 1);
+        ulong injectStream = RngStreams.Inject(Generation, _injectCount++);
+        try { _problem.Repair(_injectStore, 0, 1, _seed, injectStream); }
+        catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+        { EvaluationErrors.ThrowSingle<TGenome>(EngineNames.MapElites, "Repair", Generation, -1, _seed, _injectStore, 0, ex); }
+        try { _problem.Evaluate(_injectStore, _injectScore, _injectDescriptor, _injectViolation, 0, 1); }
+        catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+        { EvaluationErrors.ThrowSingle<TGenome>(EngineNames.MapElites, "Evaluate", Generation, -1, _seed, _injectStore, 0, ex); }
         Evaluations++;
         bool accepted = TryInsert(_injectStore, 0, _injectScore[0], _injectDescriptor, _constrained ? _injectViolation[0] : 0.0, Generation) >= 0;
         if (accepted) _lastArchiveChangeGeneration = Generation;
@@ -527,10 +532,21 @@ public sealed class MapElites<TGenome> : IEvolutionEngine, IEngineLoop
 
         ForRange(0, initialCount, (start, end) =>
         {
-            _problem.Randomize(storage, start, end, _seed, RngStreams.Randomize);
-            _problem.Initialize(storage, start, end, _seed, RngStreams.Initialize);
-            _problem.Repair(storage, start, end, _seed, RngStreams.Repair(0));
-            _problem.Evaluate(storage, scores, descriptors, violations, start, end);
+            try { _problem.Randomize(storage, start, end, _seed, RngStreams.Randomize); }
+            catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+            { EvaluationErrors.ThrowRandomize(_problem, storage, start, end, _seed, RngStreams.Randomize, EngineNames.MapElites, 0, ex); }
+
+            try { _problem.Initialize(storage, start, end, _seed, RngStreams.Initialize); }
+            catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+            { EvaluationErrors.ThrowInitialize(_problem, storage, start, end, _seed, RngStreams.Initialize, EngineNames.MapElites, 0, ex); }
+
+            try { _problem.Repair(storage, start, end, _seed, RngStreams.Repair(0)); }
+            catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+            { EvaluationErrors.ThrowRepair(_problem, storage, start, end, _seed, RngStreams.Repair(0), EngineNames.MapElites, 0, ex); }
+
+            try { _problem.Evaluate(storage, scores, descriptors, violations, start, end); }
+            catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+            { EvaluationErrors.ThrowEvaluate(_problem, storage, scores, descriptors, violations, start, end, EngineNames.MapElites, 0, _seed, ex); }
         }, ref _ticksPerIndividual);
 
         for (int i = 0; i < initialCount; i++)
@@ -590,67 +606,88 @@ public sealed class MapElites<TGenome> : IEvolutionEngine, IEngineLoop
         GeometricSkip mutationSkip = _mutationSkip;
         ulong streamKey = Rng.StreamKey(_seed, (ulong)Generation);
 
+        int nextGeneration = Generation + 1;
         var nextRng = Rng.FromStreamKey(streamKey, (ulong)start);
         PrepareBreed(filled, cells, crossoverRate, ref nextRng, out int nextCellA, out int nextCellB);
-        for (int i = start; i < end; i++)
+        int crossoverIndex = -1;
+        try
         {
-            var rng = nextRng;
-            int cellA = nextCellA, cellB = nextCellB;
-            if (recordParents)
+            for (int i = start; i < end; i++)
             {
-                _batchParentA[i] = cellA;
-                _batchParentB[i] = cellB;
-            }
-            if (i + 1 < end)
-            {
-                nextRng = Rng.FromStreamKey(streamKey, (ulong)(i + 1));
-                PrepareBreed(filled, cells, crossoverRate, ref nextRng, out nextCellA, out nextCellB);
-                archive.Prefetch<TGenome>(nextCellA);
-                if (nextCellB >= 0) archive.Prefetch<TGenome>(nextCellB);
-            }
-
-            TGenome child = batch.ViewUnchecked<TGenome>(i);
-            if (cellB >= 0)
-            {
-                if (lineVariation > 0f)
+                var rng = nextRng;
+                int cellA = nextCellA, cellB = nextCellB;
+                if (recordParents)
                 {
-                    double z = rng.NextGaussian() * lineVariation;
-                    float scale = (float)Math.Min(2.0, Math.Abs(z));
-                    if (scale > 1e-6f)
+                    _batchParentA[i] = cellA;
+                    _batchParentB[i] = cellB;
+                }
+                if (i + 1 < end)
+                {
+                    nextRng = Rng.FromStreamKey(streamKey, (ulong)(i + 1));
+                    PrepareBreed(filled, cells, crossoverRate, ref nextRng, out nextCellA, out nextCellB);
+                    archive.Prefetch<TGenome>(nextCellA);
+                    if (nextCellB >= 0) archive.Prefetch<TGenome>(nextCellB);
+                }
+
+                TGenome child = batch.ViewUnchecked<TGenome>(i);
+                if (cellB >= 0)
+                {
+                    if (lineVariation > 0f)
                     {
-                        int d1 = z >= 0.0 ? cellB : cellA;
-                        int d2 = z >= 0.0 ? cellA : cellB;
-                        TGenome aView = archive.ViewUnchecked<TGenome>(cellA);
-                        TGenome.DifferentialRecombine(aView, aView, archive.ViewUnchecked<TGenome>(d1), archive.ViewUnchecked<TGenome>(d2),
-                            child, scale, 1.0f, currentToBase: false, ref rng);
+                        double z = rng.NextGaussian() * lineVariation;
+                        float scale = (float)Math.Min(2.0, Math.Abs(z));
+                        if (scale > 1e-6f)
+                        {
+                            int d1 = z >= 0.0 ? cellB : cellA;
+                            int d2 = z >= 0.0 ? cellA : cellB;
+                            TGenome aView = archive.ViewUnchecked<TGenome>(cellA);
+                            TGenome.DifferentialRecombine(aView, aView, archive.ViewUnchecked<TGenome>(d1), archive.ViewUnchecked<TGenome>(d2),
+                                child, scale, 1.0f, currentToBase: false, ref rng);
+                        }
+                        else
+                        {
+                            archive.CopyToUnchecked<TGenome>(cellA, batch, i);
+                        }
+                    }
+                    else if (problemCrossover)
+                    {
+                        crossoverIndex = i;
+                        _problem.Crossover(archive, cellA, cellB, batch, i, ref rng);
+                        crossoverIndex = -1;
                     }
                     else
                     {
-                        archive.CopyToUnchecked<TGenome>(cellA, batch, i);
+                        TGenome.Crossover(archive.ViewUnchecked<TGenome>(cellA), archive.ViewUnchecked<TGenome>(cellB), child, ref rng);
                     }
-                }
-                else if (problemCrossover)
-                {
-                    _problem.Crossover(archive, cellA, cellB, batch, i, ref rng);
                 }
                 else
                 {
-                    TGenome.Crossover(archive.ViewUnchecked<TGenome>(cellA), archive.ViewUnchecked<TGenome>(cellB), child, ref rng);
+                    archive.CopyToUnchecked<TGenome>(cellA, batch, i);
                 }
-            }
-            else
-            {
-                archive.CopyToUnchecked<TGenome>(cellA, batch, i);
-            }
 
-            if (!replaceMutation)
-                TGenome.Mutate(child, mutationSkip, ref rng);
+                if (!replaceMutation)
+                    TGenome.Mutate(child, mutationSkip, ref rng);
+            }
+        }
+        catch (Exception ex) when (crossoverIndex >= 0 && ex is not EvaluationException and not OperationCanceledException)
+        {
+            EvaluationErrors.ThrowSingle<TGenome>(EngineNames.MapElites, "Crossover", nextGeneration, crossoverIndex, _seed, batch, crossoverIndex, ex);
         }
 
         if (_problem.HasProblemMutation)
-            _problem.Mutate(batch, start, end, _mutationRate, _seed, RngStreams.ProblemMutate(Generation + 1));
-        _problem.Repair(batch, start, end, _seed, RngStreams.Repair(Generation + 1));
-        _problem.Evaluate(batch, _batchScores, _batchDescriptors, _batchViolations, start, end);
+        {
+            ulong mutStream = RngStreams.ProblemMutate(nextGeneration);
+            try { _problem.Mutate(batch, start, end, _mutationRate, _seed, mutStream); }
+            catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+            { EvaluationErrors.ThrowMutate(_problem, batch, start, end, _mutationRate, _seed, mutStream, EngineNames.MapElites, nextGeneration, ex); }
+        }
+        ulong repairStream = RngStreams.Repair(nextGeneration);
+        try { _problem.Repair(batch, start, end, _seed, repairStream); }
+        catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+        { EvaluationErrors.ThrowRepair(_problem, batch, start, end, _seed, repairStream, EngineNames.MapElites, nextGeneration, ex); }
+        try { _problem.Evaluate(batch, _batchScores, _batchDescriptors, _batchViolations, start, end); }
+        catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+        { EvaluationErrors.ThrowEvaluate(_problem, batch, _batchScores, _batchDescriptors, _batchViolations, start, end, EngineNames.MapElites, nextGeneration, _seed, ex); }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -726,9 +763,20 @@ public sealed class MapElites<TGenome> : IEvolutionEngine, IEngineLoop
     private void FallbackRange(int start, int end)
     {
         if (start >= end) return;
-        _problem.Randomize(_batch, start, end, _seed, RngStreams.FallbackRandom(Generation));
-        _problem.Repair(_batch, start, end, _seed, RngStreams.Repair(Generation + 1));
-        _problem.Evaluate(_batch, _batchScores, _batchDescriptors, _batchViolations, start, end);
+        int nextGeneration = Generation + 1;
+        ulong randStream = RngStreams.FallbackRandom(Generation);
+        try { _problem.Randomize(_batch, start, end, _seed, randStream); }
+        catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+        { EvaluationErrors.ThrowRandomize(_problem, _batch, start, end, _seed, randStream, EngineNames.MapElites, nextGeneration, ex); }
+
+        ulong repairStream = RngStreams.Repair(nextGeneration);
+        try { _problem.Repair(_batch, start, end, _seed, repairStream); }
+        catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+        { EvaluationErrors.ThrowRepair(_problem, _batch, start, end, _seed, repairStream, EngineNames.MapElites, nextGeneration, ex); }
+
+        try { _problem.Evaluate(_batch, _batchScores, _batchDescriptors, _batchViolations, start, end); }
+        catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+        { EvaluationErrors.ThrowEvaluate(_problem, _batch, _batchScores, _batchDescriptors, _batchViolations, start, end, EngineNames.MapElites, nextGeneration, _seed, ex); }
     }
 
     private int TryInsert(PopulationStorage source, int sourceIndex, double score, ReadOnlySpan<double> descriptors, double violation, int targetGeneration)

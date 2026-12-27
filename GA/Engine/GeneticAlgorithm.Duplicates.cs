@@ -37,15 +37,28 @@ public partial class GeneticAlgorithm<TGenome>
     private void MutateDuplicatesRange(int start, int end)
     {
         ulong stream = RngStreams.Duplicate(Generation, _duplicateRound, DuplicateRounds);
-        for (int i = start; i < end; i++)
+        int currentIndex = start;
+        bool inRepair = false;
+        try
         {
-            int same = _duplicateOf[i]; // not a duplicate itself, so no thread writes it
-            if (same < 0) continue;
-            var rng = new Rng(_seed, stream, (ulong)i);
-            for (int k = 0; k < MutationsPerRound && _next.RecordBytes<TGenome>(i).SequenceEqual(_next.RecordBytes<TGenome>(same)); k++)
-                TGenome.Mutate(_next.ViewUnchecked<TGenome>(i), _mutationSkip, ref rng);
-            _problem.Repair(_next, i, i + 1, _seed, stream + 1);
-            _hashes[i] = XxHash3.HashToUInt64(_next.RecordBytes<TGenome>(i));
+            for (int i = start; i < end; i++)
+            {
+                int same = _duplicateOf[i]; // not a duplicate itself, so no thread writes it
+                if (same < 0) continue;
+                currentIndex = i;
+                var rng = new Rng(_seed, stream, (ulong)i);
+                for (int k = 0; k < MutationsPerRound && _next.RecordBytes<TGenome>(i).SequenceEqual(_next.RecordBytes<TGenome>(same)); k++)
+                    TGenome.Mutate(_next.ViewUnchecked<TGenome>(i), _mutationSkip, ref rng);
+                inRepair = true;
+                _problem.Repair(_next, i, i + 1, _seed, stream + 1);
+                inRepair = false;
+                _hashes[i] = XxHash3.HashToUInt64(_next.RecordBytes<TGenome>(i));
+            }
+        }
+        catch (Exception ex) when (inRepair && ex is not EvaluationException and not OperationCanceledException)
+        {
+            EvaluationErrors.ThrowSingle<TGenome>(
+                EngineNames.GeneticAlgorithm, "Repair", Generation + 1, currentIndex, _seed, _next, currentIndex, ex);
         }
     }
 }

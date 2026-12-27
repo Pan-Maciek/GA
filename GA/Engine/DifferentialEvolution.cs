@@ -412,8 +412,12 @@ public sealed class DifferentialEvolution<TGenome> : IEvolutionEngine, IEngineLo
 
         // Stage in _trial[0] first so Inject is aliasing-safe and exception-safe.
         TGenome.Copy(genome, _trial.ViewUnchecked<TGenome>(0));
-        _problem.Repair(_trial, 0, 1, _seed, RngStreams.Inject(Generation));
-        _problem.Evaluate(_trial, _trialScores, _trialViolations, 0, 1);
+        try { _problem.Repair(_trial, 0, 1, _seed, RngStreams.Inject(Generation)); }
+        catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+        { EvaluationErrors.ThrowSingle<TGenome>(EngineNames.DifferentialEvolution, "Repair", Generation, -1, _seed, _trial, 0, ex); }
+        try { _problem.Evaluate(_trial, _trialScores, _trialViolations, 0, 1); }
+        catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+        { EvaluationErrors.ThrowSingle<TGenome>(EngineNames.DifferentialEvolution, "Evaluate", Generation, -1, _seed, _trial, 0, ex); }
         Evaluations++;
         double score = _trialScores[0];
         double violation = _constrained ? _trialViolations[0] : 0;
@@ -436,8 +440,12 @@ public sealed class DifferentialEvolution<TGenome> : IEvolutionEngine, IEngineLo
         long start = Stopwatch.GetTimestamp();
         // Stage in _trial[0] first so Replace is aliasing-safe and exception-safe.
         TGenome.Copy(genome, _trial.ViewUnchecked<TGenome>(0));
-        _problem.Repair(_trial, 0, 1, _seed, RngStreams.Inject(Generation));
-        _problem.Evaluate(_trial, _trialScores, _trialViolations, 0, 1);
+        try { _problem.Repair(_trial, 0, 1, _seed, RngStreams.Inject(Generation)); }
+        catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+        { EvaluationErrors.ThrowSingle<TGenome>(EngineNames.DifferentialEvolution, "Repair", Generation, index, _seed, _trial, 0, ex); }
+        try { _problem.Evaluate(_trial, _trialScores, _trialViolations, 0, 1); }
+        catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+        { EvaluationErrors.ThrowSingle<TGenome>(EngineNames.DifferentialEvolution, "Evaluate", Generation, index, _seed, _trial, 0, ex); }
         Evaluations++;
         _trial.CopyToUnchecked<TGenome>(0, _current, index);
         _scores[index] = _trialScores[0];
@@ -456,7 +464,7 @@ public sealed class DifferentialEvolution<TGenome> : IEvolutionEngine, IEngineLo
         => EngineHelpers.ForRange(_runner, start, end, body, ref ticksPerIndividual);
 
     private void InitRange(int start, int end)
-        => EngineHelpers.InitRange(_problem, _current, _scores, _violations, start, end, _seed);
+        => EngineHelpers.InitRange(_problem, _current, _scores, _violations, start, end, _seed, EngineNames.DifferentialEvolution);
 
     private void TrialRange(int start, int end)
     {
@@ -478,6 +486,7 @@ public sealed class DifferentialEvolution<TGenome> : IEvolutionEngine, IEngineLo
         PopulationStorage? archive = _archive;
         ulong streamKey = Rng.StreamKey(_seed, (ulong)Generation);
 
+        int nextGeneration = Generation + 1;
         // Select donor indices and SHADE parameters one individual ahead so random parent records are prefetched.
         var nextRng = Rng.FromStreamKey(streamKey, (ulong)start);
         PrepareTrial(start, n, totalPool, memLen, strategy, adaptiveF, adaptiveCr, fixedF, fixedCr, fixedPCount, maxAdaptiveP, bestIndex, ranked,
@@ -519,9 +528,20 @@ public sealed class DifferentialEvolution<TGenome> : IEvolutionEngine, IEngineLo
         }
 
         if (_problem.HasProblemMutation)
-            _problem.Mutate(trial, start, end, (float)MeanScaleFactor, _seed, RngStreams.ProblemMutate(Generation + 1));
-        _problem.Repair(trial, start, end, _seed, RngStreams.Repair(Generation + 1));
-        _problem.Evaluate(trial, _trialScores, _trialViolations, start, end);
+        {
+            float mutRate = (float)MeanScaleFactor;
+            ulong mutStream = RngStreams.ProblemMutate(nextGeneration);
+            try { _problem.Mutate(trial, start, end, mutRate, _seed, mutStream); }
+            catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+            { EvaluationErrors.ThrowMutate(_problem, trial, start, end, mutRate, _seed, mutStream, EngineNames.DifferentialEvolution, nextGeneration, ex); }
+        }
+        ulong repairStream = RngStreams.Repair(nextGeneration);
+        try { _problem.Repair(trial, start, end, _seed, repairStream); }
+        catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+        { EvaluationErrors.ThrowRepair(_problem, trial, start, end, _seed, repairStream, EngineNames.DifferentialEvolution, nextGeneration, ex); }
+        try { _problem.Evaluate(trial, _trialScores, _trialViolations, start, end); }
+        catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+        { EvaluationErrors.ThrowEvaluate(_problem, trial, _trialScores, _trialViolations, start, end, EngineNames.DifferentialEvolution, nextGeneration, _seed, ex); }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

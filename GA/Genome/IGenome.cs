@@ -80,6 +80,9 @@ public interface IGenome<TSelf>
     [EditorBrowsable(EditorBrowsableState.Never)]
     static abstract void Crossover(TSelf a, TSelf b, TSelf child, ref Rng rng);
 
+    /// <summary>Formats this genome view for diagnostics (satisfied automatically by <see cref="object.ToString"/> or the generated override).</summary>
+    string? ToString();
+
     /// <summary>
     /// Writes a Differential Evolution trial individual into <paramref name="trial"/> from <paramref name="target"/>,
     /// <paramref name="baseDonor"/>, <paramref name="diffA"/> and <paramref name="diffB"/>.

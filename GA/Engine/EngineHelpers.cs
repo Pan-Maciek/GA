@@ -119,12 +119,23 @@ internal static class EngineHelpers
 
     public static void InitRange<TGenome>(
         IProblem<TGenome> problem, PopulationStorage storage, double[] scores, double[] violations,
-        int start, int end, ulong seed)
+        int start, int end, ulong seed, string engine)
         where TGenome : IGenome<TGenome>, allows ref struct
     {
-        problem.Randomize(storage, start, end, seed, RngStreams.Randomize);
-        problem.Initialize(storage, start, end, seed, RngStreams.Initialize);
-        problem.Repair(storage, start, end, seed, RngStreams.Repair(0));
-        problem.Evaluate(storage, scores, violations, start, end);
+        try { problem.Randomize(storage, start, end, seed, RngStreams.Randomize); }
+        catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+        { EvaluationErrors.ThrowRandomize(problem, storage, start, end, seed, RngStreams.Randomize, engine, 0, ex); }
+
+        try { problem.Initialize(storage, start, end, seed, RngStreams.Initialize); }
+        catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+        { EvaluationErrors.ThrowInitialize(problem, storage, start, end, seed, RngStreams.Initialize, engine, 0, ex); }
+
+        try { problem.Repair(storage, start, end, seed, RngStreams.Repair(0)); }
+        catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+        { EvaluationErrors.ThrowRepair(problem, storage, start, end, seed, RngStreams.Repair(0), engine, 0, ex); }
+
+        try { problem.Evaluate(storage, scores, violations, start, end); }
+        catch (Exception ex) when (ex is not EvaluationException and not OperationCanceledException)
+        { EvaluationErrors.ThrowEvaluate(problem, storage, scores, violations, start, end, engine, 0, seed, ex); }
     }
 }

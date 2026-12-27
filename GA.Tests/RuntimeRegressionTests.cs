@@ -687,7 +687,13 @@ public class AllocationRegressionTests
         var problem = new ThrowingProblem();
         var ga = new GeneticAlgorithm<Sphere>(problem, new GaOptions { PopulationSize = 512, Seed = 2, Parallel = true });
         problem.Fail = true;
-        Assert.Throws<InvalidOperationException>(() => ga.Step());
+        var ex = Assert.Throws<EvaluationException>(() => ga.Step());
+        Assert.IsType<InvalidOperationException>(ex.InnerException);
+        Assert.Equal("GeneticAlgorithm", ex.Engine);
+        Assert.Equal("Evaluate", ex.Phase);
+        Assert.Equal(1, ex.Generation);
+        Assert.Equal(2UL, ex.Seed);
+        Assert.True(ex.IndividualIndex >= 128);
 
         // Runner remains reusable once the failure condition is cleared.
         problem.Fail = false;

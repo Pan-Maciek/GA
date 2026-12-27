@@ -312,7 +312,12 @@ public class ReviewBugFixTests
         var replacement = PopulationStorage.For<Sphere>(1);
         replacement.View<Sphere>(0).X[0] = 4.25f;
         problem.ShouldThrow = true;
-        Assert.Throws<InvalidOperationException>(() => de.Replace(0, replacement.View<Sphere>(0)));
+        var ex = Assert.Throws<EvaluationException>(() => de.Replace(0, replacement.View<Sphere>(0)));
+        Assert.IsType<InvalidOperationException>(ex.InnerException);
+        Assert.Equal("DifferentialEvolution", ex.Engine);
+        Assert.Equal("Evaluate", ex.Phase);
+        Assert.Equal(0, ex.IndividualIndex);
+        Assert.Equal(5UL, ex.Seed);
 
         Assert.Equal(original, de[0].X[0]);
         Assert.Equal(originalFitness, de.GetFitness(0));

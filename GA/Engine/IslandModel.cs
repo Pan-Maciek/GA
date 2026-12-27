@@ -141,13 +141,19 @@ public sealed class IslandModel<TGenome> : IEvolutionEngine, IEngineLoop
             _runner.Run(0, count, chunkSize: 1, (s, e) =>
             {
                 for (int i = s; i < e; i++)
-                    _islands[i] = new GeneticAlgorithm<TGenome>(problem, islandOptions[i]);
+                {
+                    try { _islands[i] = new GeneticAlgorithm<TGenome>(problem, islandOptions[i]); }
+                    catch (EvaluationException ex) { throw ex.WithIsland(i, _seed); }
+                }
             });
         }
         else
         {
             for (int i = 0; i < count; i++)
-                _islands[i] = new GeneticAlgorithm<TGenome>(problem, islandOptions[i]);
+            {
+                try { _islands[i] = new GeneticAlgorithm<TGenome>(problem, islandOptions[i]); }
+                catch (EvaluationException ex) { throw ex.WithIsland(i, _seed); }
+            }
         }
 
         _shape = _islands[0].Shape;
@@ -340,7 +346,14 @@ public sealed class IslandModel<TGenome> : IEvolutionEngine, IEngineLoop
             for (int i = 0; i < _islands.Length; i++)
             {
                 var island = _islands[i];
-                for (int s = 0; s < steps; s++) island.Step();
+                try
+                {
+                    for (int s = 0; s < steps; s++) island.Step();
+                }
+                catch (EvaluationException ex)
+                {
+                    throw ex.WithIsland(i, _seed);
+                }
             }
             return;
         }
@@ -354,7 +367,14 @@ public sealed class IslandModel<TGenome> : IEvolutionEngine, IEngineLoop
         for (int i = start; i < end; i++)
         {
             var island = _islands[i];
-            for (int s = 0; s < steps; s++) island.Step();
+            try
+            {
+                for (int s = 0; s < steps; s++) island.Step();
+            }
+            catch (EvaluationException ex)
+            {
+                throw ex.WithIsland(i, _seed);
+            }
         }
     }
 

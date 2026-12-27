@@ -949,9 +949,18 @@ public sealed partial class TspProblem(Point[] cities)
 `[Mutation]` accepts `(TGenome g)` with optional `float rate` (current generation's mutation rate), `ref Rng rng`, and
 `[Workspace]` parameters in any order after `g`. `[Crossover]` accepts `(TGenome a, TGenome b, TGenome child)` with
 optional `ref Rng rng` and `[Workspace]` parameters. Both run in parallel with deterministic per-individual RNG streams,
-allocate nothing in steady state, and work across `GeneticAlgorithm`, `IslandModel`, `Nsga2`, and `MapElites` (before
-`[Repair]`). Concrete domain operators stay in user/example code (e.g. 2-opt in `TspDemo` and residual pin polishing in
-`StringArtDemo`), keeping the core `GA` library problem-agnostic.
+allocate nothing in steady state, and work across `GeneticAlgorithm`, `IslandModel`, `Nsga2`, and `MapElites` (`[Mutation]`
+also runs on trial vectors in `DifferentialEvolution`, before `[Repair]`). Concrete domain operators stay in user/example
+code (e.g. 2-opt in `TspDemo` and residual pin polishing in `StringArtDemo`), keeping the core `GA` library problem-agnostic.
+
+### Contextual evaluation errors (`EvaluationException`)
+When a user problem hook (`[Fitness]`, `[Evaluate]`, `[Repair]`, `[Initialize]`, `[Random]`, `[Mutation]`, or
+`[Crossover]`) throws during initialization, `Step()`, `Run()`, `Inject()`, or `Replace()`, every engine wraps the
+failure in `EvaluationException` with zero happy-path overhead or allocation:
+
+- `Engine`, `IslandIndex` (for `IslandModel`), `Phase` (`Evaluate`, `Repair`, `Initialize`, `Randomize`, `Mutation`, or `Crossover`)
+- `Generation`, `IndividualIndex` (pinpointed by re-probing the failing chunk on error, or `-1` if non-deterministic / `Inject`), `Seed`, and formatted `Genome`
+- `InnerException` holds the original exception directly; `OperationCanceledException` passes through unwrapped.
 
 ### Checkpoints
 A run can be saved and continued later, also in another process:
